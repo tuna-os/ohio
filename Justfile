@@ -70,8 +70,12 @@ bst *ARGS:
     # hotfixed BST module over the image copy). Word-splitting is
     # intentional here (flags are space-separated).
     # shellcheck disable=SC2086
+    # --pids-limit=-1: podman's default 2048 task cap counts buildbox-casd's
+    # threads, and chunk jobs that pull many artifacts while compiling hit it
+    # (posix_spawn EAGAIN building sdk/glib, ohio run 46894176578).
     podman run --rm \
         --privileged \
+        --pids-limit=-1 \
         --device /dev/fuse \
         --network=host \
         ${BST_PODMAN_EXTRA_ARGS:-} \
