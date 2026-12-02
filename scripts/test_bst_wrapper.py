@@ -18,6 +18,8 @@ class BstWrapperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copy2(ROOT / "Justfile", root / "Justfile")
+            # The root Justfile imports the live ISO recipes.
+            shutil.copy2(ROOT / "iso.justfile", root / "iso.justfile")
             podman = root / "podman"
             podman.write_text(
                 "#!/usr/bin/env python3\n"

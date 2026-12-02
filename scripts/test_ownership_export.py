@@ -69,6 +69,8 @@ class ExportPrivilegeTests(unittest.TestCase):
             metadata._write_json(layout / ".dakota/ownership-final.json", payload)
 
             shutil.copy2(REPO / "Justfile", tmp / "Justfile")
+            # The root Justfile imports the live ISO recipes.
+            shutil.copy2(REPO / "iso.justfile", tmp / "iso.justfile")
             # Use the explicit runner seam; do not rewrite the Justfile wrapper.
             (tmp / "bst-checkout").write_text('''#!/usr/bin/env bash
 set -euo pipefail

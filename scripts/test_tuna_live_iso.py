@@ -1,0 +1,125 @@
+"""Invariants of the TunaOS live ISO and install tests (ohio/, iso.justfile).
+
+Each test pins a contract that broke at least once in tuna-os/tromso
+(docs/ci-and-iso-pipeline.md there, "Troubleshooting log"), or a fact the
+Ohio port depends on. They read files only: no image, VM or network.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "ohio" / "src"
+WORKFLOWS = ROOT / ".github" / "workflows"
+LABEL = "OHIO_LIVE"
+READY = "OHIO_LIVE_READY"
+
+
+def text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+class LiveIsoInvariants(unittest.TestCase):
+    def test_installer_app_id_has_one_source(self):
+        # tromso: install-flatpaks and configure-live named different apps and
+        # the installer never launched. Both now read installer-app-id.
+        app_id = text(SRC / "installer-app-id").strip()
+        self.assertRegex(app_id, r"^[A-Za-z0-9_.-]+$")
+        for script in ("install-flatpaks.sh", "configure-live.sh"):
+            body = text(SRC / script)
+            self.assertIn('installer-app-id")', body, script)
+            self.assertNotIn(app_id, body, f"{script} hardcodes {app_id}")
+        self.assertNotIn(app_id, text(SRC / "flatpaks"))
+
+    def test_ready_marker_is_shared(self):
+        self.assertIn(f"ExecStart=/bin/echo {READY}", text(SRC / "configure-live.sh"))
+        self.assertIn(READY, text(ROOT / "iso.justfile"))
+        self.assertIn(READY, text(WORKFLOWS / "build-iso.yml"))
+
+    def test_volume_label_matches_initramfs_lookup(self):
+        self.assertIn(f'LABEL="{LABEL}"', text(SRC / "build-iso.sh"))
+        self.assertIn(f'LABEL="{LABEL}"', text(SRC / "dracut/95ohio-isofile/ohio-isofile.sh"))
+
+    def test_live_cmdline_has_no_quiet(self):
+        options = [line for line in text(SRC / "build-iso.sh").splitlines()
+                   if line.startswith("options ")]
+        self.assertEqual(len(options), 1)
+        self.assertNotIn(" quiet", options[0])
+
+    def test_payload_ref_is_ohio(self):
+        self.assertEqual(text(ROOT / "ohio/payload_ref").strip(), "ghcr.io/tuna-os/ohio:testing")
+
+    def test_catalog_and_branding_name_ohio(self):
+        images = json.loads(text(SRC / "etc/bootc-installer/images.json"))
+        self.assertEqual(images["default_image"], "ghcr.io/tuna-os/ohio:testing")
+        self.assertEqual(images["images"][0]["imgref"], images["default_image"])
+        self.assertTrue(images["images"][0]["composefs"])
+        branding = json.loads(text(SRC / "etc/bootc-installer/branding.json"))
+        self.assertEqual(branding["id"], "ohio")
+
+    def test_shared_polkit_action_and_fisherman_path(self):
+        body = text(SRC / "configure-live.sh")
+        self.assertIn('<action id="org.tunaos.Installer.install">', body)
+        self.assertIn("/usr/local/bin/fisherman</annotate>", body)
+        self.assertIn('ln -sf "${FISHERMAN_BIN}" /usr/local/bin/fisherman', body)
+        self.assertIn("/current/active/files/bin/fisherman", body)
+
+    def test_installer_starts_with_the_tuna_session(self):
+        body = text(SRC / "configure-live.sh")
+        self.assertIn("WantedBy=tuna-session.target", body)
+        self.assertIn("tuna-session.target.wants/ohio-live-installer.service", body)
+        self.assertIn("AutomaticLogin=${LIVE_USER}", body)
+        self.assertIn("FallbackSession=tuna", body)
+
+    def test_containerfile_wires_this_targets_dracut_modules(self):
+        body = text(ROOT / "ohio/Containerfile")
+        self.assertIn("ohio-isofile ohio-plymouth", body)
+        for module in ("95ohio-isofile", "96ohio-plymouth"):
+            self.assertIn(f"COPY src/dracut/{module}", body)
+            self.assertTrue((SRC / "dracut" / module / "module-setup.sh").is_file())
+
+    def test_payload_keeps_ohio_install_defaults(self):
+        # Ohio ships its own 00-defaults.toml (files/bootc-install); the
+        # payload preparation must not overwrite it.
+        body = text(ROOT / "scripts/prepare-payload.sh")
+        self.assertNotIn("COPY bootc-root-mount.toml /usr/lib/bootc/install/00-defaults.toml", body)
+        self.assertIn("/usr/lib/bootc/install/50-live-root-mount.toml", body)
+
+    def test_single_root_justfile_imports_iso_recipes(self):
+        names = {p.name for p in ROOT.iterdir()}
+        self.assertIn("Justfile", names)
+        self.assertNotIn("justfile", names)
+        self.assertIn('import "iso.justfile"', text(ROOT / "Justfile"))
+
+    def test_gitignore_keeps_target_files(self):
+        tracked = ["ohio/Containerfile", "ohio/payload_ref", "ohio/src/flatpaks"]
+        result = subprocess.run(["git", "check-ignore", "--no-index", *tracked],
+                                cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(result.stdout.strip(), "", f"ignored: {result.stdout}")
+
+    def test_publication_needs_the_boot_gate(self):
+        body = text(WORKFLOWS / "build-iso.yml")
+        for step in ("Publish dated ISO objects", "Promote latest ISO aliases"):
+            block = body.split(f"- name: {step}", 1)[1].split("- name:", 1)[0]
+            self.assertIn("steps.boot_verify.outcome == 'success'", block, step)
+            self.assertIn("steps.channel.outputs.publish == 'true'", block, step)
+        # The bundle is made from the ISO before any upload step.
+        self.assertLess(body.index("- name: Sign ISO"), body.index("- name: Publish dated ISO objects"))
+        self.assertLess(body.index("- name: Boot verification"), body.index("- name: Publish dated ISO objects"))
+
+    def test_workflow_actions_are_pinned(self):
+        for name in ("build-iso.yml", "test-plain-install.yml", "test-luks-install.yml"):
+            for match in re.finditer(r"uses:\s*([^\s#]+)", text(WORKFLOWS / name)):
+                ref = match.group(1)
+                if ref.startswith("./"):
+                    continue
+                self.assertRegex(ref, r"@[0-9a-f]{40}$", f"{name}: {ref}")
+
+
+if __name__ == "__main__":
+    unittest.main()

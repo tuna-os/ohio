@@ -1,0 +1,16 @@
+{
+  "default_image": "ghcr.io/tuna-os/ohio:testing",
+  "fallback_flatpaks": [],
+  "images": [
+    {
+      "name": "Ohio",
+      "imgref": "ghcr.io/tuna-os/ohio:testing",
+      "desc": "Ohio — GNOME OS with Tuna Desktop",
+      "bootloader": "systemd",
+      "filesystem": "btrfs",
+      "composefs": true,
+      "needs_user_creation": true,
+      "flatpak_var_path": "state/os/default/var"
+    }
+  ]
+}

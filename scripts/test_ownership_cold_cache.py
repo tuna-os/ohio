@@ -159,6 +159,8 @@ bst --no-interactive --config /state/sender.conf artifact push --deps none "$@"
         run(["gcc", "-O2", "-o", str(work / "files/fakecap/fakecap-restore"),
              str(work / "files/fakecap/fakecap-restore.c")], "helper-build.log")
         shutil.copy2(REPO / "Justfile", work / "Justfile")
+        # The root Justfile imports the live ISO recipes.
+        shutil.copy2(REPO / "iso.justfile", work / "iso.justfile")
         (work / "bst-checkout").write_text('''#!/usr/bin/env bash
 set -euo pipefail
 [[ "$#" = 5 && "$1" = artifact && "$2" = checkout && "$3" = "$COLD_ELEMENT" && "$4" = --directory && "$5" = /src/.build-out ]]

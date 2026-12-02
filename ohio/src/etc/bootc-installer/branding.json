@@ -1,0 +1,16 @@
+{
+  "name": "Ohio",
+  "id": "ohio",
+  "vendor": "TunaOS",
+  "home_url": "https://tunaos.org",
+  "docs_url": "https://github.com/tuna-os/ohio#readme",
+  "support_url": "https://github.com/tuna-os/ohio/issues",
+  "default_hostname": "ohio",
+  "default_image": "ghcr.io/tuna-os/ohio:testing",
+  "copy": {
+    "welcome_title": "Welcome to {name}",
+    "welcome_subtitle": "GNOME OS with Tuna Desktop, by TunaOS.",
+    "confirm_title": "Install {name}",
+    "done_title": "{name} is installed"
+  }
+}

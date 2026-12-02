@@ -35,3 +35,6 @@ files/boot-keys/private/*
 
 # scripts/update_sources.py stages patched sources here to check them.
 /.source-check/
+
+# Live ISO recipes (iso.justfile) write here by default.
+/output/

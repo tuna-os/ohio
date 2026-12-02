@@ -55,6 +55,8 @@ class RecipeTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         shutil.copy2(REPO / "Justfile", self.root / "Justfile")
+        # The root Justfile imports the live ISO recipes.
+        shutil.copy2(REPO / "iso.justfile", self.root / "iso.justfile")
         (self.root / "scripts").mkdir()
         shutil.copy2(REPO / "scripts/ownership_metadata.py", self.root / "scripts")
         (self.root / "files/fakecap").mkdir(parents=True)

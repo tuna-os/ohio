@@ -1,5 +1,8 @@
 # Live ISO
 
+> This page describes Dakota's own live ISO. The ISO Ohio publishes follows
+> the TunaOS contract instead: see [tunaos-live-iso.md](tunaos-live-iso.md).
+
 The live ISO boots the image's own kernel into a desktop session and installs
 by moving that running session onto the target disk. There is no separate
 installer environment and no restart between "live" and "installed".
