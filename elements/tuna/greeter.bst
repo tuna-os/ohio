@@ -11,6 +11,10 @@ sources:
 - kind: local
   path: files/tuna/custom.conf
 
+build-depends:
+- core/sandbox-tools.bst
+- freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+
 depends:
 - tuna/tuna-desktop.bst
 - gnome-build-meta.bst:core/gdm.bst
