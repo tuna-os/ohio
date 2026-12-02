@@ -7,6 +7,9 @@
 # Initial Setup's session gets the same replacement.
 kind: manual
 
+variables:
+  strip-binaries: ""
+
 sources:
 - kind: local
   path: files/tuna/custom.conf
