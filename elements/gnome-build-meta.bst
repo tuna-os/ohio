@@ -30,6 +30,9 @@ config:
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical
     gnomeos-deps/bootc.bst: gnomeos-deps/bootc.bst
 
+    # thermal_daemon renamed its v2.15.x tags to v2.5.x; same commit, new tag name
+    gnomeos-deps/thermald.bst: gnomeos-deps/thermald.bst
+
     # Install dnsmasq under %{prefix}; see the element for the exit condition
     freedesktop-sdk-extra.bst:components/dnsmasq.bst: core/dnsmasq.bst
 
