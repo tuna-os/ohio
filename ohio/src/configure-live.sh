@@ -244,15 +244,16 @@ ln -sf ../ohio-live-installer.service \
 
 # ── fisherman on the host path ────────────────────────────────────────────────
 # Frontends escalate with `flatpak-spawn --host pkexec /usr/local/bin/fisherman`
-# (INSTALLER-FRONTENDS.md §3); the install tests run it with sudo. Resolve the
-# bundled binary through flatpak's stable current/active link. A live ISO
-# without fisherman cannot install, so its absence fails the build.
-FISHERMAN_BIN="/var/lib/flatpak/app/${INSTALLER_APP_ID}/current/active/files/bin/fisherman"
-[[ -x "$FISHERMAN_BIN" ]] || { echo "ERROR: fisherman not found inside ${INSTALLER_APP_ID}" >&2; exit 1; }
+# (INSTALLER-FRONTENDS.md §3); the install tests run it with sudo. The binary
+# is the checksum-pinned fisherman release the Containerfile adds, because the
+# GNOME frontend's bundled copy cannot install from media-input.json. A live
+# ISO without fisherman cannot install, so its absence fails the build.
 # /usr/local is a symlink to ../var/usrlocal on bootc layouts, and mkdir -p
 # refuses to create through a dangling symlink; resolve it first.
 mkdir -p "$(readlink -m /usr/local/bin)"
-ln -sf "${FISHERMAN_BIN}" /usr/local/bin/fisherman
+tar -xzf /tmp/fisherman.tar.gz -C "$(readlink -m /usr/local/bin)" fisherman
+rm -f /tmp/fisherman.tar.gz
+/usr/local/bin/fisherman --version
 
 # ── Polkit: the shared installer action and the live-user rule ───────────────
 mkdir -p /usr/share/polkit-1/actions

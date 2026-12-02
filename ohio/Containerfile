@@ -79,5 +79,13 @@ RUN --mount=type=bind,source=src,target=/src \
     /src/install-flatpaks.sh
 
 # ── Live-environment configure layer ─────────────────────────────────────────
+# fisherman from its own release, not the installer Flatpak: the GNOME
+# frontend (org.bootcinstaller.Installer) is upstream bootc-installer, and the
+# fisherman it bundles predates media-input.json, so it pulls the payload from
+# the registry instead of installing the embedded OCI layout. Bump the version
+# and checksum together (checksums.txt on the fisherman release).
+ADD --checksum=sha256:fc7d8f5d32c5fdf71b1d1bd31a71b3d0bea79a30dd809df5884151e9ec0c24fa \
+    https://github.com/tuna-os/fisherman/releases/download/v0.15.0/fisherman_0.15.0_linux_amd64.tar.gz \
+    /tmp/fisherman.tar.gz
 COPY src/ /tmp/src/
 RUN chmod +x /tmp/src/configure-live.sh && /tmp/src/configure-live.sh && rm -rf /tmp/src /tmp/flatpaks-list
