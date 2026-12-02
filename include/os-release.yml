@@ -13,8 +13,8 @@ variables:
 
 environment:
   IMAGE_NAME: "%{os-release-repo}"
-  IMAGE_VENDOR: "projectbluefin"
-  IMAGE_REF: "ostree-image-signed:docker://ghcr.io/projectbluefin/%{os-release-repo}"
+  IMAGE_VENDOR: "tuna-os"
+  IMAGE_REF: "ostree-image-signed:docker://ghcr.io/tuna-os/%{os-release-repo}"
   IMAGE_FLAVOR: "main"
   # image-info.json only: the real tag is known at runtime, not build time
   # (one digest is published as :testing and promoted to :stable), so
@@ -23,15 +23,15 @@ environment:
   VERSION_ID: "0"
   IMAGE_VERSION: "0"
 
-  IMAGE_PRETTY_NAME: "Bluefin"
-  VENDOR_NAME: "Project Bluefin"
-  VENDOR_URL: "https://projectbluefin.io"
-  HOME_URL: "https://projectbluefin.io"
+  IMAGE_PRETTY_NAME: "Ohio"
+  VENDOR_NAME: "TunaOS"
+  VENDOR_URL: "https://tunaos.org"
+  HOME_URL: "https://github.com/tuna-os/ohio"
   DOCUMENTATION_URL: "https://docs.projectbluefin.io"
-  SUPPORT_URL: "https://github.com/projectbluefin/dakota/issues"
-  BUG_SUPPORT_URL: "https://github.com/projectbluefin/dakota/issues"
-  CODE_NAME: "Dakotaraptor"
-  ID: "bluefin-dakota"
+  SUPPORT_URL: "https://github.com/tuna-os/ohio/issues"
+  BUG_SUPPORT_URL: "https://github.com/tuna-os/ohio/issues"
+  CODE_NAME: "Ohio"
+  ID: "ohio"
 
 config:
   build-commands:
@@ -50,7 +50,7 @@ config:
       DOCUMENTATION_URL="${DOCUMENTATION_URL}"
       SUPPORT_URL="${SUPPORT_URL}"
       LOGO=img-logo-icon
-      DEFAULT_HOSTNAME="bluefin"
+      DEFAULT_HOSTNAME="ohio"
       IMAGE_ID="${IMAGE_NAME}"
       IMAGE_NAME="${IMAGE_NAME}"
       IMAGE_VENDOR="${IMAGE_VENDOR}"
