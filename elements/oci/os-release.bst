@@ -6,7 +6,7 @@ kind: manual
   - include/os-release.yml
 
 variables:
-  os-release-repo: dakota
+  os-release-repo: ohio
   (?):
   - gaming == true:
-      os-release-repo: dakota-gaming
+      os-release-repo: ohio-gaming
