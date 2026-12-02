@@ -1,0 +1,56 @@
+name: Track Tuna Desktop
+
+# Ohio builds Tuna Desktop from its main branch. Dakota's track-bst-sources
+# needs projectbluefin's bot credentials and is disabled here, so this job
+# runs the same `just update-sources` for tuna/tuna-desktop.bst alone (the
+# git ref and the cargo2 crates from the new Cargo.lock) and commits the
+# bump to testing before the nightly build-ohio run picks it up.
+
+on:
+  schedule:
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: track-tuna-desktop
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d
+
+jobs:
+  track:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: testing
+
+      - name: Setup Just
+        uses: extractions/setup-just@v4.0.0  # zizmor: ignore[unpinned-tools]
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Track tuna-desktop's main branch
+        env:
+          BST2_IMAGE: ${{ env.BST2_IMAGE }}
+        run: just update-sources --element tuna/tuna-desktop.bst
+
+      - name: Commit the bump to testing
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- elements/tuna/tuna-desktop.bst; then
+            echo "tuna-desktop is already at main's head"
+            exit 0
+          fi
+          ref=$(grep -m1 -E '^\s*ref: v' elements/tuna/tuna-desktop.bst | awk '{print $2}')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add elements/tuna/tuna-desktop.bst
+          git commit -m "tuna-desktop: track main (${ref})"
+          git push origin HEAD:testing
+          echo "- tuna-desktop now at \`${ref}\`" >> "$GITHUB_STEP_SUMMARY"
