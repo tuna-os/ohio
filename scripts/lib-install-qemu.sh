@@ -6,7 +6,7 @@
 #
 # Callers must set TARGET, SSH_PORT and MONITOR_LIVE before sourcing,
 # then call the functions below in order:
-#   install_qemu_init            # sets DISK/PAYLOAD_IMAGE/SSH/SCP/
+#   install_qemu_init            # sets DISK/INSTALL_IMAGE/PAYLOAD_IMAGE/SSH/SCP/
 #                                 # BOOTLOADER/FILESYSTEM and mounts scratch
 #   install_qemu_run_fisherman <recipe_tmp_path> <remote_recipe_name> <recipe_json>
 #   install_qemu_shutdown
@@ -25,7 +25,12 @@ install_qemu_init() {
 	# The ISO's media-input binds the immutable OCI source before disk writes.
 	# Missing media is a build error, never a reason to pull a mutable tag.
 	# Use the installed update target, which can differ from the pinned source.
-	PAYLOAD_IMAGE=$($SSH 'sudo cat /etc/bootc-installer/media-input.json' | jq -er .targetImgref)
+	# Fisherman installs from the receipt only when the recipe names its image.
+	local media
+	media=$($SSH 'sudo cat /etc/bootc-installer/media-input.json')
+	INSTALL_IMAGE=$(jq -er '.image | select(length > 0)' <<<"${media}")
+	PAYLOAD_IMAGE=$(jq -er '.targetImgref | select(length > 0)' <<<"${media}")
+	echo "Using the embedded media source ${INSTALL_IMAGE} (tracks ${PAYLOAD_IMAGE})."
 	BOOTLOADER=$(cat "${TARGET}/bootloader" 2>/dev/null | tr -d '[:space:]' || echo "systemd")
 
 	# Normalise "grub" → "grub2" for fisherman's recipe validator.

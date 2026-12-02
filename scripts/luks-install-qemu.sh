@@ -29,9 +29,9 @@ trap 'rm -f "${RECIPE_TMP}"' EXIT
 # Setup on Tuna (tuna-desktop#1431): without one, GDM would start initial
 # setup instead of the Tuna greeter the boot check expects.
 COMPOSEFS_JSON=$(jq -n \
-	--arg disk "${DISK}" --arg fs "${FILESYSTEM}" --arg target "${PAYLOAD_IMAGE}" \
+	--arg disk "${DISK}" --arg fs "${FILESYSTEM}" --arg target "${PAYLOAD_IMAGE}" --arg image "${INSTALL_IMAGE}" \
 	--arg bootloader "${BOOTLOADER}" --arg hostname "ohio-luks-test" --arg passphrase "${PASSPHRASE}" \
-	'{disk: $disk, filesystem: $fs, image: "", targetImgref: $target,
+	'{disk: $disk, filesystem: $fs, image: $image, targetImgref: $target,
 	  composeFsBackend: true, bootloader: $bootloader, hostname: $hostname,
 	  encryption: {type: "luks-passphrase", passphrase: $passphrase}, flatpaks: [],
 	  user: {username: "ohiotest", fullname: "Ohio Test", password: "ohiotest", groups: []}}')
