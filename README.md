@@ -10,7 +10,7 @@ Ohio is a fork of `projectbluefin/dakota` and merges its upstream regularly so i
 
 ### Known gaps
 
-- **First-boot account creation is broken on fresh installs.** GNOME Initial Setup runs in a GNOME Shell session, and Ohio has none. Switching an existing install (`bootc switch`) keeps its accounts and is not affected.
+- **First-boot account creation on fresh installs waits on tuna-desktop#1431.** GNOME Initial Setup normally runs in a GNOME Shell session. Tuna Desktop's restricted `--initial-setup` mode replaces it, and `elements/tuna/greeter.bst` enables it as soon as the tracked tuna-desktop ships it. Switching an existing install (`bootc switch`) keeps its accounts and is not affected.
 - Tuna Desktop's own status is in its [v1 checklist](https://github.com/tuna-os/tuna-desktop/blob/main/docs/v1.md).
 
 ## Built-in feedback loop
