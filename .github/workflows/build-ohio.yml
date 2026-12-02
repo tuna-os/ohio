@@ -28,9 +28,12 @@ on:
         default: '10'
 
 env:
-  # BuildStream side of the name: Dakota's oci/bluefin.bst target and the
-  # cache-bluefin-* CAS artifacts. PUBLISH_NAME is the GHCR product name.
-  IMAGE_NAME: bluefin
+  # Names the cache-ohio-* CAS artifacts on GHCR (the target is still
+  # Dakota's oci/bluefin.bst). It was "bluefin" until the cache-bluefin-*
+  # tarballs carried a failed sdk/glib build: a restored failed artifact
+  # stops BuildStream from pulling the good one from cache.projectbluefin.io.
+  # PUBLISH_NAME is the GHCR product name.
+  IMAGE_NAME: ohio
   PUBLISH_NAME: ohio
   IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}
   BST_TARGET: oci/bluefin.bst
@@ -52,7 +55,7 @@ jobs:
       contents: read
       packages: write
     with:
-      image_name: bluefin
+      image_name: ohio
       bst_target: oci/bluefin.bst
       num_chunks: ${{ inputs.num_chunks || '10' }}
       core_split: "200"
