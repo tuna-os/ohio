@@ -4,7 +4,7 @@ default:
     @just --list
 
 # ── Configuration ─────────────────────────────────────────────────────
-export image_name := env("BUILD_IMAGE_NAME", "dakota")
+export image_name := env("BUILD_IMAGE_NAME", "ohio")
 export image_tag := env("BUILD_IMAGE_TAG", "latest")
 
 # Gaming variant: adds the gaming/ stack and selects the OGC kernel.

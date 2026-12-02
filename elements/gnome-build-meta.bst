@@ -23,6 +23,9 @@ config:
     # Replace the element so the OCI image doesn't have any apps
     core/meta-gnome-core-apps.bst: core/meta-gnome-core-apps.bst
 
+    # Ohio: GNOME core without GNOME Shell and Mutter; Tuna Desktop replaces them
+    core/meta-gnome-core-shell.bst: tuna/meta-gnome-core-shell.bst
+
     # Override to track bootc ahead of gnome-build-meta upstream (gnome-50 is at v1.12.1)
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical
     gnomeos-deps/bootc.bst: gnomeos-deps/bootc.bst

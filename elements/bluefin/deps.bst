@@ -6,7 +6,10 @@ kind: stack
 depends:
   - gnome-build-meta.bst:gnomeos-deps/deps.bst
 
-  - bluefin/gnome-shell-extensions.bst
+  # Ohio: Tuna Desktop and its login screen replace GNOME Shell; GNOME
+  # Shell extensions have no shell to run in.
+  - tuna/tuna-desktop.bst
+  - tuna/greeter.bst
 
   # IBus Rime; users select their own input sources in GNOME.
   - bluefin/ibus-rime.bst
