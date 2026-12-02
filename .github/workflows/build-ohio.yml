@@ -1,0 +1,243 @@
+name: Build Ohio (Multi-Runner)
+
+# Ohio's image build, laid out as tuna-os/brussels and tuna-os/tromso build:
+# planning, core and parallel dependency chunks run in the shared reusable
+# workflow (tuna-os/bst-ci), which passes their CAS between jobs as zstd
+# tarballs on GHCR. build_final restores that CAS, builds the image and then
+# follows Dakota's own export path (`just export`, `just chunkify`,
+# `just lint`). sign_final signs the pushed digest with keyless cosign.
+#
+# Dakota's own build.yml and publish.yml need projectbluefin's remote
+# execution credentials and Secure Boot key, so Ohio disables them in the
+# repository settings rather than editing them, which keeps upstream merges
+# clean.
+
+on:
+  schedule:
+    # Daily, after Dakota's nightly and outside brussels' and tromso's slots.
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      push_image:
+        description: 'Push the image to GHCR'
+        type: boolean
+        default: true
+      num_chunks:
+        description: 'Number of parallel dependency chunks'
+        type: string
+        default: '10'
+
+env:
+  # BuildStream side of the name: Dakota's oci/bluefin.bst target and the
+  # cache-bluefin-* CAS artifacts. PUBLISH_NAME is the GHCR product name.
+  IMAGE_NAME: bluefin
+  PUBLISH_NAME: ohio
+  IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}
+  BST_TARGET: oci/bluefin.bst
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A build takes hours; queue rather than cancel (brussels #66).
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  multirunner:
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@a3face86dff4d4c82260b5bc59b4fa8fb8cfdd1d  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: bluefin
+      bst_target: oci/bluefin.bst
+      num_chunks: ${{ inputs.num_chunks || '10' }}
+      core_split: "200"
+      # The shared spine that several chunks would each rebuild otherwise
+      # (brussels' measurements): building it in core puts it in the CAS
+      # every chunk restores. Only elements in Ohio's graph are named, since
+      # naming one builds its whole closure.
+      extra_core_targets: >-
+        freedesktop-sdk.bst:components/llvm.bst
+        freedesktop-sdk.bst:components/rust.bst
+        freedesktop-sdk.bst:extensions/mesa/llvm.bst
+        gnome-build-meta.bst:sdk/mozjs.bst
+        freedesktop-sdk.bst:components/cargo-c.bst
+        gnome-build-meta.bst:sdk/glycin.bst
+      core_budget_minutes: "300"
+      soft_core_budget: true
+      soft_chunk_budget: true
+
+  build_final:
+    needs: multirunner
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        uses: extractions/setup-just@v4.0.0  # zizmor: ignore[unpinned-tools]
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@v2.0.4
+
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore the core and chunk CAS
+        env:
+          MATRIX_KEYS: ${{ needs.multirunner.outputs.matrix_keys }}
+          CACHE_KEYS: ${{ needs.multirunner.outputs.cache_keys }}
+        run: |
+          mkdir -p ~/.cache/buildstream
+          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          BASE="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}"
+          scripts/cas-restore-stream.sh "${BASE}-core:latest" \
+            || echo "::warning::core CAS unavailable; build_final rebuilds it"
+          echo "$MATRIX_KEYS" | jq -r '.[]' | while read -r chunk; do
+            CACHE_KEY=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
+            if { [ -n "$CACHE_KEY" ] && scripts/cas-restore-stream.sh "${BASE}-${chunk}:${CACHE_KEY}"; } \
+               || scripts/cas-restore-stream.sh "${BASE}-${chunk}:latest"; then
+              :
+            else
+              echo "::warning::no CAS for ${chunk}; build_final rebuilds it"
+            fi
+            df -h /
+          done
+
+      - name: Capture build timestamp
+        id: timestamp
+        run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the image
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          FINAL_TARGET: ${{ needs.multirunner.outputs.final_target }}
+        run: |
+          mkdir -p logs
+          timeout 300m just bst --log-file /src/logs/build-final.log build "${FINAL_TARGET:-$BST_TARGET}"
+
+      - name: Export the OCI image
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
+          OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
+          OCI_IMAGE_REVISION: ${{ github.sha }}
+          OCI_IMAGE_VERSION: testing
+        run: just export default
+
+      # Export is done; the BuildStream cache does not fit beside chunkify.
+      - name: Free the BuildStream cache
+        run: sudo rm -rf "${HOME}/.cache/buildstream"
+
+      - name: Chunkify and lint
+        env:
+          BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
+        run: |
+          just chunkify "localhost/${PUBLISH_NAME}:latest"
+          sudo podman image prune -f >/dev/null || true
+          just lint
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: final-logs-${{ env.PUBLISH_NAME }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # Keep the (event_name != 'workflow_dispatch' || inputs.push_image)
+      # form: `inputs.push_image != false` is false on a schedule (brussels #213).
+      - name: Login to GHCR (podman)
+        if: ${{ github.ref == 'refs/heads/testing' && (github.event_name != 'workflow_dispatch' || inputs.push_image) }}
+        run: echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push to GHCR
+        id: push
+        if: ${{ github.ref == 'refs/heads/testing' && (github.event_name != 'workflow_dispatch' || inputs.push_image) }}
+        run: |
+          set -euo pipefail
+          DATE_TAG=$(date -u +%Y%m%d)
+          # Dakota's streams: testing is the daily build (also :latest).
+          TAGS="testing testing-${DATE_TAG} latest ${GITHUB_SHA}"
+          digestfile="${RUNNER_TEMP}/push-digest"
+          digest=""
+          for tag in $TAGS; do
+            sudo podman tag "localhost/${PUBLISH_NAME}:latest" "${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}"
+            pushed=false
+            for i in 1 2 3; do
+              if sudo podman push --compression-format=zstd --digestfile "$digestfile" \
+                   "${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}"; then
+                pushed=true
+                break
+              fi
+              echo "Retry $i..."; sleep 5
+            done
+            [ "$pushed" = true ] || { echo "::error::push of ${tag} failed three times"; exit 1; }
+            tag_digest=$(sudo cat "$digestfile")
+            if [ -n "$digest" ] && [ "$tag_digest" != "$digest" ]; then
+              echo "::error::tag ${tag} is ${tag_digest}, earlier tags are ${digest}"
+              exit 1
+            fi
+            digest="$tag_digest"
+          done
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "- \`${IMAGE_REGISTRY}/${PUBLISH_NAME}@${digest}\` (${TAGS})" >> "$GITHUB_STEP_SUMMARY"
+
+  sign_final:
+    needs: build_final
+    if: ${{ !cancelled() && needs.build_final.result == 'success' && needs.build_final.outputs.digest != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      packages: write
+      id-token: write
+    steps:
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Sign the image (cosign keyless)
+        env:
+          IMAGE_DIGEST: ${{ needs.build_final.outputs.digest }}
+        run: |
+          set -euo pipefail
+          ref="${IMAGE_REGISTRY}/${PUBLISH_NAME}@${IMAGE_DIGEST}"
+          [[ "$ref" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::not a digest reference: ${ref}"; exit 1; }
+          for i in 1 2 3; do
+            cosign sign --yes "$ref" && break
+            [ "$i" = 3 ] && { echo "::error::cannot sign ${ref}"; exit 1; }
+            sleep 20
+          done
+          cosign verify "$ref" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null

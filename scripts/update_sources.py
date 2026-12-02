@@ -40,6 +40,8 @@ TRACKED = [
     ("core/dnsmasq.bst", "dnsmasq", "review: core system component"),
     ("bluefin/sudo-rs.bst", "sudo-rs", "review: core system component"),
     ("bluefin/uutils-coreutils.bst", "uutils-coreutils", "review: core system component"),
+    # Ohio: Tuna Desktop follows its main branch (cargo2 crates re-tracked).
+    ("tuna/tuna-desktop.bst", "tuna-desktop", "review: unreleased branch head"),
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
      "review: unreleased branch head"),

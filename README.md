@@ -1,21 +1,17 @@
-# Bluefin Dakota
-*Dakotaraptor steini*
+# Ohio
 
-[Bluefin](https://projectbluefin.io) built on [GNOME OS](https://os.gnome.org/), assembled entirely from source.
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/projectbluefin/dakota)
+[Bluefin Dakota](https://github.com/projectbluefin/dakota), built entirely from source on [GNOME OS](https://os.gnome.org/), with [Tuna Desktop](https://github.com/tuna-os/tuna-desktop) in place of GNOME Shell.
 
+Ohio is a fork of `projectbluefin/dakota` and merges its upstream regularly so it stays at parity with Dakota. Ohio's own changes are:
 
-## Features
+- **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` overrides gnome-build-meta's GNOME core without them. `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch, and track-bst-sources bumps it.
+- **The login screen is Tuna's own greeter on GDM's daemon.** It is GDM's `gnome-login` session with `tuna-greeter` in place of GNOME Shell (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.
+- **No GNOME Shell extensions.** There is no shell to run them in.
 
-Dakota is the flagship Bluefin desktop. Compared with previous images such as Bluefin Classic, it offers:
+### Known gaps
 
-- The latest GNOME desktop
-- System libraries and development tools from the Freedesktop SDK
-- Optimized x86-64-v3 builds for modern CPUs
-- systemd-boot as the bootloader, with full Secure Boot support
-- A dedicated gaming session with a gaming kernel from the Open Gaming Collective and Steam Gamescope
-- uutils as the default coreutils implementation
-- A graphical Control Center for system administration
+- **First-boot account creation is broken on fresh installs.** GNOME Initial Setup runs in a GNOME Shell session, and Ohio has none. Switching an existing install (`bootc switch`) keeps its accounts and is not affected.
+- Tuna Desktop's own status is in its [v1 checklist](https://github.com/tuna-os/tuna-desktop/blob/main/docs/v1.md).
 
 ## Built-in feedback loop
 
