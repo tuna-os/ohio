@@ -13,6 +13,13 @@
 #   (bluefin/zswap-config.bst, all variants) needs the compressor
 #   built in, not =m.
 #
+# Ohio delta: patches/linux/0002-btrfs-fix-the-fsverity-callback-*.patch,
+# mainline 254e15591ee4 (v7.4-rc3). Since 7.2, btrfs verifies whole large
+# folios on partial reads and logs "fs-verity ... FILE CORRUPTED!" for intact
+# composefs objects, which can surface as EIO on a btrfs composefs root (seen
+# on a Utah -> Dakota btrfs-on-LUKS migration, media-writer run 46886973242).
+# Drop the patch once the 7.3 stable series carries it.
+#
 # Exit condition: only drop this element in favor of components/linux.bst
 # if upstream ships CONFIG_CRYPTO_ZSTD=y (or zswap moves off the karg) and
 # zswap is re-verified on a booted image.
