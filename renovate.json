@@ -1,0 +1,28 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Ohio's Renovate config, modeled on tuna-os/tromso's renovate.json: the shared tuna-os policy covers GitHub Actions, container images and pinned Python requirements, and pull requests target testing, the default branch. Renovate cannot parse .bst files; track-bst-sources.yml and track-tuna-desktop.yml update BuildStream sources. ignorePaths leaves the workflows and composite actions inherited from projectbluefin/dakota that Ohio does not run to upstream merges, so Renovate does not open pull requests that conflict with them.",
+  "extends": [
+    "local>tuna-os/.github"
+  ],
+  "ignorePaths": [
+    ".github/actions/**",
+    ".github/workflows/boot-test-aarch64.yml",
+    ".github/workflows/build-aarch64.yml",
+    ".github/workflows/build.yml",
+    ".github/workflows/codeql.yml",
+    ".github/workflows/e2e.yml",
+    ".github/workflows/execute-release.yml",
+    ".github/workflows/nightly-next-build.yml",
+    ".github/workflows/post-release.yml",
+    ".github/workflows/pr-autoupdate.yml",
+    ".github/workflows/pr-cleanup.yml",
+    ".github/workflows/prow.yml",
+    ".github/workflows/publish.yml",
+    ".github/workflows/renovate-automerge.yml",
+    ".github/workflows/run-testsuite.yml",
+    ".github/workflows/scorecard.yml",
+    ".github/workflows/sync-next.yml",
+    ".github/workflows/track-next-junctions.yml",
+    ".github/workflows/validate.yml"
+  ]
+}

@@ -1,21 +1,43 @@
 name: Validate Renovate Config
-# Thin caller — logic lives in projectbluefin/actions/reusable-validate-renovate.yml
+
+# Mirrors the "Renovate Config Validate" job in tuna-os/tromso's test.yml.
+# Ohio has no test.yml, so it is a workflow of its own.
 
 on:
   pull_request:
     paths:
-      - ".github/renovate.json5"
+      - 'renovate.json'
+      - '.github/workflows/validate-renovate.yml'
   push:
     branches:
-      - main
       - testing
     paths:
-      - ".github/renovate.json5"
+      - 'renovate.json'
+      - '.github/workflows/validate-renovate.yml'
+  workflow_dispatch:
 
 permissions: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
+    name: Renovate Config Validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
-    uses: projectbluefin/actions/.github/workflows/reusable-validate-renovate.yml@v1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Renovate 44 needs Node 24.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Validate renovate.json
+        run: npx --yes --package renovate@44.251.0 -- renovate-config-validator --strict --no-global renovate.json
