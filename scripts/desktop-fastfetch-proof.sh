@@ -48,8 +48,11 @@ sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/vte_term.py" "${USER_N
 
 sleep 15
 for attempt in $(seq 1 24); do
+    rm -f "${WORK}/shot.ppm"
     monitor "screendump ${WORK}/shot.ppm"
     sleep 2
+    # In CI QEMU runs under sudo, so the dump belongs to root.
+    [ -r "${WORK}/shot.ppm" ] || sudo chown "$(id -u):$(id -g)" "${WORK}/shot.ppm"
     convert "${WORK}/shot.ppm" "$OUT"
     # tesseract reads identical pixels differently between runs: re-read first.
     for _ in 1 2 3; do
