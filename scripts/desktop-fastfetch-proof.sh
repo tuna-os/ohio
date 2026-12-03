@@ -37,7 +37,10 @@ sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/vte_term.py" "${USER_N
 # with the session's Wayland socket.
 "${SSH[@]}" 'set -e
     export XDG_RUNTIME_DIR=/run/user/$(id -u)
-    socket=$(cd "$XDG_RUNTIME_DIR" && ls wayland-[0-9] 2>/dev/null | head -1)
+    # The session exports its socket to the user manager; Tuna names it
+    # tuna-nested-<pid> or wayland-<n> depending on how it was started.
+    socket=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p")
+    [ -n "$socket" ] || socket=$(cd "$XDG_RUNTIME_DIR" && ls -t wayland-[0-9] tuna-nested-[0-9]* 2>/dev/null | grep -v "\.lock$" | head -1)
     [ -n "$socket" ] || { echo "no Wayland socket for $(id -un): is the session logged in?" >&2; ls -la "$XDG_RUNTIME_DIR" >&2; exit 1; }
     systemd-run --user --collect --unit=ohio-e2e-fastfetch \
         -E WAYLAND_DISPLAY="$socket" -E XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
