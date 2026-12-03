@@ -56,6 +56,23 @@ RUN set -ex; \
         /tmp/initramfs.img "${kernel}"; \
     ls -lh /tmp/initramfs.img
 
+# ── Stage 2b: fisherman release ──────────────────────────────────────────────
+# fisherman from its own release, not the installer Flatpak: the GNOME
+# frontend (org.bootcinstaller.Installer) is upstream bootc-installer, and the
+# fisherman it bundles predates media-input.json, so it pulls the payload from
+# the registry instead of installing the embedded OCI layout. Bump the version
+# and checksum together (checksums.txt on the fisherman release). Not
+# `ADD --checksum`: the podman on the CI runners refuses that flag.
+FROM debian:sid@sha256:46e441d513e81eb6c04119061b4abe68a5bae6fa55fd42bf39147e7d2a548bf5 AS fisherman-release
+ARG FISHERMAN_VERSION=0.15.0
+ARG FISHERMAN_SHA256=fc7d8f5d32c5fdf71b1d1bd31a71b3d0bea79a30dd809df5884151e9ec0c24fa
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates && \
+    curl --fail --location --retry 5 --retry-all-errors -o /fisherman.tar.gz \
+        "https://github.com/tuna-os/fisherman/releases/download/v${FISHERMAN_VERSION}/fisherman_${FISHERMAN_VERSION}_linux_amd64.tar.gz" && \
+    echo "${FISHERMAN_SHA256}  /fisherman.tar.gz" | sha256sum -c - && \
+    rm -rf /var/lib/apt/lists/*
+
 # ── Stage 3: Final Ohio live image ───────────────────────────────────────────
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
@@ -79,13 +96,6 @@ RUN --mount=type=bind,source=src,target=/src \
     /src/install-flatpaks.sh
 
 # ── Live-environment configure layer ─────────────────────────────────────────
-# fisherman from its own release, not the installer Flatpak: the GNOME
-# frontend (org.bootcinstaller.Installer) is upstream bootc-installer, and the
-# fisherman it bundles predates media-input.json, so it pulls the payload from
-# the registry instead of installing the embedded OCI layout. Bump the version
-# and checksum together (checksums.txt on the fisherman release).
-ADD --checksum=sha256:fc7d8f5d32c5fdf71b1d1bd31a71b3d0bea79a30dd809df5884151e9ec0c24fa \
-    https://github.com/tuna-os/fisherman/releases/download/v0.15.0/fisherman_0.15.0_linux_amd64.tar.gz \
-    /tmp/fisherman.tar.gz
+COPY --from=fisherman-release /fisherman.tar.gz /tmp/fisherman.tar.gz
 COPY src/ /tmp/src/
 RUN chmod +x /tmp/src/configure-live.sh && /tmp/src/configure-live.sh && rm -rf /tmp/src /tmp/flatpaks-list
