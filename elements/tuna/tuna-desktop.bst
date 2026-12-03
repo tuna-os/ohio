@@ -2074,6 +2074,10 @@ config:
   - install -Dm0644 share/systemd/user/tuna-session.target "%{install-root}%{prefix}/lib/systemd/user/tuna-session.target"
   - install -Dm0644 share/systemd/user/tuna-greeter.service "%{install-root}%{prefix}/lib/systemd/user/tuna-greeter.service"
   - install -Dm0644 share/greeter/gnome-login.session.conf "%{install-root}%{datadir}/tuna-desktop/greeter/gnome-login.session.conf"
+  # GNOME Initial Setup on Tuna (tuna-desktop #1431), as scripts/tuna-release
+  # installs them. tuna/greeter.bst enables the drop-in.
+  - install -Dm0644 share/systemd/user/tuna-initial-setup.service "%{install-root}%{prefix}/lib/systemd/user/tuna-initial-setup.service"
+  - install -Dm0644 share/initial-setup/gnome-initial-setup.conf "%{install-root}%{datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf"
   - install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal "%{install-root}%{datadir}/xdg-desktop-portal/portals/tuna.portal"
   - install -Dm0644 packaging/marlin/tuna-portals.conf "%{install-root}%{datadir}/xdg-desktop-portal/tuna-portals.conf"
   - install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml"
