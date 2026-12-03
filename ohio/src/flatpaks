@@ -1,0 +1,11 @@
+# Ohio live ISO flatpaks (Flathub), installed into the live squashfs at build
+# time. Kept to what the live session itself needs: the installed system gets
+# its own app set from flatpak-preinstall on first boot (elements/bluefin/
+# flatpak-apps.bst), and fisherman copies these to the target only when a
+# recipe leaves `flatpaks` unset.
+#
+# The installer frontend is NOT listed here: install-flatpaks.sh installs it
+# from the tuna-os remote, under the id in ./installer-app-id.
+#
+# Format: one app ID per line, resolved from the flathub remote.
+org.mozilla.firefox
