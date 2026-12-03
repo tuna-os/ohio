@@ -17,22 +17,31 @@ on:
           - bundle
           - core-junctions
 
-permissions: read-all
+permissions:
+  contents: read
 
 # Tracking resolves refs and stages patched sources to check their patches,
 # but never builds or publishes. Keep it independent of build concurrency.
 concurrency:
-  group: dakota-source-track
+  group: ohio-source-track
   cancel-in-progress: false
 
 env:
-  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2
+  # The bst2 image build-ohio.yml builds with, so tracking and the build use
+  # the same BuildStream.
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d
 
 # Non-junction updates land in two PRs: the main bundle (auto/track-bundle)
 # and NVIDIA components (auto/track-nvidia). Always run a full tracking pass:
 # a partial pass would drop pending updates.
 # Source selection and update logic are shared with `just update-sources`.
 # Recording/composition remain separate in .github/scripts/track_bundle.py.
+#
+# Ohio has no projectbluefin mergeraptor app, so the PR jobs push and open
+# PRs with BOT_TOKEN when that secret is set (tuna-os/tromso's pattern) and
+# with GITHUB_TOKEN otherwise. PRs opened with GITHUB_TOKEN do not start
+# pull_request workflows. tuna/tuna-desktop.bst is also committed straight
+# to testing by track-tuna-desktop.yml.
 jobs:
   tracking-matrix:
     if: github.event_name != 'workflow_dispatch' || inputs.group != 'core-junctions'
@@ -42,6 +51,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Read shared source list
         id: matrix
         run: |
@@ -65,6 +76,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Pull BuildStream container image
         run: podman pull "$BST2_IMAGE"
@@ -115,6 +128,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Just
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
@@ -144,18 +159,11 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Get mergeraptor token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
-          private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}  # zizmor: ignore[artipacked] the PR step pushes the tracking branch with the persisted token
 
       - name: Download tracked updates
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -171,7 +179,7 @@ jobs:
 
       - name: Compose bundle and NVIDIA branches and PRs
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}
           # Space-separated element slugs (file basename without .bst) to hold
           # out of the tracking PRs, e.g. while an upstream regression is fixed.
           SKIP: ${{ vars.TRACK_BUNDLE_SKIP }}
@@ -200,18 +208,11 @@ jobs:
       github.event.inputs.group == 'core-junctions' ||
       github.event_name == 'schedule'
     steps:
-      - name: Get mergeraptor token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
-          private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}  # zizmor: ignore[artipacked] the PR step pushes the tracking branch with the persisted token
 
       - name: Setup Just
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
@@ -226,7 +227,7 @@ jobs:
 
       - name: Create or update PR
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

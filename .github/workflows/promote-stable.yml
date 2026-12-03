@@ -1,0 +1,187 @@
+name: Promote testing to stable
+
+# Moves ghcr.io/tuna-os/ohio:stable to a signed build of testing, modeled on
+# tuna-os/tromso's promote-stable.yml. Ohio follows Dakota's streams: testing
+# is the daily build and stable is a tag, not a branch, so nothing here moves
+# a branch.
+#
+#   1. candidate: the newest build-ohio.yml run on testing whose sign_final
+#      job succeeded (or the run for target_sha), resolved to the digest its
+#      :<sha> tag holds. The commit must still be on testing, and it must not
+#      be older than the commit :stable was built from (rollback-stable.yml
+#      moves stable backwards).
+#   2. The digest must carry build-ohio.yml's keyless cosign signature, issued
+#      to the testing ref and to that commit.
+#   3. promote: skopeo copy --preserve-digests from the verified digest to
+#      :stable and :stable-YYYYMMDD, then check that both tags resolve to it.
+#      Copying by digest keeps the signed manifest: nothing is rebuilt or
+#      re-pushed, so the signature on the digest also covers :stable.
+#
+# Dispatch only, and dry_run defaults to true. The live ISO and the install
+# end-to-end tests are not part of this gate yet (see the PR that added this
+# file). Only the promote job can write packages; it has no checkout and runs
+# no repository code. Shares rollback-stable.yml's concurrency group.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        description: 'testing commit to promote (empty: the newest signed build-ohio.yml run on testing)'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Select and verify only; move no tags'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ohio-stable-release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/tuna-os/ohio
+  COSIGN_IDENTITY: https://github.com/tuna-os/ohio/.github/workflows/build-ohio.yml@refs/heads/testing
+  COSIGN_ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  candidate:
+    name: Select and verify the candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.select.outputs.sha }}
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - name: Install skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Select the candidate build
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TARGET_SHA" ] && ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::target_sha must be a full 40-character commit SHA"
+            exit 1
+          fi
+          # A successful run pushed and signed an image only if sign_final
+          # succeeded: a dispatch with push_image off skips it.
+          SHA="" RUN_ID=""
+          while read -r id head; do
+            if [ -n "$TARGET_SHA" ] && [ "$head" != "$TARGET_SHA" ]; then
+              continue
+            fi
+            signed=$(gh run view "$id" --repo "$GITHUB_REPOSITORY" --json jobs \
+              --jq '[.jobs[] | select(.name == "sign_final" and .conclusion == "success")] | length')
+            if [ "$signed" -gt 0 ]; then
+              SHA=$head RUN_ID=$id
+              break
+            fi
+          done < <(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-ohio.yml \
+                     --branch testing --status success --limit 30 \
+                     --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"')
+          if [ -z "$SHA" ]; then
+            echo "::error::no successful, signed build-ohio.yml run on testing${TARGET_SHA:+ for ${TARGET_SHA}} among the last 30"
+            exit 1
+          fi
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::run ${RUN_ID} has head SHA '${SHA}'"; exit 1; }
+          ON_TESTING=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${SHA}...testing" --jq .status)
+          case "$ON_TESTING" in
+            ahead|identical) ;;
+            *) echo "::error::${SHA} is not on testing (${ON_TESTING})"; exit 1 ;;
+          esac
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "- Candidate: \`${SHA}\` (build-ohio.yml run ${RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resolve and verify the image digest
+        id: verify
+        env:
+          SHA: ${{ steps.select.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::'${SHA}' is not a full commit SHA"; exit 1; }
+          if ! DIGEST=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:${SHA}"); then
+            echo "::error::${IMAGE}:${SHA} not found"
+            exit 1
+          fi
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${IMAGE}:${SHA} has digest '${DIGEST}'"; exit 1; }
+          # Exact identity, and the certificate must name this commit, so a
+          # signature from another workflow, ref or commit does not pass.
+          cosign verify \
+            --certificate-identity "$COSIGN_IDENTITY" \
+            --certificate-oidc-issuer "$COSIGN_ISSUER" \
+            --certificate-github-workflow-sha "$SHA" \
+            "${IMAGE}@${DIGEST}" > /dev/null
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "- Verified: \`${IMAGE}@${DIGEST}\` signed by \`${COSIGN_IDENTITY}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Refuse to move stable backwards
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.select.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ! STABLE=$(skopeo inspect --no-tags "docker://${IMAGE}:stable"); then
+            echo "- No \`:stable\` yet" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          REV=$(jq -r '.Labels["org.opencontainers.image.revision"] // empty' <<< "$STABLE")
+          if ! [[ "$REV" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::${IMAGE}:stable has no commit in org.opencontainers.image.revision ('${REV}')"
+            exit 1
+          fi
+          STATUS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${REV}...${SHA}" --jq .status)
+          case "$STATUS" in
+            ahead|identical) ;;
+            *) echo "::error::${IMAGE}:stable is at ${REV}; ${SHA} is ${STATUS} of it. Use rollback-stable.yml to go back."; exit 1 ;;
+          esac
+          echo "- Current \`:stable\`: \`${REV}\` ($(jq -r .Digest <<< "$STABLE"))" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Move :stable to the verified digest
+    needs: candidate
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      packages: write
+    steps:
+      - name: Install skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Copy the verified digest to the stable tags
+        env:
+          SHA: ${{ needs.candidate.outputs.sha }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::bad candidate '${SHA}' @ '${DIGEST}'"; exit 1; }
+          for tag in stable "stable-$(date -u +%Y%m%d)"; do
+            skopeo copy --preserve-digests --all \
+              "docker://${IMAGE}@${DIGEST}" "docker://${IMAGE}:${tag}"
+            now=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:${tag}")
+            if [ "$now" != "$DIGEST" ]; then
+              echo "::error::${IMAGE}:${tag} is ${now}, expected ${DIGEST}"
+              exit 1
+            fi
+            echo "- \`${IMAGE}:${tag}\` → \`${DIGEST}\` (\`${SHA}\`)" >> "$GITHUB_STEP_SUMMARY"
+          done
