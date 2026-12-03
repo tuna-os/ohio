@@ -188,25 +188,41 @@ jobs:
           # Dakota's streams: testing is the daily build (also :latest).
           TAGS="testing testing-${DATE_TAG} latest ${GITHUB_SHA}"
           digestfile="${RUNNER_TEMP}/push-digest"
-          digest=""
-          for tag in $TAGS; do
-            sudo podman tag "localhost/${PUBLISH_NAME}:latest" "${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}"
-            pushed=false
+          # Push once, then add the other tags on the registry by copying that
+          # manifest by digest. Each podman push recompresses with zstd and
+          # the output differs, so pushing per tag gave every tag its own
+          # digest (run 46972032176).
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          first=${TAGS%% *}
+          sudo podman tag "localhost/${PUBLISH_NAME}:latest" "${IMAGE_REGISTRY}/${PUBLISH_NAME}:${first}"
+          pushed=false
+          for i in 1 2 3; do
+            if sudo podman push --compression-format=zstd --digestfile "$digestfile" \
+                 "${IMAGE_REGISTRY}/${PUBLISH_NAME}:${first}"; then
+              pushed=true
+              break
+            fi
+            echo "Retry $i..."; sleep 5
+          done
+          [ "$pushed" = true ] || { echo "::error::push of ${first} failed three times"; exit 1; }
+          digest=$(sudo cat "$digestfile")
+          for tag in ${TAGS#* }; do
+            copied=false
             for i in 1 2 3; do
-              if sudo podman push --compression-format=zstd --digestfile "$digestfile" \
-                   "${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}"; then
-                pushed=true
+              if sudo skopeo copy --preserve-digests \
+                   "docker://${IMAGE_REGISTRY}/${PUBLISH_NAME}@${digest}" \
+                   "docker://${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}"; then
+                copied=true
                 break
               fi
               echo "Retry $i..."; sleep 5
             done
-            [ "$pushed" = true ] || { echo "::error::push of ${tag} failed three times"; exit 1; }
-            tag_digest=$(sudo cat "$digestfile")
-            if [ -n "$digest" ] && [ "$tag_digest" != "$digest" ]; then
-              echo "::error::tag ${tag} is ${tag_digest}, earlier tags are ${digest}"
+            [ "$copied" = true ] || { echo "::error::tagging ${tag} failed three times"; exit 1; }
+            tag_digest=$(sudo skopeo inspect --raw "docker://${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}" | sha256sum | cut -d' ' -f1)
+            if [ "sha256:${tag_digest}" != "$digest" ]; then
+              echo "::error::tag ${tag} is sha256:${tag_digest}, ${first} is ${digest}"
               exit 1
             fi
-            digest="$tag_digest"
           done
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "- \`${IMAGE_REGISTRY}/${PUBLISH_NAME}@${digest}\` (${TAGS})" >> "$GITHUB_STEP_SUMMARY"
