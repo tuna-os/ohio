@@ -23,6 +23,10 @@ sources:
   ref: f5213ca61615bb79a8315fc4c5378a80ca93922e
 - kind: local
   path: files/wallpaper-month
+# Ohio's TunaOS branding replaces Bluefin's logos (files/tuna/branding/README.md).
+- kind: local
+  path: files/tuna/branding
+  directory: ohio-branding
 - kind: remote
   url: github-raw:projectbluefin/artwork/de74de65647f9109594345fd30966136d70fa458/assets/vector/logos/bluefin/bluefin-logo-light.svg
   ref: d336d743082bded58c561c2c53baf1896dae87d7346224d9d06512e6c247cf74
@@ -115,14 +119,16 @@ config:
     # Map Bluefin icons to GNOME OS expected names
     # About dialog (gnome-control-center reads LOGO=img-logo-icon from os-release,
     # then looks for img-logo-icon-text-dark, img-logo-icon-text, img-logo-icon-dark, img-logo-icon)
-    install -Dm644 bluefin-logo-light.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon-text.svg"
-    install -Dm644 bluefin-logo-dark.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon-text-dark.svg"
-    install -Dm644 bluefin-logo-light.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon.svg"
-    install -Dm644 bluefin-logo-dark.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon-dark.svg"
-    # Match Bluefin's subtle greeter footprint without resizing the About artwork.
-    sed 's/width="[^"]*" height="[^"]*"/width="150" height="61"/' bluefin-logo-dark.svg > "%{install-root}%{datadir}/pixmaps/bluefin-gdm-wordmark.svg"
-    # Override GNOME OS boot logo with Bluefin branding
-    cp "%{install-root}%{datadir}/pixmaps/fedora-gdm-logo.png" "%{install-root}%{datadir}/pixmaps/gnome-boot-logo.png"
+    # Ohio's TunaOS lettermark: "-dark" names are for the dark style, so they
+    # get the light-text lettermark.
+    install -Dm644 ohio-branding/ohio-lettermark-dark.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon-text.svg"
+    install -Dm644 ohio-branding/ohio-lettermark.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon-text-dark.svg"
+    install -Dm644 ohio-branding/ohio.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon.svg"
+    install -Dm644 ohio-branding/ohio.svg "%{install-root}%{datadir}/pixmaps/img-logo-icon-dark.svg"
+    # ohio-lettermark.svg at the greeter's 150 px width (Bluefin's footprint).
+    install -Dm644 ohio-branding/ohio-gdm-wordmark.svg "%{install-root}%{datadir}/pixmaps/ohio-gdm-wordmark.svg"
+    # GNOME OS boot logo
+    install -Dm644 ohio-branding/ohio-boot-logo.png "%{install-root}%{datadir}/pixmaps/gnome-boot-logo.png"
     install -Dm755 bluefin-wallpaper-month-sync "%{install-root}%{prefix}/libexec/bluefin-wallpaper-month-sync"
     install -Dm644 bluefin-wallpaper-month.service "%{install-root}%{prefix}/lib/systemd/system/bluefin-wallpaper-month.service"
     mkdir -p "%{install-root}%{prefix}/lib/systemd/system/multi-user.target.wants"
@@ -133,7 +139,7 @@ config:
     printf 'user-db:user\nsystem-db:distro\n' > "%{install-root}%{sysconfdir}/dconf/profile/user"
 
     # Match Bluefin/Fedora's login-screen schema default; GDM positions it bottom-center.
-    printf "[org.gnome.login-screen]\nlogo='%{datadir}/pixmaps/bluefin-gdm-wordmark.svg'\n" > "%{install-root}%{datadir}/glib-2.0/schemas/zz1-bluefin-gdm.gschema.override"
+    printf "[org.gnome.login-screen]\nlogo='%{datadir}/pixmaps/ohio-gdm-wordmark.svg'\n" > "%{install-root}%{datadir}/glib-2.0/schemas/zz1-bluefin-gdm.gschema.override"
 
     # Dakota is a fresh BuildStream image — users never migrate from legacy-rechunk.
     # Remove the rechunker-group-fix migration aid that common ships for Bluefin/LTS.
