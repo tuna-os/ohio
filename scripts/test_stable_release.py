@@ -1,0 +1,251 @@
+"""Offline tests for Ohio's promote-stable.yml and rollback-stable.yml.
+
+The workflow steps run as written, with stub skopeo, cosign and gh commands
+that log their calls. Nothing reaches a registry or GitHub.
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github/workflows"
+PROMOTE = WORKFLOWS / "promote-stable.yml"
+ROLLBACK = WORKFLOWS / "rollback-stable.yml"
+IMAGE = "ghcr.io/tuna-os/ohio"
+IDENTITY = "https://github.com/tuna-os/ohio/.github/workflows/build-ohio.yml@refs/heads/testing"
+SHA = "a" * 40
+OLD_SHA = "b" * 40
+DIGEST = "sha256:" + "1" * 64
+OTHER_DIGEST = "sha256:" + "f" * 64
+
+STUB = textwrap.dedent('''\
+    import json, os, sys
+    from pathlib import Path
+    tool, args = Path(sys.argv[0]).name, sys.argv[1:]
+    with Path(os.environ["STUB_LOG"]).open("a") as log:
+        log.write(json.dumps([tool] + args) + "\\n")
+    state = Path(os.environ["STUB_STATE"])
+    s = json.loads(state.read_text())
+    if tool == "skopeo" and args[:2] == ["inspect", "--no-tags"]:
+        ref = args[-1].removeprefix("docker://")
+        tag = ref.rsplit(":", 1)[1]
+        if tag not in s["tags"]:
+            print("manifest unknown", file=sys.stderr)
+            sys.exit(1)
+        digest, revision = s["tags"][tag]
+        if "--format" in args:
+            print(digest)
+        else:
+            labels = {"org.opencontainers.image.revision": revision} if revision else {}
+            print(json.dumps({"Digest": digest, "Labels": labels}))
+    elif tool == "skopeo" and args[:1] == ["copy"]:
+        # Record where the tag now points, so the step's own check sees it.
+        landed = s.get("copy_lands") or args[-2].rsplit("@", 1)[1]
+        s["tags"][args[-1].rsplit(":", 1)[1]] = [landed, ""]
+        state.write_text(json.dumps(s))
+    elif tool == "cosign":
+        sys.exit(0 if s.get("signed", True) else 1)
+    elif tool == "gh" and args[:2] == ["run", "list"]:
+        print("\\n".join(f"{r['id']} {r['sha']}" for r in s["runs"]))
+    elif tool == "gh" and args[:2] == ["run", "view"]:
+        print(1 if int(args[2]) in s["signed_runs"] else 0)
+    elif tool == "gh" and args[:1] == ["api"]:
+        print(s["compare"].get(args[1].split("/compare/", 1)[1], "diverged"))
+    else:
+        sys.exit(99)
+    ''')
+
+
+def workflow_env(text):
+    block = text.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
+    return dict(line.strip().split(": ", 1) for line in block.splitlines())
+
+
+def step_script(text, name):
+    step = text.split(f"      - name: {name}\n", 1)[1]
+    body = step.split("        run: |\n", 1)[1].splitlines(keepends=True)
+    end = next((i for i, line in enumerate(body)
+                if line.strip() and not line.startswith(" " * 10)), len(body))
+    return textwrap.dedent("".join(body[:end]))
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"),
+                     "bash and jq are required to exercise the workflow steps")
+class StepTests(unittest.TestCase):
+    def run_step(self, workflow, name, scenario, **env):
+        text = workflow.read_text()
+        script = step_script(text, name)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log, output, summary, state = (root / "log", root / "output",
+                                           root / "summary", root / "state")
+            for path in (log, output, summary):
+                path.touch()
+            state.write_text(json.dumps(scenario))
+            for tool in ("skopeo", "cosign", "gh"):
+                stub = root / tool
+                stub.write_text(f"#!{sys.executable}\n" + STUB)
+                stub.chmod(0o700)
+            full_env = dict(os.environ, **workflow_env(text), **env,
+                            PATH=str(root) + os.pathsep + os.environ["PATH"],
+                            STUB_LOG=str(log), STUB_STATE=str(state),
+                            GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary),
+                            GITHUB_REPOSITORY="tuna-os/ohio")
+            result = subprocess.run(["bash", "-c", script], cwd=root, env=full_env,
+                                    capture_output=True, text=True, timeout=30)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            return result, calls, output.read_text()
+
+
+class VerifyTests(StepTests):
+    NAME = "Resolve and verify the image digest"
+
+    def test_both_workflows_verify_the_same_way(self):
+        self.assertEqual(step_script(PROMOTE.read_text(), self.NAME),
+                         step_script(ROLLBACK.read_text(), self.NAME))
+        for workflow in (PROMOTE, ROLLBACK):
+            env = workflow_env(workflow.read_text())
+            self.assertEqual(env["IMAGE"], IMAGE)
+            self.assertEqual(env["COSIGN_IDENTITY"], IDENTITY)
+
+    def test_verifies_the_exact_identity_on_the_digest(self):
+        result, calls, output = self.run_step(
+            ROLLBACK, self.NAME, {"tags": {SHA: [DIGEST, SHA]}}, SHA=SHA)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output, f"digest={DIGEST}\n")
+        self.assertEqual(calls[-1], [
+            "cosign", "verify",
+            "--certificate-identity", IDENTITY,
+            "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
+            "--certificate-github-workflow-sha", SHA,
+            f"{IMAGE}@{DIGEST}"])
+
+    def test_unsigned_digest_is_refused(self):
+        result, _, output = self.run_step(
+            ROLLBACK, self.NAME, {"tags": {SHA: [DIGEST, SHA]}, "signed": False}, SHA=SHA)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "")
+
+    def test_missing_tag_and_bad_sha_are_refused(self):
+        result, _, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}}, SHA=SHA)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"::error::{IMAGE}:{SHA} not found", result.stdout)
+        result, calls, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}}, SHA="main")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(calls, [])
+
+
+class CopyTests(StepTests):
+    NAME = "Copy the verified digest to the stable tags"
+
+    def test_copies_by_digest_and_checks_each_tag(self):
+        for workflow, dated in ((PROMOTE, "stable-2"), (ROLLBACK, "stable-rollback-2")):
+            with self.subTest(workflow=workflow.name):
+                result, calls, _ = self.run_step(workflow, self.NAME, {"tags": {}},
+                                                 SHA=SHA, DIGEST=DIGEST)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                copies = [c for c in calls if c[1] == "copy"]
+                self.assertEqual(len(copies), 2)
+                for copy in copies:
+                    self.assertEqual(copy[:5], ["skopeo", "copy", "--preserve-digests", "--all",
+                                                f"docker://{IMAGE}@{DIGEST}"])
+                self.assertEqual(copies[0][5], f"docker://{IMAGE}:stable")
+                self.assertTrue(copies[1][5].startswith(f"docker://{IMAGE}:{dated}"), copies[1])
+
+    def test_tag_that_lands_on_another_digest_fails(self):
+        for workflow in (PROMOTE, ROLLBACK):
+            with self.subTest(workflow=workflow.name):
+                result, _, _ = self.run_step(workflow, self.NAME,
+                                             {"tags": {}, "copy_lands": OTHER_DIGEST},
+                                             SHA=SHA, DIGEST=DIGEST)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"::error::{IMAGE}:stable is {OTHER_DIGEST}", result.stdout)
+
+    def test_bad_inputs_move_nothing(self):
+        result, calls, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}},
+                                         SHA=SHA, DIGEST="sha256:short")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(calls, [])
+
+
+class SelectTests(StepTests):
+    NAME = "Select the candidate build"
+    RUNS = [{"id": 3, "sha": "c" * 40}, {"id": 2, "sha": SHA}, {"id": 1, "sha": OLD_SHA}]
+
+    def select(self, target="", signed_runs=(2, 1), compare=None):
+        scenario = {"tags": {}, "runs": self.RUNS, "signed_runs": list(signed_runs),
+                    "compare": compare or {f"{SHA}...testing": "ahead",
+                                           f"{OLD_SHA}...testing": "ahead"}}
+        return self.run_step(PROMOTE, self.NAME, scenario, TARGET_SHA=target, GH_TOKEN="x")
+
+    def test_newest_signed_run_wins(self):
+        result, _, output = self.select()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output, f"sha={SHA}\n")
+
+    def test_target_sha_selects_its_run(self):
+        result, _, output = self.select(target=OLD_SHA)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output, f"sha={OLD_SHA}\n")
+
+    def test_unsigned_or_off_testing_candidates_are_refused(self):
+        result, _, output = self.select(signed_runs=())
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(output, "")
+        result, _, output = self.select(compare={f"{SHA}...testing": "diverged"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not on testing", result.stdout)
+        result, calls, _ = self.select(target="HEAD")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(calls, [])
+
+
+class BackwardsTests(StepTests):
+    NAME = "Refuse to move stable backwards"
+
+    def check(self, compare, stable=(DIGEST, OLD_SHA)):
+        tags = {"stable": list(stable)} if stable else {}
+        return self.run_step(PROMOTE, self.NAME,
+                             {"tags": tags, "compare": {f"{OLD_SHA}...{SHA}": compare}},
+                             SHA=SHA, GH_TOKEN="x")
+
+    def test_forward_or_first_promotion_passes(self):
+        for compare in ("ahead", "identical"):
+            self.assertEqual(self.check(compare)[0].returncode, 0)
+        self.assertEqual(self.check("diverged", stable=None)[0].returncode, 0)
+
+    def test_older_candidate_or_unlabelled_stable_fails(self):
+        for compare in ("behind", "diverged"):
+            result = self.check(compare)[0]
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Use rollback-stable.yml", result.stdout)
+        self.assertEqual(self.check("ahead", stable=(DIGEST, ""))[0].returncode, 1)
+
+
+class WorkflowContractTests(unittest.TestCase):
+    def test_dispatch_only_dry_run_by_default_and_one_concurrency_group(self):
+        for workflow in (PROMOTE, ROLLBACK):
+            text = workflow.read_text()
+            triggers = text.split("\npermissions:", 1)[0]
+            self.assertIn("\n  workflow_dispatch:", triggers)
+            self.assertNotIn("\n  schedule:", triggers)
+            self.assertNotIn("\n  push:", triggers)
+            self.assertIn("      dry_run:\n", triggers)
+            self.assertIn("        type: boolean\n        default: true\n", triggers)
+            self.assertIn("\nconcurrency:\n  group: ohio-stable-release\n  cancel-in-progress: false\n",
+                          text)
+            self.assertIn("    if: ${{ !inputs.dry_run }}\n", text)
+            self.assertNotIn("actions/checkout", text)
+            self.assertEqual(text.count("packages: write"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

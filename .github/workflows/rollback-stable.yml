@@ -1,28 +1,32 @@
 name: Rollback :stable
 
-# One-button rollback for all four ghcr.io/projectbluefin/dakota{,-nvidia}{,-gaming}:stable
-# tags when a promoted image is bad. Mirrors the publish/promotion supply-chain checks:
-#   1. Inspect the target SHA-pinned images exist.
-#   2. cosign verify them against the anchored publish.yml identity.
-#   3. skopeo copy --preserve-digests --all the verified digests into :stable.
+# One-button rollback of ghcr.io/tuna-os/ohio:stable when a promoted image is
+# bad, modeled on tuna-os/tromso's rollback-stable.yml. Ohio's stable is a tag
+# only, so unlike tromso no branch moves.
 #
-# workflow_dispatch only. Defaults to dry_run=true — humans must opt-in to
-# moving tags. Concurrency group is shared with execute-release so this cannot
-# race with a promotion in flight.
+#   1. verify: resolve ghcr.io/tuna-os/ohio:<target_sha> to a digest and check
+#      build-ohio.yml's keyless cosign signature on it (exact identity, the
+#      testing ref, and that commit).
+#   2. rollback: skopeo copy --preserve-digests from that digest to :stable
+#      and to a dated stable-rollback-YYYYMMDD-HHMM tag, then check both.
+#
+# Dispatch only, and dry_run defaults to true: a human opts in to moving tags.
+# Shares promote-stable.yml's concurrency group, so it cannot race a
+# promotion.
 
 on:
   workflow_dispatch:
     inputs:
       target_sha:
-        description: 'SHA of the previously-promoted commit to roll back to. Must be a commit that previously held :stable. Find via: gh run list --workflow execute-release.yml --status success'
+        description: 'Full testing commit SHA to roll back to (it must have a ghcr.io/tuna-os/ohio:<sha> tag; see the step summaries of earlier promote-stable.yml runs)'
         required: true
         type: string
       reason:
-        description: 'Human reason for rollback. Logged in step summary and GitHub Release notes.'
+        description: 'Why (logged in the step summary)'
         required: true
         type: string
       dry_run:
-        description: 'Inspect + cosign verify only, do not move tags. Defaults to true — opt out only when ready to roll back live.'
+        description: 'Only verify and report; move nothing'
         required: false
         type: boolean
         default: true
@@ -31,215 +35,102 @@ permissions:
   contents: read
 
 concurrency:
-  group: dakota-execute-release
+  group: ohio-stable-release
   cancel-in-progress: false
 
 env:
-  # Promotion moves all four variants as a set, so rollback does too.
-  IMAGES: dakota dakota-nvidia dakota-gaming dakota-nvidia-gaming
+  IMAGE: ghcr.io/tuna-os/ohio
+  COSIGN_IDENTITY: https://github.com/tuna-os/ohio/.github/workflows/build-ohio.yml@refs/heads/testing
+  COSIGN_ISSUER: https://token.actions.githubusercontent.com
 
 jobs:
   verify:
-    name: Verify rollback target
-    runs-on: ubuntu-26.04
+    name: Verify the rollback target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
-      digests: ${{ steps.digests.outputs.digests }}
-    env:
-      TARGET_SHA: ${{ inputs.target_sha }}
-      COSIGN_IDENTITY_REGEXP: ^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$
-      COSIGN_ISSUER: https://token.actions.githubusercontent.com
+      digest: ${{ steps.verify.outputs.digest }}
     steps:
       - name: Install skopeo
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Inspect SHA-pinned images and capture digests
-        id: digests
+      - name: Resolve and verify the image digest
+        id: verify
+        env:
+          SHA: ${{ inputs.target_sha }}
         run: |
           set -euo pipefail
-          DIGESTS='{}'
-          for image in $IMAGES; do
-            if ! skopeo inspect --no-tags \
-                "docker://ghcr.io/projectbluefin/${image}:${TARGET_SHA}" > "/tmp/${image}.json" 2>&1; then
-              echo "::error::ghcr.io/projectbluefin/${image}:${TARGET_SHA} not found. All four variants must exist at the target SHA; refusing to roll back a partial set."
-              cat "/tmp/${image}.json"
-              exit 1
-            fi
-            digest=$(jq -r '.Digest' "/tmp/${image}.json")
-            if [ -z "$digest" ] || [ "$digest" = "null" ]; then
-              echo "::error::Failed to resolve digest for ${image}:${TARGET_SHA}"
-              exit 1
-            fi
-            DIGESTS=$(jq -c --arg image "$image" --arg digest "$digest" '. + {($image): $digest}' <<< "$DIGESTS")
-            echo "${image}:${TARGET_SHA} → ${digest}"
-          done
-          echo "digests=${DIGESTS}" >> "$GITHUB_OUTPUT"
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::'${SHA}' is not a full commit SHA"; exit 1; }
+          if ! DIGEST=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:${SHA}"); then
+            echo "::error::${IMAGE}:${SHA} not found"
+            exit 1
+          fi
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${IMAGE}:${SHA} has digest '${DIGEST}'"; exit 1; }
+          # Exact identity, and the certificate must name this commit, so a
+          # signature from another workflow, ref or commit does not pass.
+          cosign verify \
+            --certificate-identity "$COSIGN_IDENTITY" \
+            --certificate-oidc-issuer "$COSIGN_ISSUER" \
+            --certificate-github-workflow-sha "$SHA" \
+            "${IMAGE}@${DIGEST}" > /dev/null
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "- Verified: \`${IMAGE}@${DIGEST}\` signed by \`${COSIGN_IDENTITY}\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify cosign signatures
+      - name: Summary
         env:
-          DIGESTS: ${{ steps.digests.outputs.digests }}
-        run: |
-          set -euo pipefail
-          for image in $IMAGES; do
-            digest=$(jq -r --arg image "$image" '.[$image]' <<< "$DIGESTS")
-            cosign verify \
-              --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
-              --certificate-oidc-issuer "$COSIGN_ISSUER" \
-              "ghcr.io/projectbluefin/${image}@${digest}"
-          done
-
-      - name: Verify summary
-        env:
-          DIGESTS: ${{ steps.digests.outputs.digests }}
+          SHA: ${{ inputs.target_sha }}
           REASON: ${{ inputs.reason }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          current=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:stable" 2>/dev/null || echo none)
           {
             echo "## Rollback target verified"
-            echo ""
-            echo "- **target_sha:** \`${TARGET_SHA}\`"
-            echo "- **reason:** ${REASON}"
-            echo "- **dry_run:** \`${DRY_RUN}\`"
-            for image in $IMAGES; do
-              echo "- **${image} digest:** \`$(jq -r --arg image "$image" '.[$image]' <<< "$DIGESTS")\`"
-            done
-            echo ""
-            echo "All cosign signatures verified against \`publish.yml@refs/heads/testing\`."
+            echo "- target: \`${SHA}\`"
+            echo "- current \`:stable\`: \`${current}\`"
+            echo "- reason: ${REASON}"
+            echo "- actor: ${GITHUB_ACTOR}"
+            echo "- dry_run: \`${DRY_RUN}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   rollback:
-    name: Move :stable tags
+    name: Move :stable to the verified digest
     needs: verify
     if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
-      contents: read
       packages: write
-      id-token: write
-    env:
-      DIGESTS: ${{ needs.verify.outputs.digests }}
     steps:
       - name: Install skopeo
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
 
-      - name: Login to GHCR (skopeo)
+      - name: Log in to GHCR
         env:
-          GH_ACTOR: ${{ github.actor }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          echo "$GH_TOKEN" | skopeo login ghcr.io --username "$GH_ACTOR" --password-stdin
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       # Copy by the digest cosign verified, not the SHA tag, so a tag moved
       # after verification cannot change what lands on :stable.
-      - name: Revert :stable tags to the verified digests
+      - name: Copy the verified digest to the stable tags
+        env:
+          SHA: ${{ inputs.target_sha }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
         run: |
           set -euo pipefail
-          for image in $IMAGES; do
-            digest=$(jq -r --arg image "$image" '.[$image]' <<< "$DIGESTS")
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::bad target '${SHA}' @ '${DIGEST}'"; exit 1; }
+          for tag in stable "stable-rollback-$(date -u +%Y%m%d-%H%M)"; do
             skopeo copy --preserve-digests --all \
-              "docker://ghcr.io/projectbluefin/${image}@${digest}" \
-              "docker://ghcr.io/projectbluefin/${image}:stable"
-          done
-
-      - name: Verify reverted :stable digests match target
-        run: |
-          set -euo pipefail
-          for image in $IMAGES; do
-            expected=$(jq -r --arg image "$image" '.[$image]' <<< "$DIGESTS")
-            now=$(skopeo inspect --no-tags "docker://ghcr.io/projectbluefin/${image}:stable" | jq -r .Digest)
-            if [ "$now" != "$expected" ]; then
-              echo "::error::${image}:stable digest=$now, expected $expected"
+              "docker://${IMAGE}@${DIGEST}" "docker://${IMAGE}:${tag}"
+            now=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:${tag}")
+            if [ "$now" != "$DIGEST" ]; then
+              echo "::error::${IMAGE}:${tag} is ${now}, expected ${DIGEST}"
               exit 1
             fi
+            echo "- \`${IMAGE}:${tag}\` → \`${DIGEST}\` (\`${SHA}\`)" >> "$GITHUB_STEP_SUMMARY"
           done
-          echo "All four :stable tags now point at the verified target digests."
-
-  record:
-    name: Record rollback in audit trail
-    needs: [verify, rollback]
-    if: ${{ always() && !inputs.dry_run && needs.rollback.result == 'success' }}
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TARGET_SHA: ${{ inputs.target_sha }}
-      REASON: ${{ inputs.reason }}
-      ACTOR: ${{ github.actor }}
-      DIGESTS: ${{ needs.verify.outputs.digests }}
-    steps:
-      - name: Compose rollback notes
-        id: notes
-        run: |
-          set -euo pipefail
-          TS=$(date -u +%s)
-          TS_HUMAN=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          TAG="rollback-${TARGET_SHA}-${TS}"
-          {
-            echo "# :stable rollback"
-            echo ""
-            echo "**Actor:** @${ACTOR}"
-            echo "**Timestamp:** ${TS_HUMAN}"
-            echo "**Target SHA:** \`${TARGET_SHA}\`"
-            echo ""
-            echo "## Reason"
-            echo ""
-            echo "${REASON}"
-            echo ""
-            echo "## Reverted digests"
-            echo ""
-            echo "| Image | Tag | Digest |"
-            echo "|---|---|---|"
-            for image in $IMAGES; do
-              echo "| ${image} | :stable | \`$(jq -r --arg image "$image" '.[$image]' <<< "$DIGESTS")\` |"
-            done
-            echo ""
-            echo "All digests were cosign-verified against \`publish.yml@refs/heads/testing\` before tags were moved."
-          } > rollback-notes.md
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "ts_human=${TS_HUMAN}" >> "$GITHUB_OUTPUT"
-
-      - name: Create GitHub Release documenting rollback
-        env:
-          REPO: ${{ github.repository }}
-          TAG: ${{ steps.notes.outputs.tag }}
-        run: |
-          set -euo pipefail
-          # The release is tagged at the target_sha so the audit trail points
-          # at the commit whose image now serves :stable. Marked prerelease so
-          # it does not displace the most-recent stable release listing.
-          gh release create "$TAG" \
-            --repo "$REPO" \
-            --target "$TARGET_SHA" \
-            --title "Rollback :stable → ${TARGET_SHA}" \
-            --notes-file rollback-notes.md \
-            --prerelease
-
-      - name: Step summary
-        env:
-          TAG: ${{ steps.notes.outputs.tag }}
-          TS_HUMAN: ${{ steps.notes.outputs.ts_human }}
-        run: |
-          {
-            echo "## :stable rolled back"
-            echo ""
-            echo "- **target_sha:** \`${TARGET_SHA}\`"
-            echo "- **actor:** @${ACTOR}"
-            echo "- **timestamp:** ${TS_HUMAN}"
-            echo "- **reason:** ${REASON}"
-            for image in $IMAGES; do
-              echo "- **${image} digest:** \`$(jq -r --arg image "$image" '.[$image]' <<< "$DIGESTS")\`"
-            done
-            echo "- **audit release:** \`${TAG}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
