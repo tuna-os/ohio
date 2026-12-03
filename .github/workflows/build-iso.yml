@@ -10,6 +10,31 @@ name: Build and Publish Ohio Live ISO
 # design and is left as it is.
 
 on:
+  # promote-stable.yml calls this twice with one immutable candidate: a
+  # boot-checked build that publishes nothing, then, after :stable moves, the
+  # stable ISO under ohio/stable/. As in tuna-os/tromso.
+  workflow_call:
+    inputs:
+      candidate_sha:
+        description: 'Candidate testing commit to check out and name the ISO after'
+        type: string
+        default: ''
+      payload_ref:
+        description: 'Candidate payload, pinned by digest'
+        type: string
+        default: ''
+      update_ref:
+        description: 'Installed update channel'
+        type: string
+        default: ''
+      release_channel:
+        description: 'stable publishes under ohio/stable/'
+        type: string
+        default: ''
+      skip_upload:
+        description: 'Build, sign and boot the ISO but publish nothing'
+        type: boolean
+        default: true
   workflow_run:
     # Rebuild the ISO whenever a fresh OCI image lands on GHCR.
     workflows: ["Build Ohio (Multi-Runner)"]
@@ -46,8 +71,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  # A call from promote-stable.yml shares the caller's github.workflow; keep
+  # its two calls (and any channel build) out of each other's way.
+  group: build-iso-${{ github.event.workflow_run.head_branch || github.head_ref || github.ref_name }}-${{ inputs.release_channel || 'testing' }}-${{ inputs.candidate_sha }}
+  cancel-in-progress: ${{ inputs.candidate_sha == '' }}
 
 env:
   IMAGE: ghcr.io/tuna-os/ohio
@@ -70,7 +97,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       - name: Decide whether this run may publish
@@ -79,8 +106,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.event.workflow_run.head_branch || github.ref_name }}
           SKIP_UPLOAD: ${{ inputs.skip_upload }}
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
+          PAYLOAD_REF: ${{ inputs.payload_ref }}
         run: |
-          # testing is Ohio's only channel so far (no :stable yet).
+          # testing ISOs go to ohio/, stable ISOs (promote-stable.yml only,
+          # pinned to the promoted digest) to ohio/stable/.
           publish=true
           if [ "$EVENT" = pull_request ] || [ "$SKIP_UPLOAD" = true ]; then
             publish=false
@@ -88,8 +118,19 @@ jobs:
             echo "::error::Branch ISO builds require skip_upload=true"
             exit 1
           fi
+          case "$RELEASE_CHANNEL" in
+            stable)
+              if ! [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio@sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::a stable ISO needs payload_ref pinned to an ohio digest, got '${PAYLOAD_REF}'"
+                exit 1
+              fi
+              prefix=ohio/stable ;;
+            '') prefix=ohio ;;
+            *) echo "::error::unknown release_channel '${RELEASE_CHANNEL}'"; exit 1 ;;
+          esac
           echo "publish=${publish}" >> "$GITHUB_OUTPUT"
-          echo "r2_prefix=ohio" >> "$GITHUB_OUTPUT"
+          echo "r2_prefix=${prefix}" >> "$GITHUB_OUTPUT"
+          echo "- Channel: \`${RELEASE_CHANNEL:-testing}\`, R2 prefix \`${prefix}/\`, publish ${publish}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Free disk space
         # Must run before Setup Just: tool-cache:true wipes the runner tool
@@ -165,7 +206,7 @@ jobs:
       - name: Compute ISO name
         id: iso
         env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          HEAD_SHA: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.sha }}
         run: |
           DATE=$(date -u +%Y%m%d)
           SHA=$(echo "${HEAD_SHA}" | cut -c1-7)
@@ -202,7 +243,9 @@ jobs:
         id: verify_signature
         if: steps.sign.outcome == 'success'
         env:
-          EXPECTED_IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+          # The certificate names this file even when promote-stable.yml
+          # calls it; github.workflow_ref would name the caller.
+          EXPECTED_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/build-iso.yml@${{ github.ref }}
         run: |
           ISO="${{ steps.iso.outputs.path }}"
           BUNDLE="${{ steps.sign.outputs.bundle_path }}"

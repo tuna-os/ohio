@@ -40,7 +40,7 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 |---|---|---|
 | Image builds, signs and publishes | [build-ohio](.github/workflows/build-ohio.yml), nightly | passing |
 | Live ISO boots (`OHIO_LIVE_READY` on serial) | [build-iso](.github/workflows/build-iso.yml) | passing |
-| Plain install, then boot to the Tuna desktop with fastfetch in a terminal | [test-plain-install](.github/workflows/test-plain-install.yml) | passing to the login screen; desktop proof new |
+| Plain install, then boot to the Tuna desktop with fastfetch in a terminal | [test-plain-install](.github/workflows/test-plain-install.yml) | passing |
 | LUKS install, Plymouth unlock, then boot | [test-luks-install](.github/workflows/test-luks-install.yml) | passing |
 | Utah OSTree to Ohio on btrfs+LUKS (`bootc-migrate`) | [media-writer#31](https://github.com/tuna-os/media-writer/pull/31) | passing on a branch run |
 
@@ -53,8 +53,10 @@ Ohio is pre-alpha: use a VM or a machine you can reinstall.
 **Switch an existing bootc system** (keeps accounts and data):
 
 ```sh
-sudo bootc switch ghcr.io/tuna-os/ohio:testing
+sudo bootc switch ghcr.io/tuna-os/ohio:stable
 ```
+
+Use `:testing` instead for the daily build.
 
 **Verify the image signature.** CI signs each digest with cosign and no key:
 
@@ -64,14 +66,14 @@ cosign verify ghcr.io/tuna-os/ohio:testing \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-**Live ISO.** [build-iso](.github/workflows/build-iso.yml) builds `ohio-live-<date>-<sha>.iso`, signs it and boot-tests it. ISO downloads are published with Ohio's first release.
+**Live ISO.** [build-iso](.github/workflows/build-iso.yml) builds `ohio-live-<date>-<sha>.iso`, signs the ISO bytes with Sigstore (a `.bundle` beside each ISO) and boot-tests it before upload. Stable ISOs go to the `ohio/stable/` R2 prefix as `ohio-live-latest.iso` with its `-CHECKSUM`; daily ISOs from `:testing` go to `ohio/`. An installed system follows the stream of the ISO it came from.
 
 ## Image streams
 
 | Tag | What it is |
 |---|---|
 | `:testing` | Daily builds from the `testing` branch, also tagged `:latest`, `:testing-<date>` and the commit SHA. |
-| `:stable` | Not published yet. Promotion from `:testing` is part of the parity work. |
+| `:stable` | A `:testing` build promoted by [promote-stable](.github/workflows/promote-stable.yml), also tagged `:stable-<date>`. Promotion copies the signed digest after that digest has passed a live ISO boot, a plain install and a LUKS install, then publishes the stable ISO. [rollback-stable](.github/workflows/rollback-stable.yml) moves it back. |
 
 ## Building from source
 

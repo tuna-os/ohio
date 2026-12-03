@@ -33,6 +33,13 @@ on:
     workflows: ["Build Ohio (Multi-Runner)"]
     types: [completed]
     branches: [testing]
+  # promote-stable.yml gates :stable on this test of its exact candidate.
+  workflow_call:
+    inputs:
+      payload_ref:
+        description: 'Candidate OCI ref, pinned by digest'
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       payload_ref:
@@ -50,7 +57,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: plain-e2e-${{ github.ref }}
+  group: plain-e2e-${{ github.ref }}-${{ inputs.payload_ref }}
   cancel-in-progress: true
 
 env:
@@ -192,7 +199,8 @@ jobs:
 
       - name: Publish the verified desktop for README.md
         # Only a passing run off a pull request updates the README's evidence.
-        if: steps.plain_test.outcome == 'success' && github.event_name != 'pull_request'
+        # Not for a promotion candidate: README.md shows :testing.
+        if: steps.plain_test.outcome == 'success' && github.event_name != 'pull_request' && inputs.payload_ref == ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
