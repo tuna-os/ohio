@@ -156,14 +156,31 @@ validate:
     just bst show --deps all oci/bluefin-nvidia.bst
 
 # Usage: just release [--apply] [sha=<full-40-character-SHA>]
-# sha= is a recovery override and bypasses the successful-publish-run lookup.
-# Arguments are passed to Python as data, never interpolated into shell code.
+# Dispatches tuna-os/ohio's promote-stable.yml on testing. Without --apply it
+# is a dry run: the candidate is selected and verified and the ISO and install
+# gates run, but no tag moves. (scripts/release.py is Dakota's and dispatches
+# projectbluefin/dakota; Ohio does not use it.)
 
-# Dispatch a stable preflight (default); --apply enables promotion.
+# Dispatch Ohio's stable promotion (dry run unless --apply).
 [group('release')]
 [positional-arguments]
 release *FLAGS:
-    python3 scripts/release.py dispatch "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dry_run=true sha="" seen_sha=false
+    for arg in "$@"; do
+        case "$arg" in
+            --apply) dry_run=false ;;
+            sha=*) $seen_sha && { echo "give sha= once" >&2; exit 2; }
+                   seen_sha=true sha="${arg#sha=}"
+                   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "sha= needs a full 40-character lowercase SHA" >&2; exit 2; } ;;
+            *) echo "unknown argument: $arg (use --apply and/or sha=<SHA>)" >&2; exit 2 ;;
+        esac
+    done
+    if $dry_run; then echo "==> DRY RUN: gates only, no tag moves"; else echo "==> APPLY: :stable moves if the gates pass"; fi
+    gh workflow run promote-stable.yml --repo tuna-os/ohio --ref testing \
+        -f dry_run="$dry_run" -f target_sha="$sha"
+    echo "==> promote-stable.yml dispatched (dry_run=${dry_run}); watch: gh run list --repo tuna-os/ohio -w promote-stable.yml -L 3"
 
 # Verify the local freedesktop-sdk patch queue matches its committed
 # manifest, offline. The manifest is written by `just patch-sync` (the only

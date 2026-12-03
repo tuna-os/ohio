@@ -228,18 +228,21 @@ class RecipeTests(unittest.TestCase):
             return result, json.loads(log.read_text()) if log.exists() else None, marker.exists()
 
     def test_default_and_apply_reach_only_stub_gh(self):
+        # Ohio's recipe dispatches its own promote-stable.yml, never Dakota's.
         for args, field, banner in [((), "dry_run=true", "DRY RUN"), (("--apply",), "dry_run=false", "APPLY")]:
             with self.subTest(args=args):
                 result, command, _ = self.invoke(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(field, command)
-                self.assertIn("projectbluefin/dakota", command)
+                self.assertIn("tuna-os/ohio", command)
+                self.assertIn("promote-stable.yml", command)
+                self.assertNotIn("projectbluefin/dakota", command)
                 self.assertIn(banner, result.stdout)
 
     def test_full_sha_is_passed_through(self):
         result, command, _ = self.invoke("--apply", f"sha={SHA}")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"promote_sha={SHA}", command)
+        self.assertIn(f"target_sha={SHA}", command)
 
     def test_invalid_or_shell_arguments_never_execute_or_dispatch(self):
         for args in [
