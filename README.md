@@ -1,53 +1,87 @@
-# Ohio
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="files/tuna/branding/ohio-lettermark.svg">
+    <img alt="Ohio" src="files/tuna/branding/ohio-lettermark-dark.svg" width="320">
+  </picture>
+</p>
 
-[Bluefin Dakota](https://github.com/projectbluefin/dakota), built entirely from source on [GNOME OS](https://os.gnome.org/), with [Tuna Desktop](https://github.com/tuna-os/tuna-desktop) in place of GNOME Shell.
+<p align="center">
+  <a href="https://github.com/tuna-os/ohio/actions/workflows/build-ohio.yml"><img alt="Build" src="https://github.com/tuna-os/ohio/actions/workflows/build-ohio.yml/badge.svg?branch=testing"></a>
+  <a href="https://github.com/tuna-os/ohio/actions/workflows/test-plain-install.yml"><img alt="Plain install" src="https://github.com/tuna-os/ohio/actions/workflows/test-plain-install.yml/badge.svg?branch=testing"></a>
+  <a href="https://github.com/tuna-os/ohio/actions/workflows/test-luks-install.yml"><img alt="LUKS install" src="https://github.com/tuna-os/ohio/actions/workflows/test-luks-install.yml/badge.svg?branch=testing"></a>
+</p>
 
-Ohio is a fork of `projectbluefin/dakota` and merges its upstream regularly so it stays at parity with Dakota. Ohio's own changes are:
+Ohio is [Bluefin Dakota](https://github.com/projectbluefin/dakota) with [Tuna Desktop](https://github.com/tuna-os/tuna-desktop) in place of GNOME Shell. It is a bootc image built entirely from source with BuildStream on [GNOME OS](https://os.gnome.org/), and it is part of [TunaOS](https://github.com/tuna-os/tunaOS).
 
-- **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` overrides gnome-build-meta's GNOME core without them. `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch, and track-bst-sources bumps it.
-- **The login screen is Tuna's own greeter on GDM's daemon.** It is GDM's `gnome-login` session with `tuna-greeter` in place of GNOME Shell (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.
+<!-- BEGIN E2E VERIFICATION -->
+<p align="center">
+  <a href="https://github.com/tuna-os/ohio/tree/ci-screenshots/verification"><img alt="Ohio's Tuna desktop after a fresh install: a terminal running fastfetch" src="https://raw.githubusercontent.com/tuna-os/ohio/ci-screenshots/verification/desktop-fastfetch.png" width="720"></a>
+</p>
+<p align="center"><sub>The latest passing <a href=".github/workflows/test-plain-install.yml">install test</a>: <code>:testing</code> installed in QEMU, first boot logged in to Tuna, and fastfetch in a terminal on the desktop, read back by OCR. The image digest and CI run are in <a href="https://github.com/tuna-os/ohio/blob/ci-screenshots/verification/provenance.json">provenance.json</a>.</sub></p>
+<!-- END E2E VERIFICATION -->
+
+> [!WARNING]
+> **Pre-alpha.** Ohio is not published or offered in TunaOS installers yet. It is listed when it reaches parity with the other TunaOS BuildStream images ([#6](https://github.com/tuna-os/ohio/issues/6)).
+
+## What is different from Dakota
+
+Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
+
+- **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` builds GNOME's core without them, and `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch. [track-tuna-desktop](.github/workflows/track-tuna-desktop.yml) bumps it.
+- **The login screen is Tuna's greeter on GDM's daemon** (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.
+- **First-boot setup is GNOME Initial Setup, hosted by Tuna.** A fresh install with no account starts it in Tuna's restricted `--initial-setup` mode.
+- **TunaOS branding.** The mark is the Noto Emoji fish with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
+- **Kernel fix.** Ohio's kernel carries the mainline btrfs fs-verity fix that 7.3.7 lacks (`patches/linux/`).
 - **No GNOME Shell extensions.** There is no shell to run them in.
 
-### Known gaps
+## Status
 
-- **First-boot account creation on fresh installs waits on tuna-desktop#1431.** GNOME Initial Setup normally runs in a GNOME Shell session. Tuna Desktop's restricted `--initial-setup` mode replaces it, and `elements/tuna/greeter.bst` enables it as soon as the tracked tuna-desktop ships it. Switching an existing install (`bootc switch`) keeps its accounts and is not affected.
-- Tuna Desktop's own status is in its [v1 checklist](https://github.com/tuna-os/tuna-desktop/blob/main/docs/v1.md).
+| Check | Where | State |
+|---|---|---|
+| Image builds, signs and publishes | [build-ohio](.github/workflows/build-ohio.yml), nightly | passing |
+| Live ISO boots (`OHIO_LIVE_READY` on serial) | [build-iso](.github/workflows/build-iso.yml) | passing |
+| Plain install, then boot to the Tuna desktop with fastfetch in a terminal | [test-plain-install](.github/workflows/test-plain-install.yml) | passing to the login screen; desktop proof new |
+| LUKS install, Plymouth unlock, then boot | [test-luks-install](.github/workflows/test-luks-install.yml) | passing |
+| Utah OSTree to Ohio on btrfs+LUKS (`bootc-migrate`) | [media-writer#31](https://github.com/tuna-os/media-writer/pull/31) | passing on a branch run |
 
-## Built-in feedback loop
+Remaining parity work is tracked in [#6](https://github.com/tuna-os/ohio/issues/6). Tuna Desktop's own state is in its [v1 checklist](https://github.com/tuna-os/tuna-desktop/blob/main/docs/v1.md).
 
-Dakota doesn't eat tickets; it treats them as evidence. Every user running Dakota is part of a structured loop that feeds directly back into the issue tracker. When something breaks on your hardware, you have three commands:
+## Try it
 
-| Command | What it does |
-|---|---|
-| `ujust report` | Captures your system state, shows you the report, and files the issue for you. One command instead of a wall of "please attach logs." |
-| `ujust confirm <issue>` | Tells the team your hardware hits the same bug. Adds a hardware fingerprint to the issue — no duplicate filing. |
-| `ujust verify <issue>` | After a fix ships in a nightly, confirms it works on your machine. Closes the loop with evidence. |
+Ohio is pre-alpha: use a VM or a machine you can reinstall.
 
-No telemetry. No phone-home. You review every report before it leaves your machine. The app publishes it with your own GitHub login and attaches it to the issue; a secret gist is used only as a fallback.
+**Switch an existing bootc system** (keeps accounts and data):
+
+```sh
+sudo bootc switch ghcr.io/tuna-os/ohio:testing
+```
+
+**Verify the image signature.** CI signs each digest with cosign and no key:
+
+```sh
+cosign verify ghcr.io/tuna-os/ohio:testing \
+  --certificate-identity-regexp '^https://github\.com/tuna-os/ohio/\.github/workflows/build-ohio\.yml@refs/heads/testing$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+**Live ISO.** [build-iso](.github/workflows/build-iso.yml) builds `ohio-live-<date>-<sha>.iso`, signs it and boot-tests it. ISO downloads are published with Ohio's first release.
 
 ## Image streams
 
-|        Tag |  Stream |                                                                                                    What it is |
-| ---------: | ------: | ------------------------------------------------------------------------------------------------------------: |
-|  `:stable` |  Stable |                                                     GNOME 51 — production. Weekly promotions from `:testing`. |
-| `:testing` |     Dev |                                              GNOME 51 — daily builds from the `testing` branch. Boot-check gated. |
-|    `:next` | Rolling |                                       Tracks gnome-build-meta `master` daily (currently disabled).            |
+| Tag | What it is |
+|---|---|
+| `:testing` | Daily builds from the `testing` branch, also tagged `:latest`, `:testing-<date>` and the commit SHA. |
+| `:stable` | Not published yet. Promotion from `:testing` is part of the parity work. |
 
-## ISO Download
+## Building from source
 
-[dakota-live-latest.iso](https://projectbluefin.dev/dakota-live-latest.iso) · [Checksum](https://projectbluefin.dev/dakota-live-latest.iso-CHECKSUM)
+```sh
+just bst build oci/bluefin.bst
+just export
+```
 
-## Secure Boot
+See [AGENTS.md](AGENTS.md) for the contributor workflow, and [docs/](docs/) for Dakota's design notes, which still apply.
 
-- Run: `ujust enroll-secure-boot-key`
-- Check EAC readiness: `ujust check-anticheat`
+## Credits
 
-## Known gaps
-
-See the [open issues](https://github.com/projectbluefin/dakota/issues) for where things stand.
-
-## Contributing or building from source
-
-See [AGENTS.md](AGENTS.md) for the full contributor workflow, build instructions, and PR checklist.
-
-![Dakotaraptor](https://github.com/user-attachments/assets/ee92291d-a617-496e-abb6-9045a4c665ce)
+Ohio stands on [Project Bluefin](https://projectbluefin.io)'s Dakota, [GNOME OS](https://os.gnome.org/) and [freedesktop-sdk](https://freedesktop-sdk.io/). Its mark uses [Noto Emoji](https://github.com/googlefonts/noto-emoji) (Apache 2.0) and [Baloo 2](https://github.com/EkType/Baloo2) (SIL OFL 1.1).

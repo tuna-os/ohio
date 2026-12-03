@@ -20,9 +20,19 @@ on:
       - 'iso.justfile'
       - 'scripts/lib-install-qemu.sh'
       - 'scripts/plain-install-qemu.sh'
+      - 'scripts/desktop-proof-prepare.sh'
+      - 'scripts/desktop-fastfetch-proof.sh'
+      - 'scripts/fastfetch-ocr-match.sh'
+      - 'scripts/vte_term.py'
       - 'scripts/prepare-payload.sh'
       - 'scripts/embed-oci-payload.sh'
       - '.github/workflows/test-plain-install.yml'
+  # After each successful build on testing, so README.md's verified desktop
+  # tracks the latest image.
+  workflow_run:
+    workflows: ["Build Ohio (Multi-Runner)"]
+    types: [completed]
+    branches: [testing]
   workflow_dispatch:
     inputs:
       payload_ref:
@@ -48,6 +58,7 @@ env:
 
 jobs:
   plain-e2e:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: Plain E2E ${{ matrix.installer_channel }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -103,7 +114,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y \
             podman skopeo mtools xorriso squashfs-tools \
-            qemu-system-x86 qemu-utils ovmf socat sshpass imagemagick jq -qq
+            qemu-system-x86 qemu-utils ovmf socat sshpass imagemagick jq tesseract-ocr -qq
 
       - name: Log in to GHCR
         run: |
@@ -136,7 +147,10 @@ jobs:
         id: plain_test
         run: |
           START=$(date +%s)
-          just output_dir=output plain-test-qemu "$TARGET" ${{ matrix.installer_channel }}
+          # DESKTOP_PROOF: log in to the installed Tuna desktop and require a
+          # terminal running fastfetch, read back by OCR (after projectbluefin/utah).
+          DESKTOP_PROOF=1 DESKTOP_PROOF_OUT=output/desktop-fastfetch.png \
+            just output_dir=output plain-test-qemu "$TARGET" ${{ matrix.installer_channel }}
           echo "duration=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
         continue-on-error: true
 
@@ -175,6 +189,36 @@ jobs:
 
           rm -f "$B64_FILE"
           echo "final_url=https://raw.githubusercontent.com/${REPO}/ci-screenshots/${PATH_IN_REPO}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the verified desktop for README.md
+        # Only a passing run off a pull request updates the README's evidence.
+        if: steps.plain_test.outcome == 'success' && github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          [[ -f output/desktop-fastfetch.png ]] || { echo "no desktop proof screenshot"; exit 0; }
+          PAYLOAD=$(tr -d '[:space:]' < "${TARGET}/payload_ref")
+          DIGEST=$(skopeo inspect "docker://${PAYLOAD}" | jq -r .Digest)
+          put() {  # put <path-in-branch> <local-file> <message>
+            local existing b64
+            existing=$(gh api "/repos/${REPO}/contents/$1?ref=ci-screenshots" --jq '.sha' 2>/dev/null || echo "")
+            b64=$(mktemp); base64 -w0 "$2" > "$b64"
+            jq -n --arg msg "$3" --rawfile content "$b64" --arg branch ci-screenshots --arg sha "$existing" \
+              '{message: $msg, content: $content, branch: $branch} + (if $sha != "" then {sha: $sha} else {} end)' \
+              | gh api --method PUT "/repos/${REPO}/contents/$1" --input - >/dev/null
+            rm -f "$b64"
+          }
+          jq -n --arg sha "$SOURCE_SHA" --arg run "$RUN_ID" --arg image "$PAYLOAD" --arg digest "$DIGEST" \
+            '{source_sha: $sha, e2e_run: $run, image: $image, digest: $digest,
+              proves: "plain install of the image, first boot auto-logged-in to Tuna, a terminal on the desktop running fastfetch, read back by OCR"}' \
+            > /tmp/provenance.json
+          put verification/desktop-fastfetch.png output/desktop-fastfetch.png "Verified desktop: ${SOURCE_SHA:0:7} (run ${RUN_ID})"
+          put verification/provenance.json /tmp/provenance.json "Verified desktop provenance: ${SOURCE_SHA:0:7} (run ${RUN_ID})"
+          echo "![Verified desktop](https://raw.githubusercontent.com/${REPO}/ci-screenshots/verification/desktop-fastfetch.png)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post PR comment
         # GitHub downgrades GITHUB_TOKEN to read-only for pull_request-triggered

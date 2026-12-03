@@ -276,6 +276,9 @@ luks-qemu-serial-installed := "/tmp/ohio-qemu-installed-serial.log"
 
 # SSH port for QEMU SLIRP forwarding
 luks-qemu-ssh-port := "2222"
+# The installed system's sshd, forwarded for the desktop proof (sshd is enabled
+# only by scripts/desktop-proof-prepare.sh; otherwise nothing listens).
+installed-ssh-port := "2223"
 
 # Full end-to-end test: build the ISO then run the LUKS install + boot test.
 # (Named iso-e2e: the root Justfile already has Dakota's `e2e`.)
@@ -454,7 +457,7 @@ luks-boot-qemu-installed target:
         -drive "if=pflash,format=raw,file=${OVMF_VARS}" \
         -drive "if=none,id=disk,file={{luks-qemu-disk}},format=qcow2" \
         -device virtio-blk-pci,drive=disk \
-        -netdev user,id=net0 \
+        -netdev "user,id=net0,hostfwd=tcp::{{installed-ssh-port}}-:22" \
         -device virtio-net-pci,netdev=net0 \
         -monitor "unix:{{luks-qemu-monitor-installed}},server,nowait" \
         -serial "file:{{luks-qemu-serial-installed}}" \
@@ -520,6 +523,13 @@ plain-test-qemu target installer_channel="stable":
     just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
          plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
          plain-wait-boot {{target}}
+    # DESKTOP_PROOF=1: the install turned on autologin and sshd; prove a
+    # terminal on the Tuna desktop runs fastfetch (after projectbluefin/utah).
+    if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+        ./scripts/desktop-fastfetch-proof.sh {{installed-ssh-port}} \
+            "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
+            "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}"
+    fi
 
 # Run fisherman plain (no-encryption) install via SSH into the live QEMU VM.
 plain-install-qemu target:
