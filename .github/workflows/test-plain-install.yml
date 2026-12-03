@@ -210,7 +210,12 @@ jobs:
         run: |
           [[ -f output/desktop-fastfetch.png ]] || { echo "no desktop proof screenshot"; exit 0; }
           PAYLOAD=$(tr -d '[:space:]' < "${TARGET}/payload_ref")
-          DIGEST=$(skopeo inspect "docker://${PAYLOAD}" | jq -r .Digest)
+          # The ISO build records the digest it embedded: the image this run
+          # actually installed, not whatever the tag points at now.
+          PINNED=$(sudo cat "output/${TARGET}-payload-ref" 2>/dev/null | tr -d '[:space:]' || true)
+          DIGEST=""
+          [[ "$PINNED" =~ @(sha256:[0-9a-f]{64})$ ]] && DIGEST=${BASH_REMATCH[1]}
+          [ -n "$DIGEST" ] || echo "::warning::no pinned payload digest in output/${TARGET}-payload-ref ('${PINNED}')"
           put() {  # put <path-in-branch> <local-file> <message>
             local existing b64
             existing=$(gh api "/repos/${REPO}/contents/$1?ref=ci-screenshots" --jq '.sha' 2>/dev/null || echo "")
