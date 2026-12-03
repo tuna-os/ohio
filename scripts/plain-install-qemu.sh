@@ -63,4 +63,11 @@ $SSH 'sudo bash -c "
     echo \"BLS patch: \$COUNT entries updated\"
 "'
 
+if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+	echo "Desktop proof: autologin and sshd on the installed system..."
+	$SCP "${SCRIPT_DIR}/desktop-proof-prepare.sh" liveuser@127.0.0.1:/tmp/desktop-proof-prepare.sh
+	# shellcheck disable=SC2016
+	$SSH 'ROOT_PART=/dev/vda2; [ -b /dev/vda3 ] && ROOT_PART=/dev/vda3; sudo bash /tmp/desktop-proof-prepare.sh "$ROOT_PART" ohiotest'
+fi
+
 install_qemu_shutdown
