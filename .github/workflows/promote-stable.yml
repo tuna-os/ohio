@@ -17,10 +17,17 @@ name: Promote testing to stable
 #      Copying by digest keeps the signed manifest: nothing is rebuilt or
 #      re-pushed, so the signature on the digest also covers :stable.
 #
-# Dispatch only, and dry_run defaults to true. The live ISO and the install
-# end-to-end tests are not part of this gate yet (see the PR that added this
-# file). Only the promote job can write packages; it has no checkout and runs
-# no repository code. Shares rollback-stable.yml's concurrency group.
+#   Gates, before promote: build-iso.yml builds, signs and boots a live ISO
+#   of the candidate digest (publishing nothing), and test-plain-install.yml
+#   and test-luks-install.yml install that digest from the live ISO and boot
+#   it. All three must pass.
+#   4. stable-iso: build-iso.yml builds the stable ISO from the same digest,
+#      with installed systems following :stable, and publishes it to R2 under
+#      ohio/stable/ (dated objects, then the ohio-live-latest.iso aliases).
+#
+# Dispatch only, and dry_run defaults to true; a dry run still runs the gates.
+# Only the promote job can write packages; it has no checkout and runs no
+# repository code. Shares rollback-stable.yml's concurrency group.
 
 on:
   workflow_dispatch:
@@ -150,9 +157,50 @@ jobs:
           esac
           echo "- Current \`:stable\`: \`${REV}\` ($(jq -r .Digest <<< "$STABLE"))" >> "$GITHUB_STEP_SUMMARY"
 
+  # Gates: the exact candidate digest must build and boot as a live ISO and
+  # pass the plain and LUKS installs, as tromso and xfce-linux require. They
+  # run on dry runs too, so a dry run is a full preflight.
+  iso:
+    name: Gate - live ISO
+    needs: candidate
+    uses: ./.github/workflows/build-iso.yml
+    permissions:
+      contents: read
+      packages: read
+      id-token: write # signs the gate ISO; skip_upload publishes nothing
+    with:
+      candidate_sha: ${{ needs.candidate.outputs.sha }}
+      payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}
+      update_ref: ghcr.io/tuna-os/ohio:stable
+      skip_upload: true
+
+  plain:
+    name: Gate - plain install
+    needs: candidate
+    uses: ./.github/workflows/test-plain-install.yml
+    permissions:
+      contents: write # screenshots to the ci-screenshots branch
+      issues: write
+      pull-requests: write
+      actions: read
+    with:
+      payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}
+
+  luks:
+    name: Gate - LUKS install
+    needs: candidate
+    uses: ./.github/workflows/test-luks-install.yml
+    permissions:
+      contents: write # screenshots to the ci-screenshots branch
+      issues: write
+      pull-requests: write
+      actions: read
+    with:
+      payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}
+
   promote:
     name: Move :stable to the verified digest
-    needs: candidate
+    needs: [candidate, iso, plain, luks]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -185,3 +233,19 @@ jobs:
             fi
             echo "- \`${IMAGE}:${tag}\` → \`${DIGEST}\` (\`${SHA}\`)" >> "$GITHUB_STEP_SUMMARY"
           done
+
+  stable-iso:
+    name: Publish the stable ISO
+    needs: [candidate, promote]
+    uses: ./.github/workflows/build-iso.yml
+    permissions:
+      contents: read
+      packages: read
+      id-token: write # Sigstore keyless signing of the ISO bytes
+    secrets: inherit # the R2 upload credentials
+    with:
+      candidate_sha: ${{ needs.candidate.outputs.sha }}
+      payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}
+      update_ref: ghcr.io/tuna-os/ohio:stable
+      release_channel: stable
+      skip_upload: false

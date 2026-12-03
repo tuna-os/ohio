@@ -22,6 +22,13 @@ on:
       - 'scripts/prepare-payload.sh'
       - 'scripts/embed-oci-payload.sh'
       - '.github/workflows/test-luks-install.yml'
+  # promote-stable.yml gates :stable on this test of its exact candidate.
+  workflow_call:
+    inputs:
+      payload_ref:
+        description: 'Candidate OCI ref, pinned by digest'
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       payload_ref:
@@ -39,7 +46,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: luks-e2e-${{ github.ref }}
+  group: luks-e2e-${{ github.ref }}-${{ inputs.payload_ref }}
   cancel-in-progress: true
 
 env:
