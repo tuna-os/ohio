@@ -16,6 +16,9 @@ sources:
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
+# grep and sed for the install commands; the meson stack has neither.
+- freedesktop-sdk.bst:bootstrap/grep.bst
+- freedesktop-sdk.bst:bootstrap/sed.bst
 
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
