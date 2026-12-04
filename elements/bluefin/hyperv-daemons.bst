@@ -37,8 +37,13 @@ depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
 runtime-depends:
-# nmcli, for the KVP helper scripts in files/hyperv.
-- freedesktop-sdk.bst:components/networkmanager.bst
+# nmcli, for the KVP helper scripts in files/hyperv. The image's
+# NetworkManager is gnome-build-meta's. freedesktop-sdk's
+# components/networkmanager.bst is a second build of the same version
+# without PPP or ModemManager: staged over it, its daemon exported none of
+# the symbols the Bluetooth, WWAN and PPP plugins need, and they failed to
+# load ("undefined symbol: nm_setting_ppp_get_refuse_mschap").
+- gnome-build-meta.bst:core-deps/NetworkManager.bst
 
 variables:
   # tools/hv picks its targets from ARCH (hv_fcopy_uio_daemon is x86 only);
