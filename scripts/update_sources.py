@@ -43,6 +43,8 @@ TRACKED = [
     # Ohio: Tuna Desktop follows its main branch (cargo2 crates re-tracked).
     ("tuna/tuna-desktop.bst", "tuna-desktop", "review: unreleased branch head"),
     # Spiel speech stack (docs/speech.md).
+    ("tuna/orca.bst", "Orca (Spiel-parity patches)",
+     "review: gnome-51 branch head; patches/orca comes from tuna-os/orca-spiel"),
     ("tuna/spiel/libspiel.bst", "libspiel", ""),
     ("tuna/spiel/libspeechprovider.bst", "libspeechprovider", "review: unreleased branch head"),
     ("tuna/spiel/speech-provider-espeak.bst", "speech-provider-espeak",
@@ -150,8 +152,6 @@ DERIVED = {
     "bluefin/alsa-utils.bst": "core-junctions",
     # Ghostty's minimum_zig_version; Zig breaks compatibility between minors.
     "bluefin/zig.bst": "bluefin/ghostty.bst",
-    # gnome-build-meta's Orca release, rebuilt with its Spiel backend.
-    "tuna/orca.bst": "core-junctions",
 }
 
 
@@ -638,21 +638,6 @@ def sync_vte(upstream: str) -> None:
     path.write_text(text)
 
 
-def sync_orca(upstream: str) -> None:
-    """Rebuild exactly gnome-build-meta's Orca release (see tuna/orca.bst)."""
-    source = re.search(r"^- kind: tar\n  url: (gnome_downloads:orca/[0-9.]+/orca-[0-9.]+\.tar\.xz)\n"
-                       r"  ref: ([0-9a-f]{64})$", upstream, re.MULTILINE)
-    if not source:
-        raise ValueError("Could not read the Orca release from GNOME Build Meta")
-    path = ROOT / "elements/tuna/orca.bst"
-    text, count = re.subn(r"^(  url: )gnome_downloads:orca/\S+\n(  ref: )[0-9a-f]{64}$",
-                          lambda m: f"{m[1]}{source[1]}\n{m[2]}{source[2]}",
-                          path.read_text(), count=1, flags=re.MULTILINE)
-    if count != 1:
-        raise ValueError("Missing the Orca tar source in tuna/orca.bst")
-    path.write_text(text)
-
-
 def sync_alsa_utils(upstream: str) -> None:
     """Build the alsa-utils release matching freedesktop-sdk's alsa-lib."""
     lib = re.search(r"^  ref: v([0-9]+(?:\.[0-9]+){2,3})-[0-9]+-g[0-9a-f]{40}$", upstream, re.MULTILINE)
@@ -706,7 +691,6 @@ def update_core() -> None:
     path.write_text(text)
     sync_plugins_community(gbm_file(sha[1], "elements/plugins/buildstream-plugins-community.bst"))
     sync_vte(gbm_file(sha[1], "elements/core-deps/vte.bst"))
-    sync_orca(gbm_file(sha[1], "elements/core/orca.bst"))
     sync_alsa_utils(fdsdk_file(source[1], "elements/components/alsa-lib.bst"))
     run("just", "patch-sync")
     run("just", "patch-drift-check")

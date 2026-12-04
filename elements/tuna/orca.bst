@@ -1,21 +1,27 @@
 # Overrides gnome-build-meta's core/orca.bst (see the junction in
-# elements/gnome-build-meta.bst): the same Orca release, built with its Spiel
-# backend (-Dspiel=true) against tuna/spiel/libspiel.bst. Orca's default
-# speech system stays Speech Dispatcher (speech-server-factory
-# "speechdispatcherfactory"); users can pick Spiel in Orca's preferences or
-# run `orca --speech-system spiel` (docs/speech.md).
+# elements/gnome-build-meta.bst): Orca from the gnome-51 branch, the series
+# gnome-build-meta tracks, with tuna-os/orca-spiel's Spiel-parity patches
+# (patches/orca/, from that repository's patches/gnome-51/) and built with
+# its Spiel backend (-Dspiel=true) against tuna/spiel/libspiel.bst. The
+# patches need the git tree: they touch files the release tarballs leave
+# out. Orca's default speech system stays Speech Dispatcher
+# (speech-server-factory "speechdispatcherfactory"); users can pick Spiel in
+# Orca's preferences or run `orca --speech-system spiel` (docs/speech.md).
 #
-# The tar source must stay in lockstep with gnome-build-meta's
-# core/orca.bst: the core-junctions update copies it
-# (scripts/update_sources.py, sync_orca). Keep the rest in step with
-# upstream's element at each junction bump; the build tools are
+# track-bst-sources follows the branch and checks that the patches still
+# apply. When gnome-build-meta moves to a new GNOME series, move `track`
+# and take the matching patches/<series>/ from tuna-os/orca-spiel. Keep the
+# dependencies in step with upstream's element; the build tools are
 # freedesktop-sdk's meson stack in place of GNOME's recc wrapper.
 kind: meson
 
 sources:
-- kind: tar
-  url: gnome_downloads:orca/51/orca-51.1.tar.xz
-  ref: 22829394474e9fde7fdd46b03a98c9a98eb595106b21fb71afdbe2f82436077b
+- kind: git_repo
+  url: gnome:orca.git
+  track: gnome-51
+  ref: 51.2-2-g33422734daff76814f8bd8553d7b450fa21b8ca4
+- kind: patch_queue
+  path: patches/orca
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst

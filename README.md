@@ -33,7 +33,7 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 - **TunaOS branding.** The mark is the Noto Emoji fish with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
 - **Kernel fix.** Ohio's kernel carries the mainline btrfs fs-verity fix that 7.3.7 lacks (`patches/linux/`).
 - **No GNOME Shell extensions.** There is no shell to run them in.
-- **Spiel speech synthesis with a Piper voice.** [libspiel](https://project-spiel.org/) and its eSpeak NG and Piper providers ship as system D-Bus services, with one high-quality English Piper voice, `en_US-ljspeech-high` (public domain, pinned with its `MODEL_CARD`). Spiel speaks English with it by default. Orca is built with its Spiel backend but still defaults to Speech Dispatcher with espeak-ng; switch with `orca --replace --speech-system=spiel` or in Orca's Preferences. [docs/speech.md](docs/speech.md) covers the defaults, adding voices and the licences.
+- **Spiel speech synthesis with a Piper voice.** [libspiel](https://project-spiel.org/) and its eSpeak NG and Piper providers ship as system D-Bus services, with one high-quality English Piper voice, `en_US-ljspeech-high` (public domain, pinned with its `MODEL_CARD`). Spiel speaks English with it by default. Orca is built with its Spiel backend and tuna-os/orca-spiel's Spiel-parity patches but still defaults to Speech Dispatcher with espeak-ng; switch with `orca --replace --speech-system=spiel` or in Orca's Preferences. [docs/speech.md](docs/speech.md) covers the defaults, adding voices and the licences.
 
 ## Status
 

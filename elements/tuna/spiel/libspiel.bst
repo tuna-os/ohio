@@ -8,6 +8,15 @@
 # build against the system library.
 kind: meson
 
+# Needs >= 1.0.2, the first release that passes the utterance language to
+# the provider (before it, eSpeak NG read French with English rules).
+#
+# Source swap point: tuna-os/libspiel (branch `tuna`) carries fixes for lost
+# SSML mark names and per-utterance pipeline teardown. Once it has a release
+# tag, point this source at it and keep everything else:
+#   url: github:tuna-os/libspiel.git
+#   track: <its tag pattern>
+#   ref: <tag>-0-g<commit>
 sources:
 - kind: git_repo
   url: github:project-spiel/libspiel.git

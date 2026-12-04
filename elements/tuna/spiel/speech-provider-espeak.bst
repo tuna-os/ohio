@@ -6,6 +6,12 @@
 # Built with cargo directly: upstream's meson wrapper (cargo.py) ignores
 # cargo's exit status. The crate list is regenerated from Cargo.lock by
 # `bst source track` (cargo2).
+#
+# Source swap point: tuna-os/speech-provider-espeak (branch `tuna`) carries
+# provider fixes. Once it has a release tag, point the git_repo source at
+# github:tuna-os/speech-provider-espeak.git with that tag as `ref` (and a
+# matching `track` pattern), then run `bst source track` on this element so
+# cargo2 re-reads the fork's Cargo.lock.
 kind: manual
 
 sources:
