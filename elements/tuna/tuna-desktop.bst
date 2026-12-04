@@ -9,7 +9,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.3-995-ga2e02bd75b28af0fce4452adfe6dcd0bc4e48698
+  ref: v1.0.0-beta.4-0-g30197b98dbfe49c2f6b776fe0bd860ae1c173304
 - kind: cargo2
   url: crates:crates
   ref:
@@ -775,16 +775,16 @@ sources:
     sha: 8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682
   - kind: registry
     name: jiff
-    version: 1.0.3
-    sha: 107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f
+    version: 1.1.0
+    sha: 379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92
   - kind: registry
     name: jiff-core
-    version: 1.0.2
-    sha: d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f
+    version: 1.1.0
+    sha: 0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79
   - kind: registry
     name: jiff-static
-    version: 1.0.3
-    sha: 4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8
+    version: 1.1.0
+    sha: 27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3
   - kind: registry
     name: jiff-tzdb
     version: 1.0.0
@@ -2021,7 +2021,6 @@ sources:
     name: zune-jpeg
     version: 0.5.15
     sha: 27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296
-
 build-depends:
 - freedesktop-sdk.bst:components/rust.bst
 - freedesktop-sdk.bst:components/llvm.bst
