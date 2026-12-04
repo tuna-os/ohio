@@ -246,6 +246,19 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertNotIn("actions/checkout", text)
             self.assertEqual(text.count("packages: write"), 1)
 
+    def test_security_policy_names_ohio_and_its_signing_identities(self):
+        # The policy came from Dakota and sent reports and signature checks to
+        # projectbluefin, whose image and workflows Ohio does not publish.
+        policy = (ROOT / "SECURITY.md").read_text()
+        for dakota in ("ghcr.io/projectbluefin", "projectbluefin/dakota/.github/workflows",
+                       "bluefin@projectbluefin.io"):
+            self.assertNotIn(dakota, policy)
+        self.assertIn("https://github.com/tuna-os/ohio/security/advisories/new", policy)
+        self.assertIn(f"--certificate-identity {IDENTITY} \\\n  {IMAGE}:stable", policy)
+        iso_identity = IDENTITY.replace("build-ohio.yml", "build-iso.yml")
+        self.assertIn(f"--certificate-identity {iso_identity} ", policy)
+        self.assertIn("build-iso.yml@${{ github.ref }}", (WORKFLOWS / "build-iso.yml").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
