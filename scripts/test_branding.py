@@ -100,6 +100,25 @@ class BrandingSourceTests(unittest.TestCase):
             self.assertIn(alias, common)
         self.assertNotIn("alias fastfetch", (BRANDING / "tunaos-fastfetch.sh").read_text())
 
+    def test_boot_splash_is_ohio_branded_and_carried_by_the_initramfs(self):
+        # `splash` (never `quiet`: CI's serial assertions read the boot text).
+        self.assertIn("  - tuna/splash-kargs.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+        kargs = element("tuna/splash-kargs.bst")
+        self.assertIn('kargs = ["splash"]', kargs)
+        self.assertNotIn('"quiet"', kargs)
+        # bgrt draws the firmware logo with Ohio's boot logo as its
+        # watermark. The theme element replaces GNOME OS's Plymouth theme in
+        # the junction, so the initramfs, which includes that element,
+        # carries it.
+        defaults = (ROOT / "files/plymouth/plymouthd.defaults").read_text()
+        self.assertIn("Theme=bgrt", defaults)
+        theme = element("bluefin/plymouth-bluefin-theme.bst")
+        self.assertIn('ohio-boot-logo.png "%{install-root}%{datadir}/plymouth/themes/spinner/watermark.png"', theme)
+        self.assertIn("gnomeos-deps/plymouth-gnome-theme.bst: bluefin/plymouth-bluefin-theme.bst",
+                      (ROOT / "elements/gnome-build-meta.bst").read_text())
+        self.assertEqual((ROOT / "files/plymouth/ohio-boot-logo.png").read_bytes(),
+                         (BRANDING / "ohio-boot-logo.png").read_bytes())
+
     def test_os_release_names_no_other_project(self):
         text = (ROOT / "include/os-release.yml").read_text()
         self.assertNotIn("projectbluefin", text)

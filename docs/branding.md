@@ -16,6 +16,7 @@ check that proves it on an installed system.
 | Wallpaper | TunaOS's anime painting for the generic fish, `/usr/share/backgrounds/tunaos/tunaos-default.jpg` (also `ohio.jpg`), for the light and dark styles and the lock screen, and listed in Settings' Appearance page | `tuna/branding.bst` |
 | Accent | TunaOS blue, `#0069DA`: GNOME's `blue` accent as the schema default, which every session reads unless its own settings change it | `tuna/branding.bst` (`zz2-ohio-branding.gschema.override`) |
 | fastfetch | TunaOS's layout: Ohio's name as a two-tone lettermark in the accent, then `Ohio · part of TunaOS, built on GNOME OS` and the system. Plain `fastfetch` reads `/etc/xdg/fastfetch/config.jsonc` after the user's own config; `neofetch` runs `fastfetch` | `tuna/branding.bst`; `bluefin/common.bst` removes common's `ublue-fastfetch` aliases |
+| Boot splash | `splash` on every install and upgrade (bootc `kargs.d`, never `quiet`), and Plymouth's bgrt theme: the firmware logo with Ohio's boot logo as the watermark, in the initramfs, so the LUKS passphrase prompt is graphical | `tuna/splash-kargs.bst`, `bluefin/plymouth-bluefin-theme.bst` (replaces GNOME OS's theme in the junction, so the initramfs carries it) |
 | Terminal | Blueshell, the only terminal | `tuna/blueshell.bst` |
 | Identity file | `/usr/share/tunaos/identity.env`, which TunaOS's desktop scripts and checks read | `tuna/branding.bst` |
 
@@ -92,3 +93,10 @@ the source archive, regenerates its Zig dependency graph and moves
   window is Blueshell's. The run uploads `desktop-wallpaper.png`,
   `desktop-fastfetch.png` and `branding-proof.log` as the
   `plain-e2e-desktop-<channel>` artifact.
+- [test-luks-install](../.github/workflows/test-luks-install.yml) requires
+  the installed boot to have `splash` and the passphrase prompt to be
+  Plymouth's graphical splash with Ohio's watermark (`luks-unlock.py
+  splash-check`, which finds the logo where bgrt draws it). The test boots
+  with `plymouth.ignore-serial-consoles`, because a serial console otherwise
+  puts Plymouth in text mode. The prompt is uploaded as
+  `luks-e2e-screenshots-<channel>`.
