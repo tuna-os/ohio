@@ -531,6 +531,12 @@ plain-test-qemu target installer_channel="stable":
             "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}"
     fi
 
+# Speech proof on the installed system that plain-test-qemu left running
+# with DESKTOP_PROOF=1: Spiel lists both providers' voices and speaks with
+# the default Piper voice (non-silent capture), and Orca runs on Spiel.
+plain-speech-proof target:
+    ./scripts/spiel-tts-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/speech"
+
 # Run fisherman plain (no-encryption) install via SSH into the live QEMU VM.
 plain-install-qemu target:
     ./scripts/plain-install-qemu.sh "{{target}}" "{{luks-qemu-ssh-port}}" "{{luks-qemu-monitor-live}}"
