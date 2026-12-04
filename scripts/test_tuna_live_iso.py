@@ -126,9 +126,10 @@ class LiveIsoInvariants(unittest.TestCase):
     def test_workflow_actions_are_pinned(self):
         # Every workflow Ohio runs. The Dakota workflows it keeps disabled use
         # projectbluefin's managed @v1 tags and are left to upstream merges.
-        for name in ("build-iso.yml", "build-ohio.yml", "promote-stable.yml",
-                     "rollback-stable.yml", "test-luks-install.yml",
-                     "test-plain-install.yml", "track-bst-sources.yml",
+        for name in ("build-iso.yml", "build-ohio.yml", "nightly-next-build.yml",
+                     "promote-stable.yml", "rollback-stable.yml",
+                     "test-luks-install.yml", "test-plain-install.yml",
+                     "track-bst-sources.yml", "track-next-junctions.yml",
                      "track-tuna-desktop.yml", "validate-renovate.yml",
                      "vulnerability-scan.yml"):
             for match in re.finditer(r"uses:\s*([^\s#]+)", text(WORKFLOWS / name)):
