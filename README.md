@@ -33,6 +33,7 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 - **TunaOS branding.** The mark is the Noto Emoji fish with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
 - **Kernel fix.** Ohio's kernel carries the mainline btrfs fs-verity fix that 7.3.7 lacks (`patches/linux/`).
 - **No GNOME Shell extensions.** There is no shell to run them in.
+- **Spiel speech synthesis with a Piper voice.** [libspiel](https://project-spiel.org/) and its eSpeak NG and Piper providers ship as system D-Bus services, with one high-quality English Piper voice, `en_US-ljspeech-high` (public domain, pinned with its `MODEL_CARD`). Spiel speaks English with it by default. Orca is built with its Spiel backend but still defaults to Speech Dispatcher with espeak-ng; switch with `orca --replace --speech-system=spiel` or in Orca's Preferences. [docs/speech.md](docs/speech.md) covers the defaults, adding voices and the licences.
 
 ## Status
 
@@ -42,6 +43,7 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 | Live ISO boots (`OHIO_LIVE_READY` on serial) | [build-iso](.github/workflows/build-iso.yml) | passing |
 | Plain install, then boot to the Tuna desktop with fastfetch in a terminal | [test-plain-install](.github/workflows/test-plain-install.yml) | passing |
 | LUKS install, Plymouth unlock, then boot | [test-luks-install](.github/workflows/test-luks-install.yml) | passing |
+| Spiel lists both providers, speaks with the Piper voice (non-silent capture), Orca starts on Spiel | [test-plain-install](.github/workflows/test-plain-install.yml), step "Speech proof" | new |
 | Utah OSTree to Ohio on btrfs+LUKS (`bootc-migrate`) | [media-writer#31](https://github.com/tuna-os/media-writer/pull/31) | passing on a branch run |
 
 Remaining parity work is tracked in [#6](https://github.com/tuna-os/ohio/issues/6). Tuna Desktop's own state is in its [v1 checklist](https://github.com/tuna-os/tuna-desktop/blob/main/docs/v1.md).
@@ -74,6 +76,7 @@ cosign verify ghcr.io/tuna-os/ohio:testing \
 |---|---|
 | `:testing` | Daily builds from the `testing` branch, also tagged `:latest`, `:testing-<date>` and the commit SHA. |
 | `:stable` | A `:testing` build promoted by [promote-stable](.github/workflows/promote-stable.yml), also tagged `:stable-<date>`. Promotion copies the signed digest after that digest has passed a live ISO boot, a plain install and a LUKS install, then publishes the stable ISO. [rollback-stable](.github/workflows/rollback-stable.yml) moves it back. |
+| `:branch-<name>` | A manual [build-ohio](.github/workflows/build-ohio.yml) run on another branch, unsigned, so a pull request's image can go through the install tests (`test-plain-install.yml` with `payload_ref`) before it merges. Not for use. |
 
 ## Building from source
 
