@@ -98,12 +98,18 @@ config:
     cmake -S libpiper -B _build -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_INSTALL_PREFIX="%{libpiper-prefix}" \
+      -DCMAKE_INSTALL_LIBDIR=lib \
       -DONNXRUNTIME_DIR="$PWD/_ort" \
       -DCMAKE_INSTALL_RPATH='$ORIGIN'
     cmake --build _build
 
   install-commands:
   - DESTDIR="%{install-root}" cmake --install _build
+  # GNUInstallDirs picks lib64 for a prefix outside /usr on a non-Debian
+  # system; the provider links and finds libpiper in <prefix>/lib.
+  - test -e "%{install-root}%{libpiper-prefix}/lib/libpiper.so"
+  - test -e "%{install-root}%{libpiper-prefix}/lib/libonnxruntime.so.1"
+  - test -d "%{install-root}%{libpiper-prefix}/share/espeak-ng-data"
   - install -Dm0644 COPYING "%{install-root}%{datadir}/licenses/libpiper/COPYING"
   - install -Dm0644 _deps/espeak-ng/COPYING "%{install-root}%{datadir}/licenses/libpiper/espeak-ng/COPYING"
   - install -Dm0644 _deps/espeak-ng/COPYING.UCD "%{install-root}%{datadir}/licenses/libpiper/espeak-ng/COPYING.UCD"
