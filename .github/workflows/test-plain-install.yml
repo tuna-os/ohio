@@ -25,6 +25,7 @@ on:
       - 'scripts/fastfetch-ocr-match.sh'
       - 'scripts/vte_term.py'
       - 'scripts/spiel-proof.py'
+      - 'scripts/orca-spiel-proof.py'
       - 'scripts/spiel-tts-proof.sh'
       - 'scripts/prepare-payload.sh'
       - 'scripts/embed-oci-payload.sh'
@@ -163,11 +164,13 @@ jobs:
           echo "duration=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
         continue-on-error: true
 
-      - name: Speech proof (Spiel, Piper and Orca)
+      - name: Speech proof (Spiel, Piper, Orca and Speech Dispatcher)
         # On the installed system the previous step left running: Spiel finds
-        # both providers' voices, speaks English with the default Piper voice
-        # into a captured sink (must not be silent), and Orca starts on its
-        # Spiel backend while still defaulting to Speech Dispatcher.
+        # both providers' voices and speaks English with the default Piper
+        # voice; Orca, on Spiel by default, echoes a key through eSpeak NG and
+        # follows Say All by SSML marks, and starts without errors; Speech
+        # Dispatcher's default module is spiel, lists Piper voices and is
+        # audible. Every audio check fails on silence.
         id: speech
         if: steps.plain_test.outcome == 'success'
         continue-on-error: true

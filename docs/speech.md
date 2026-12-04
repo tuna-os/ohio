@@ -1,161 +1,183 @@
 # Speech synthesis
 
-Ohio's text-to-speech is built on [Spiel](https://project-spiel.org/):
-`libspiel` finds speech providers on the session bus, and each provider is a
-D-Bus service for one engine. The providers ship in the image as system
-packages, not Flatpaks, and dbus starts them when a client first asks for
-voices. Speech Dispatcher is unchanged, so `spd-say` and its other clients
-still speak through espeak-ng.
+Ohio speaks through [Spiel](https://project-spiel.org/). `libspiel` finds
+speech providers on the session bus, and each provider is a D-Bus service for
+one engine. Ohio ships two providers, eSpeak NG and Piper, as system packages
+rather than Flatpaks. dbus starts each one the first time a client asks it for
+voices.
+
+All three ways of speaking go through Spiel:
+
+| Client | Default | Voice for English |
+|---|---|---|
+| Spiel clients (the `spiel` command, apps using libspiel) | Spiel | Piper, `en_US-ljspeech-high` |
+| Orca | Spiel, with the eSpeak NG provider | eSpeak NG |
+| Speech Dispatcher clients (`spd-say`, read-aloud apps) | the `spiel` module (speechd-spiel) | Piper, `en_US-ljspeech-high` |
+
+Orca uses eSpeak NG because a screen reader needs instant key echo at high
+rates. On Spiel, key echo starts in about 17.5 ms (median), against 25 ms
+through Speech Dispatcher. Piper takes longer to start speaking.
 
 ## What ships
 
-| Component | Element | Version | Licence |
-|---|---|---|---|
-| libspiel, the client library and the `spiel` command | `elements/tuna/spiel/libspiel.bst` | `SPIEL_1_0_4` | LGPL-2.1-or-later |
-| libspeechprovider, the provider library and D-Bus interface | `elements/tuna/spiel/libspeechprovider.bst` | `main` at 54b6013 (1.0.3 plus fixes) | LGPL-2.1-or-later |
-| eSpeak NG provider (`org.espeak.Speech.Provider`), on the image's espeak-ng 1.52.0 | `elements/tuna/spiel/speech-provider-espeak.bst` | `main` at 02b4149 | GPL-3.0-or-later |
-| Piper provider (`ai.piper.Speech.Provider`) | `elements/tuna/spiel/speech-provider-piper.bst` | `main` at 1455df9 | GPL-3.0-or-later |
-| ONNX Runtime, linked into the Piper provider | same element | 1.17.3 (pyke static build) | MIT, third-party notices in `/usr/share/licenses/speech-provider-piper/onnxruntime/` |
-| eSpeak NG phonemizer for Piper, linked into the provider with its own data | same element | 212928b (the commit piper1-gpl v1.9.0 builds) | GPL-3.0-or-later |
-| Default English voice `en_US-ljspeech-high` | `elements/tuna/spiel/piper-voice-en-us-ljspeech-high.bst` | rhasspy/piper-voices at 9642c3d | Public domain (see below) |
-| Orca, built with its Spiel backend and the Spiel-parity patches from [tuna-os/orca-spiel](https://github.com/tuna-os/orca-spiel) (`patches/orca/`) | `elements/tuna/orca.bst` | `gnome-51` at 33422734 (51.2 + 2) | LGPL-2.1-or-later |
+All of it is under `elements/tuna/spiel/`, gathered by `spiel.bst`, and Orca
+is `elements/tuna/orca.bst`.
 
-Every source is a pinned BuildStream source with a checksum or a commit. The
-voice is never downloaded at runtime.
+| Component | Element | Pin | Licence |
+|---|---|---|---|
+| libspeechprovider, the provider library and D-Bus interface | `libspeechprovider.bst` | tuna-os fork, `SPEECHPROVIDER_1_0_3+tuna2` | LGPL-2.1-or-later |
+| libspiel and the `spiel` command | `libspiel.bst` | tuna-os fork, `SPIEL_1_0_5+tuna2` | LGPL-2.1-or-later |
+| eSpeak NG provider (`org.espeak.Speech.Provider`), on the image's espeak-ng 1.52.0 | `speech-provider-espeak.bst` | tuna-os fork, `SPEECH_PROVIDER_ESPEAK_0_1_0+tuna2` | GPL-3.0-or-later |
+| libpiper, with its own eSpeak NG data and ONNX Runtime 1.22.0, under `/usr/lib/speech-provider-piper` | `libpiper.bst` | piper1-gpl `v1.9.0`; eSpeak NG 212928b and open_jtalk 4a1ef70 as its CMake pins them; ONNX Runtime from Microsoft's NuGet package (sha256-pinned) | GPL-3.0-or-later; ONNX Runtime MIT (notices installed); open_jtalk Modified BSD |
+| Piper provider (`ai.piper.Speech.Provider`) on libpiper | `speech-provider-piper.bst` | tuna-os fork, branch `libpiper` at cac1f3a | GPL-3.0-or-later |
+| Default English voice `en_US-ljspeech-high` | `piper-voice-en-us-ljspeech-high.bst` | rhasspy/piper-voices at 9642c3d, sha256-pinned | Public domain (see below) |
+| Spiel's default English voice | `spiel-defaults.bst` | | |
+| Speech Dispatcher's `spiel` module (`sd_spiel`), made the default | `speechd-spiel.bst` | tuna-os/speechd-spiel at 80e559b | GPL-2.0-or-later and BSD-2-Clause |
+| Orca's defaults: Spiel, with the eSpeak NG provider | `orca-defaults.bst` | | |
+| Orca with its Spiel backend and the Spiel-parity patches from [tuna-os/orca-spiel](https://github.com/tuna-os/orca-spiel) (`patches/orca/`) | `elements/tuna/orca.bst` | Orca `gnome-51` at 33422734 (51.2 and 2 commits) | LGPL-2.1-or-later |
+
+Every source is pinned by a commit or a checksum. The voice is never
+downloaded at runtime. Licence texts are in `/usr/share/licenses/`.
+
+The three tuna-os Spiel forks, libspeechprovider, libspiel and
+speech-provider-espeak, are pinned together. Each pin is the one `ref:` line
+in its element, and source tracking follows each fork's `+tunaN` tags. They
+fix lost SSML mark names, keep the audio pipeline ready between utterances
+(key echo latency), time events to playback, correct the eSpeak provider's
+mark forwarding and MBROLA listing, and fix a provider crash above about 450
+words per minute.
 
 ### The default voice and its licence
 
 `en_US-ljspeech-high` is a US English female voice at Piper's highest quality
 tier (22.05 kHz). It was trained from scratch on the
-[LJ Speech dataset](https://keithito.com/LJ-Speech-Dataset/), which is public
-domain, so no restricted dataset is anywhere in its training chain. Many Piper
-voices are fine-tuned from the lessac voice, whose dataset is licensed for
-research only; piper1-gpl's
+[LJ Speech dataset](https://keithito.com/LJ-Speech-Dataset/), which is in the
+public domain, so no restricted dataset is anywhere in its training chain.
+Many Piper voices are fine-tuned from the lessac voice, whose dataset is
+licensed for research only. piper1-gpl's
 [voice licensing](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/LICENSING.md)
 and [commercial use](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/COMMERCIAL_USE.md)
 pages explain how to check a voice, and list this one among the voices with a
-permissive chain. The voice's `MODEL_CARD`, the only record of its licence, is
-installed beside it in `/usr/share/piper/voices/en_US-ljspeech-high/`.
+permissive chain. Its `MODEL_CARD`, the only record of the voice's licence,
+is installed beside it in `/usr/share/piper/voices/en_US-ljspeech-high/`.
 
-## Defaults
+## Try it
 
-- **Spiel**: English utterances that name no voice use the Piper voice
-  (`language-voice-mapping` in `org.monotonous.libspiel`, set by
-  `elements/tuna/spiel/spiel-defaults.bst`). Other languages use libspiel's
-  fallback, an eSpeak NG voice.
-- **Orca**: still Speech Dispatcher with espeak-ng. Orca's Spiel backend
-  carries the Spiel-parity patches (the utterance language, Say All
-  progress, pitch range, punctuation and capitalization styles, synthesizer
-  names, voice choice by language) but is still experimental, and the
-  default moves to Spiel only after it is proven.
-- **Speech Dispatcher**: stock, with espeak-ng as its module.
-
-Try it from a terminal in a session:
+From a terminal in a session:
 
 ```sh
 spiel --list-providers
 spiel --list-voices
-spiel "Hello from Ohio"                                   # English: the Piper voice
+spiel "Hello from Ohio"                                    # English: the Piper voice
 spiel -p org.espeak.Speech.Provider -v adam "Hello from eSpeak"
+spd-say "Hello through Speech Dispatcher"                   # the spiel module
+spd-say -o spiel -L                                         # its voices
+spd-say -o espeak-ng "The espeak-ng module is still there"
 ```
 
-To choose your own defaults, edit the libspiel keys with `gsettings` or
-dconf-editor, for example (eSpeak NG's voices are variants that speak every
-language it supports; `spiel --list-voices` shows their identifiers):
+To choose Spiel's own defaults (used by Spiel clients and by Speech
+Dispatcher's `spiel` module), edit the libspiel keys with `gsettings` or
+dconf-editor. eSpeak NG's voices are variants that speak every language it
+supports; `spiel --list-voices` shows their identifiers.
 
 ```sh
 gsettings set org.monotonous.libspiel language-voice-mapping \
   "{'en': ('ai.piper.Speech.Provider', 'en_US-ljspeech-high'), 'de': ('org.espeak.Speech.Provider', 'adam')}"
 ```
 
-## Switching Orca to Spiel
+## Orca
 
-For one session:
+Orca speaks through Spiel with the eSpeak NG provider. Ohio sets this in the
+dconf system database (`/etc/dconf/db/distro.d/50-ohio-orca-spiel`), keys
+`speech-server-factory` and `synthesizer` under
+`/org/gnome/orca/default/speech/`. Anything you choose in Orca's Preferences
+is stored in your own dconf and takes precedence.
 
-```sh
-orca --replace --speech-system=spiel
-```
+- **Use a Piper voice in Orca:** open Orca's Preferences (Orca+Space), and on
+  the Speech page pick the Piper synthesizer and voice.
+- **Switch Orca back to Speech Dispatcher:** in Orca's Preferences, set
+  **Speech system** to Speech Dispatcher. Speech Dispatcher's own default is
+  the `spiel` module, so to get its espeak-ng module also pick the espeak-ng
+  synthesizer there. For one session only:
 
-To keep it, open Orca's Preferences (Orca+Space), and on the Speech page set
-**Speech system** to Spiel. Each Spiel provider then appears as a synthesizer,
-and its voices in the voice list. To switch back:
-
-```sh
-orca --replace --speech-system=speechdispatcherfactory
-```
-
-Piper voices take noticeably longer than espeak-ng to start speaking, which
-matters for key echo and fast reading. A screen reader user may prefer an
-eSpeak NG voice through Spiel, or Speech Dispatcher.
+  ```sh
+  orca --replace --speech-system=speechdispatcherfactory
+  ```
 
 ## Adding voices
 
-The built-in Piper provider reads voices only from
-`/usr/share/piper/voices`, which is part of the read-only image. Until the
-provider can read voices from a writable directory, add voices with
-Spiel's Flatpaks, as the [Spiel install guide](https://project-spiel.org/install.html)
-describes:
+The Piper provider reads voices from these directories, in order:
+
+1. `$PIPER_VOICES_PATH` (colon-separated), if set.
+2. `/usr/share/piper/voices` (the image's voices, read-only).
+3. `piper/voices` under `$XDG_DATA_HOME` (`~/.local/share/piper/voices`) and
+   under each directory in `$XDG_DATA_DIRS`.
+
+Each voice is a directory holding the `.onnx` model and its `.onnx.json`
+config. For example, to add the German `thorsten` voice for yourself:
 
 ```sh
-flatpak remote-add --user spiel https://project-spiel.org/flatpaks/spiel-repo.flatpakrepo
-flatpak install --user spiel ai.piper.Speech.Provider
-flatpak install --user spiel ai.piper.Speech.Provider.Voice.de_DE-thorsten-medium
+v=de_DE-thorsten-medium
+mkdir -p ~/.local/share/piper/voices/$v
+cd ~/.local/share/piper/voices/$v
+base=https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium
+curl -LO $base/$v.onnx -LO $base/$v.onnx.json -LO $base/MODEL_CARD
 ```
 
-The [Spiel Installer](https://project-spiel.org/flatpaks/spiel-installer.flatpakref)
-app (`org.project_spiel.SpielInstaller`) browses and installs voices by
-language. The Flatpak provider uses the same bus name as the built-in one,
-and Flatpak's exported D-Bus services come first in the session's search
-path, so once it is installed it replaces the built-in provider and lists its
-own voices only. Install `ai.piper.Speech.Provider.Voice.en_US-ljspeech-high`
-from the same repository to keep the default voice.
+The provider reads voices when it starts: run
+`pkill -f speech-provider-piper`, then `spiel --list-voices`. Use Piper's
+regular voices; its streaming ("RT") voices are not supported.
 
-Before adding a voice, read its `MODEL_CARD` on
+Before you add a voice, read its `MODEL_CARD` on
 [Hugging Face](https://huggingface.co/rhasspy/piper-voices) and follow its
-training chain as piper1-gpl's licensing page describes: many voices are not
+training chain as piper1-gpl's licensing page describes. Many voices are not
 licensed for commercial use.
 
-Shipping another voice in the image takes a new element like
+To ship another voice in the image, add an element like
 `piper-voice-en-us-ljspeech-high.bst`: three pinned `remote` sources (the
 `.onnx`, the `.onnx.json` and the `MODEL_CARD`) from one piper-voices
 revision, installed to `%{datadir}/piper/voices/<voice>/`.
 
 ## Maintenance
 
-- `scripts/update_sources.py` tracks libspiel, libspeechprovider and both
-  providers (cargo2 crates are re-tracked from `Cargo.lock`). The voice is
-  pinned on purpose: a new revision changes what users hear and its licence
-  chain must be checked again.
-- `elements/tuna/orca.bst` overrides gnome-build-meta's `core/orca.bst`
-  with Orca's `gnome-51` branch and `patches/orca/`, a copy of
-  tuna-os/orca-spiel's `patches/gnome-51/` (they need the git tree, not the
-  release tarball). Source tracking follows the branch and fails if a patch
-  stops applying. When gnome-build-meta moves to a new GNOME series, move the
-  element's `track` and take the matching series from orca-spiel.
-- libspiel must stay at 1.0.2 or later (the first release that passes the
-  utterance language to providers). `libspiel.bst` and
-  `speech-provider-espeak.bst` are written to be repointed at the tuna-os
-  forks (`tuna-os/libspiel`, `tuna-os/speech-provider-espeak`) once those
-  have release tags; each element says how.
-- The Piper provider's build patches two vendored crates of sonata, its
-  synthesis library (see the element). A provider ported to libpiper
-  (piper1-gpl) replaces `speech-provider-piper.bst` in place.
-- `elements/tuna/spiel/spiel.bst` reserves the place for a Speech Dispatcher
-  output module that forwards Speech Dispatcher clients to Spiel.
+- `scripts/update_sources.py` tracks the forks' `+tunaN` tags, libpiper's
+  releases, the Piper provider's `libpiper` branch, speechd-spiel's `main`
+  and Orca's `gnome-51` branch. Cargo crates are re-tracked from `Cargo.lock`.
+  A libpiper bump needs a check that the eSpeak NG and open_jtalk commits and
+  the ONNX Runtime package in `libpiper.bst` still match its
+  `libpiper/CMakeLists.txt`. The voice is pinned on purpose: a new revision
+  changes what users hear, and its licence chain must be checked again.
+- `elements/tuna/orca.bst` overrides gnome-build-meta's `core/orca.bst` with
+  Orca's `gnome-51` branch and `patches/orca/`, a copy of tuna-os/orca-spiel's
+  `patches/gnome-51/`. The patches need the git tree, not the release
+  tarball. Source tracking fails if a patch stops applying. When
+  gnome-build-meta moves to a new GNOME series, move the element's `track`
+  and take the matching series from orca-spiel.
+- libspiel must stay at 1.0.2 or later, the first release that passes the
+  utterance language to providers.
+- Speech Dispatcher 0.12 reads only `speechd.conf`, so `speechd-spiel.bst`
+  sets its `DefaultModule` line at image assembly.
 
 ## How CI proves it
 
 The plain-install e2e ([test-plain-install](../.github/workflows/test-plain-install.yml),
 step "Speech proof") runs `scripts/spiel-tts-proof.sh` on the installed
-system in the logged-in Tuna session:
+system, in the logged-in Tuna session. The installed VM has a sound card with
+a null backend, so the session has a real sink.
 
 1. `scripts/spiel-proof.py` requires voices from both providers, requires
-   Spiel to pick `en_US-ljspeech-high` for an English utterance, speaks it into
-   a file sink and fails on silence. The audio is in the
-   `plain-e2e-speech-*` artifact as `spiel-piper.wav`.
-2. Orca's default speech system must still be Speech Dispatcher, and
-   `orca --speech-system spiel` must start with the Spiel backend and no
-   errors.
+   Spiel to choose `en_US-ljspeech-high` for an English utterance, speaks it
+   and fails on silence. The audio is in the `plain-e2e-speech-*` artifact as
+   `spiel-piper.wav`.
+2. `scripts/orca-spiel-proof.py` drives the installed Orca's Spiel backend
+   with Ohio's defaults. A key echo must be spoken by the eSpeak NG provider
+   and be audible, and a Say All must report word progress from named SSML
+   marks and complete. Then Orca itself starts with no options, and its
+   debug log must show the Spiel speech system and the eSpeak NG provider,
+   with no errors.
+3. Speech Dispatcher's default module must be `spiel`, `spd-say -o spiel -L`
+   must list Piper voices, and `spd-say -w` must be audible on the default
+   sink (`spd-say.wav` in the artifact).
 
 Locally, after `just plain-test-qemu ohio` with `DESKTOP_PROOF=1`, run
 `just plain-speech-proof ohio`.

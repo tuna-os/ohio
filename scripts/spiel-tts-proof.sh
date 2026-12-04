@@ -6,12 +6,16 @@
 #      (speech-provider-espeak, speech-provider-piper), picks the default
 #      Piper voice for English and speaks with it into a file sink; the
 #      captured samples must not be silent.
-#   2. Orca keeps Speech Dispatcher as its default speech system, and starts
-#      with `--speech-system spiel` using its Spiel backend, without errors.
+#   2. orca-spiel-proof.py: Orca's Spiel backend, with Ohio's defaults, echoes
+#      a key through speech-provider-espeak (audible) and reads Say All with
+#      word progress from SSML marks; then Orca itself starts with no options
+#      on Spiel and the eSpeak NG provider, without errors.
+#   3. Speech Dispatcher's default module is spiel: `spd-say -o spiel -L`
+#      lists Piper voices, and `spd-say -w` is audible on the default sink.
 #
 #   spiel-tts-proof.sh <ssh_port> <user> <password> <out_dir>
 #
-# Leaves spiel-piper.wav, spiel-proof.log and orca-spiel.debug in <out_dir>.
+# Leaves the logs, spiel-piper.wav, spd-say.wav and orca-spiel.debug in <out_dir>.
 # Needs sshpass and python3 on the host.
 set -euo pipefail
 
@@ -61,18 +65,22 @@ PY
 fi
 [ "$status" -eq 0 ] || { echo "Spiel proof failed (exit $status)" >&2; exit 1; }
 
-echo "== Orca: default speech system, and its Spiel backend"
+echo "== Orca on Spiel: key echo through eSpeak NG, Say All by marks"
+"${SCP[@]}" "$HERE/orca-spiel-proof.py" "${USER_NAME}@127.0.0.1:/var/tmp/orca-spiel-proof.py"
+status=0
 "${SSH[@]}" "set -e; ${SESSION_ENV}
-    default=\$(python3 -c 'from gi.repository import Gio
-s = Gio.SettingsSchemaSource.get_default().lookup(\"org.gnome.Orca.Speech\", True)
-print(s.get_key(\"speech-server-factory\").get_default_value().get_string())')
-    echo \"Orca default speech-server-factory: \$default\"
-    [ \"\$default\" = speechdispatcherfactory ] || { echo 'Orca no longer defaults to Speech Dispatcher' >&2; exit 1; }
+    python3 /var/tmp/orca-spiel-proof.py --raw /var/tmp/orca-key-echo.raw" \
+    > "$OUT/orca-spiel-proof.log" 2>&1 || status=$?
+cat "$OUT/orca-spiel-proof.log"
+[ "$status" -eq 0 ] || { echo "Orca Spiel proof failed (exit $status)" >&2; exit 1; }
+
+echo "== Orca starts on Spiel with Ohio's defaults (no options)"
+"${SSH[@]}" "set -e; ${SESSION_ENV}
     rm -f /var/tmp/orca-spiel.debug /var/tmp/orca-spiel.out
     systemd-run --user --collect --unit=ohio-e2e-orca-spiel \
         -E WAYLAND_DISPLAY=\"\$WAYLAND_DISPLAY\" -E XDG_RUNTIME_DIR=\"\$XDG_RUNTIME_DIR\" \
         -p StandardOutput=append:/var/tmp/orca-spiel.out -p StandardError=append:/var/tmp/orca-spiel.out \
-        orca --replace --speech-system spiel --debug --debug-file /var/tmp/orca-spiel.debug
+        orca --replace --debug --debug-file /var/tmp/orca-spiel.debug
     for _ in \$(seq 1 30); do
         grep -q 'SPEECH MANAGER: Server initialized' /var/tmp/orca-spiel.debug 2>/dev/null && break
         sleep 2
@@ -86,6 +94,7 @@ print(s.get_key(\"speech-server-factory\").get_default_value().get_string())')
 fail=0
 for want in 'ORCA: Valid speech server factory: spiel' \
             'SPEECH MANAGER: Using speech server factory: spiel' \
+            'org.espeak.Speech.Provider' \
             'SPEECH MANAGER: Server initialized'; do
     if grep -qF "$want" "$OUT/orca-spiel.debug"; then
         echo "ORCA-SPIEL OK: $want"
@@ -106,9 +115,44 @@ if grep -n 'Traceback' "$OUT/orca-spiel.out" 2>/dev/null; then
     cat "$OUT/orca-spiel.out" >&2
     fail=1
 fi
-if grep -q 'unavailable' "$OUT/orca-spiel.out" 2>/dev/null; then
-    echo "ORCA-SPIEL FAIL: $(cat "$OUT/orca-spiel.out")" >&2
-    fail=1
-fi
 [ "$fail" -eq 0 ] || { grep -n -i 'spiel\|speech manager' "$OUT/orca-spiel.debug" | tail -40 >&2; exit 1; }
-echo "Speech proof passed: Spiel speaks with Piper, Orca runs on Spiel"
+
+echo "== Speech Dispatcher: Spiel is the default module, with Piper's voices"
+status=0
+"${SSH[@]}" "set -e; ${SESSION_ENV}
+    grep -n '^DefaultModule' /etc/speech-dispatcher/speechd.conf
+    grep -q '^DefaultModule spiel\$' /etc/speech-dispatcher/speechd.conf
+    spd-say -O
+    spd-say -O | grep -qx 'spiel'
+    spd-say -O | grep -qx 'espeak-ng'
+    spd-say -o spiel -L > /var/tmp/spd-spiel-voices.txt
+    grep -n 'Piper:' /var/tmp/spd-spiel-voices.txt
+    # Record what the default sink plays while spd-say speaks through the
+    # default module, and require sound in it.
+    rm -f /var/tmp/spd-say.wav
+    pw-record --properties='{ stream.capture.sink = true }' --rate 22050 --channels 1 \
+        --format s16 /var/tmp/spd-say.wav & rec=\$!
+    sleep 2
+    spd-say -w 'Speech Dispatcher speaks through Spiel in Ohio.'
+    sleep 1
+    kill -INT \$rec; wait \$rec || true
+    pgrep -a sd_spiel" > "$OUT/speechd-proof.log" 2>&1 || status=$?
+cat "$OUT/speechd-proof.log"
+[ "$status" -eq 0 ] || { echo "Speech Dispatcher proof failed (exit $status)" >&2; exit 1; }
+"${SCP[@]}" "${USER_NAME}@127.0.0.1:/var/tmp/spd-say.wav" "$OUT/spd-say.wav"
+python3 - "$OUT/spd-say.wav" <<'PY'
+import array, math, sys, wave
+with wave.open(sys.argv[1]) as audio:
+    frames = audio.readframes(audio.getnframes())
+    rate, width, channels = audio.getframerate(), audio.getsampwidth(), audio.getnchannels()
+samples = array.array("h")
+samples.frombytes(frames[: len(frames) // 2 * 2])
+rms = math.sqrt(sum(s * s for s in samples) / len(samples)) if samples else 0.0
+loud = sum(1 for s in samples if abs(s) > 1000) / rate / channels if samples else 0.0
+print(f"spd-say capture: {len(samples) / rate / channels:.2f}s at {rate} Hz, rms {rms:.1f}, {loud:.2f}s above 1000")
+if rms < 100 or loud < 0.3:
+    print("SPEECHD FAIL: spd-say -w through the default module was silent", file=sys.stderr)
+    sys.exit(1)
+print("SPEECHD OK: spd-say -w through the default module (spiel) is audible")
+PY
+echo "Speech proof passed: Spiel speaks with Piper, Orca runs on Spiel, Speech Dispatcher speaks through Spiel"

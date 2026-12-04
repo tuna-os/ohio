@@ -1,8 +1,9 @@
 # Spiel's own default: English utterances that name no voice use the
 # shipped Piper voice (libspiel's language-voice-mapping, matched by BCP 47
 # prefix, so "en-US" and "en-GB" both resolve here). Other languages keep
-# libspiel's fallback. This affects Spiel clients only; Speech Dispatcher
-# and Orca's default (Speech Dispatcher with espeak-ng) are unchanged.
+# libspiel's fallback. Spiel clients and Speech Dispatcher's sd_spiel
+# module follow it; Orca does not (it picks voices from its synthesizer, the
+# eSpeak NG provider: orca-defaults.bst).
 kind: manual
 
 build-depends:

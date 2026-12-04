@@ -1,49 +1,31 @@
-# speech-provider-piper (project-spiel): the Spiel Speech Provider for Piper
-# neural voices, as a system package. libspiel finds it on the session bus
-# as ai.piper.Speech.Provider; dbus-daemon starts it on demand. It reads
-# voices from %{datadir}/piper/voices/<voice>/<voice>.onnx{,.json}
-# (compiled in as VOICES_DIR); tuna/spiel/piper-voice-en-us-ljspeech-high.bst
-# ships the default one.
+# speech-provider-piper: the Spiel Speech Provider for Piper voices, as a
+# system package, from tuna-os/speech-provider-piper (branch `libpiper`),
+# Tuna's port of project-spiel's provider to libpiper (piper1-gpl,
+# tuna/spiel/libpiper.bst). libspiel finds it on the session bus as
+# ai.piper.Speech.Provider; dbus-daemon starts it on demand.
 #
-# Swap point: this element is upstream's current provider (Rust, sonata +
-# ort). The libpiper (piper1-gpl) port replaces this element's sources and
-# build; nothing else depends on how it is built. See docs/speech.md.
+# Voices are read from $PIPER_VOICES_PATH, then the compiled-in
+# %{voices-dir} (where tuna/spiel/piper-voice-en-us-ljspeech-high.bst ships
+# the default voice), then piper/voices under $XDG_DATA_HOME and each of
+# $XDG_DATA_DIRS: ~/.local/share/piper/voices works for a user's own voices.
 #
-# Upstream builds it as a Flatpak with a 2024 nightly Rust, a static ONNX
-# Runtime from pyke and rhasspy's espeak-ng fork. Here:
-# - ONNX Runtime: the same pyke static build upstream's manifest pins
-#   (1.17.3, the ABI of ort-sys 2.0.0-rc.2), linked into the binary.
-# - eSpeak NG: built statically from the upstream commit piper1-gpl v1.9.0
-#   pins, which has espeak_TextToPhonemesWithTerminator (the image's 1.52.0
-#   does not). Its data goes to a private prefix compiled into the library,
-#   so the system espeak-ng and Speech Dispatcher are untouched.
-# - Rust: freedesktop-sdk's stable toolchain. sonata's espeak-phonemizer
-#   uses two unstable features; one (ptr_sub_ptr) was stabilised under a new
-#   name and is patched, the other (str_lines_remainder) is enabled for that
-#   crate alone with RUSTC_BOOTSTRAP. sonata-synth is patched for the
-#   const-correct sonic.h of freedesktop-sdk-extra's sonic 0.2.0.
+# Built with cargo as the fork's meson wrapper (cargo.py) runs it, with the
+# same environment. The crate list is regenerated from Cargo.lock by
+# `bst source track` (cargo2).
 kind: manual
 
 sources:
 - kind: git_repo
-  url: github:project-spiel/speech-provider-piper.git
-  track: main
-  ref: SPEECH_PROVIDER_PIPER_0_1_0-6-g1455df9a2fb658ace777a820da0a2edc05073a8c
+  url: github:tuna-os/speech-provider-piper.git
+  track: libpiper
+  ref: SPEECH_PROVIDER_PIPER_0_1_0-10-gcac1f3aa471dc63e4a6a08f231da72e31bf3b0c1
 - kind: cargo2
   url: crates:crates
   ref:
   - kind: registry
-    name: adler
-    version: 1.0.2
-    sha: f26201604c87b1e01bd3d98f8d5d9a8fcbb815e8cedb41ffccbeb4bf593a35fe
-  - kind: registry
     name: aho-corasick
     version: 1.1.3
     sha: 8e60d3430d3a69478ad0993f19238d2df97c507009a52b3c10addcd7f6bcb916
-  - kind: registry
-    name: anyhow
-    version: 1.0.86
-    sha: b3d1d046238990b9cf5bcde22a3fb3584ee5cf65fb2765f454ed428c7a0063da
   - kind: registry
     name: async-attributes
     version: 1.1.2
@@ -116,35 +98,10 @@ sources:
     name: atomic-waker
     version: 1.1.2
     sha: 1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0
-  - kind: git
-    commit: 45ba1a797f8523a5a468ab10d441083839482661
-    repo: https://github.com/eeejay/sonata.git
-    name: audio-ops
-    version: 1.0.0
   - kind: registry
     name: autocfg
     version: 1.3.0
     sha: 0c4b4d0bd25bd0b74681c0ad21497610ce1b7c91b1022cd21c80c6fbdd9476b0
-  - kind: registry
-    name: autotools
-    version: 0.2.7
-    sha: ef941527c41b0fc0dd48511a8154cd5fc7e29200a0ff8b7203c5d777dbc795cf
-  - kind: registry
-    name: base64
-    version: 0.22.1
-    sha: 72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6
-  - kind: registry
-    name: bindgen
-    version: 0.59.2
-    sha: 2bd2a9a458e8f4304c52c43ebb0cfbd520289f8379a52e329a38afda99bf8eb8
-  - kind: registry
-    name: bit-set
-    version: 0.5.3
-    sha: 0700ddab506f33b20a03b13996eccd309a48e5ff77d0d95926aa0210fb4e95f1
-  - kind: registry
-    name: bit-vec
-    version: 0.6.3
-    sha: 349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb
   - kind: registry
     name: bitflags
     version: 1.3.2
@@ -167,20 +124,12 @@ sources:
     sha: 79296716171880943b8470b5f8d03aa55eb2e645a4874bdbb28adb49162e012c
   - kind: registry
     name: byteorder
-    version: 0.5.3
-    sha: 0fc10e8cc6b2580fda3f36eb6dc5316657f812a3df879a44a66fc9f0fdbc4855
-  - kind: registry
-    name: byteorder
     version: 1.5.0
     sha: 1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b
   - kind: registry
     name: cc
     version: 1.0.99
     sha: 96c51067fd44124faa7f870b4b1c969379ad32b2ba805aa959430ceaa384f695
-  - kind: registry
-    name: cexpr
-    version: 0.6.0
-    sha: 6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766
   - kind: registry
     name: cfg-expr
     version: 0.15.8
@@ -190,10 +139,6 @@ sources:
     version: 1.0.0
     sha: baf1de4339761588bc0619e3cbc0120ee582ebb74b53b4efbf79117bd2da40fd
   - kind: registry
-    name: clang-sys
-    version: 1.8.1
-    sha: 0b023947811758c97c59bf9d1c188fd619ad4718dcaa767947df1cadb14f39f4
-  - kind: registry
     name: concurrent-queue
     version: 2.5.0
     sha: 4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973
@@ -202,25 +147,9 @@ sources:
     version: 0.2.12
     sha: 53fe5e26ff1b7aef8bca9c6080520cfb8d9333c7568e1829cef191a9723e5504
   - kind: registry
-    name: crc32fast
-    version: 1.4.2
-    sha: a97769d94ddab943e4510d138150169a2758b5ef3eb191a9ee688de3e23ef7b3
-  - kind: registry
-    name: crossbeam-deque
-    version: 0.8.5
-    sha: 613f8cc01fe9cf1a3eb3d7f488fd2fa8388403e97039e2f73692932e291a770d
-  - kind: registry
-    name: crossbeam-epoch
-    version: 0.9.18
-    sha: 5b82ac4a3c2ca9c3460964f020e1402edd5753411d7737aa39c3714ad1b5420e
-  - kind: registry
     name: crossbeam-utils
     version: 0.8.20
     sha: 22ec99545bb0ed0ea7bb9b8e1e9122ea386ff8a48c0922e43f36d45ab09e0e80
-  - kind: registry
-    name: crunchy
-    version: 0.2.2
-    sha: 7a81dae078cea95a014a339291cec439d2f232ebe854a9d672b796c6afafa9b7
   - kind: registry
     name: crypto-common
     version: 0.1.6
@@ -233,10 +162,6 @@ sources:
     name: digest
     version: 0.10.7
     sha: 9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292
-  - kind: registry
-    name: either
-    version: 1.12.0
-    sha: 3dca9240753cf90908d7e4aac30f630662b02aebaa1b58a3cadabdb23385b58b
   - kind: registry
     name: enumflags2
     version: 0.7.10
@@ -253,11 +178,6 @@ sources:
     name: errno
     version: 0.3.9
     sha: 534c5cf6194dfab3db3242765c03bbe257cf92f22b38f6bc0c58d59108a820ba
-  - kind: git
-    commit: 45ba1a797f8523a5a468ab10d441083839482661
-    repo: https://github.com/eeejay/sonata.git
-    name: espeak-phonemizer
-    version: 1.0.0
   - kind: registry
     name: event-listener
     version: 2.5.3
@@ -275,10 +195,6 @@ sources:
     version: 0.5.2
     sha: 0f214dc438f977e6d4e3500aaa277f5ad94ca83fbbd9b1a15713ce2344ccc5a1
   - kind: registry
-    name: fancy-regex
-    version: 0.11.0
-    sha: b95f7c0680e4142284cf8b22c14a476e87d61b004a3a0861872b32ef7ead40a2
-  - kind: registry
     name: fastrand
     version: 1.9.0
     sha: e51093e27b0797c359783294ca4f0a911c270184cb10f85783b118614a1501be
@@ -286,26 +202,6 @@ sources:
     name: fastrand
     version: 2.1.0
     sha: 9fc0510504f03c51ada170672ac806f1f105a88aa97a5281117e1ddc3368e51a
-  - kind: registry
-    name: ffi-support
-    version: 0.4.4
-    sha: 27838c6815cfe9de2d3aeb145ffd19e565f577414b33f3bdbf42fe040e9e0ff6
-  - kind: registry
-    name: filetime
-    version: 0.2.23
-    sha: 1ee447700ac8aa0b2f2bd7bc4462ad686ba06baa6727ac149a2d6277f0d240fd
-  - kind: registry
-    name: flate2
-    version: 1.0.30
-    sha: 5f54427cfd1c7829e2a139fcefea601bf088ebca651d2bf53ebc600eac295dae
-  - kind: registry
-    name: flume
-    version: 0.11.0
-    sha: 55ac459de2512911e4b674ce33cf20befaba382d05b62b008afc1c8b57cbf181
-  - kind: registry
-    name: form_urlencoded
-    version: 1.2.1
-    sha: e13624c2627564efccf4934284bdd98cbaa14e79b0b5a141218e507b3a823456
   - kind: registry
     name: futures-channel
     version: 0.3.30
@@ -376,10 +272,6 @@ sources:
     name: glib-sys
     version: 0.20.0
   - kind: registry
-    name: glob
-    version: 0.3.1
-    sha: d2fabcfbdc87f4758337ca535fb41a6d701b65693ce38287d856d1674551ec9b
-  - kind: registry
     name: gloo-timers
     version: 0.2.6
     sha: 9b995a66bb87bebce9a0f4a95aed01daca4872c050bfcb21653361c03bc35e5c
@@ -392,10 +284,6 @@ sources:
     repo: https://github.com/gtk-rs/gtk-rs-core
     name: gobject-sys
     version: 0.20.0
-  - kind: registry
-    name: half
-    version: 2.4.1
-    sha: 6dd08c532ae367adf81c312a4580bc67f1d0fe8bc9c460520283f4c0ff277888
   - kind: registry
     name: hashbrown
     version: 0.14.5
@@ -421,10 +309,6 @@ sources:
     version: 0.4.3
     sha: 7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70
   - kind: registry
-    name: idna
-    version: 0.5.0
-    sha: 634d9b1461af396cad843f47fdba5597a4f9e6ddd4bfb6ff5d85028c25cb12f6
-  - kind: registry
     name: indexmap
     version: 2.2.6
     sha: 168fb715dda47215e360912c096649d23d58bf392ac62f73919e831745e40f26
@@ -449,25 +333,9 @@ sources:
     version: 1.0.7
     sha: 0de8b303297635ad57c9f5059fd9cee7a47f8e8daa09df0fcd07dd39fb22977f
   - kind: registry
-    name: lazy_static
-    version: 1.4.0
-    sha: e2abad23fbc42b3700f2f279844dc832adb2b2eb069b2df918f455c4e18cc646
-  - kind: registry
-    name: lazycell
-    version: 1.3.0
-    sha: 830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55
-  - kind: registry
     name: libc
     version: 0.2.155
     sha: 97b3888a4aecf77e811145cadf6eef5901f4782c53886191b2f693f24761847c
-  - kind: registry
-    name: libtashkeel_base
-    version: 1.5.0
-    sha: b1094c84063245a4460e710c8509be0cac055bac1043932f525318156db4803c
-  - kind: registry
-    name: libtqsm
-    version: 0.6.1
-    sha: 1d75927f12fec98f8ded2613f1bb4a7217c22662cf493864e79e746e5291bfb8
   - kind: registry
     name: linux-raw-sys
     version: 0.3.8
@@ -477,17 +345,9 @@ sources:
     version: 0.4.14
     sha: 78b3ae25bc7c8c38cec158d1f2757ee79e9b3740fbc7ccf0e59e4b08d793fa89
   - kind: registry
-    name: lock_api
-    version: 0.4.12
-    sha: 07af8b9cdd281b7915f413fa73f29ebd5d55d0d3f0155584dade1ff18cea1b17
-  - kind: registry
     name: log
     version: 0.4.21
     sha: 90ed8c1e510134f979dbc4f070f87d4313098b704861a105fe34231c70a3901c
-  - kind: registry
-    name: matrixmultiply
-    version: 0.3.8
-    sha: 7574c1cf36da4798ab73da5b215bbf444f50718207754cb522201d78d1cd0ff2
   - kind: registry
     name: memchr
     version: 2.7.4
@@ -501,37 +361,9 @@ sources:
     version: 0.9.1
     sha: 488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a
   - kind: registry
-    name: minimal-lexical
-    version: 0.2.1
-    sha: 68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a
-  - kind: registry
-    name: miniz_oxide
-    version: 0.7.4
-    sha: b8a240ddb74feaf34a79a7add65a741f3167852fba007066dcac1ca548d89c08
-  - kind: registry
-    name: ndarray
-    version: 0.15.6
-    sha: adb12d4e967ec485a5f71c6311fe28158e9d6f4bc4a447b474184d0f91a8fa32
-  - kind: registry
     name: nix
     version: 0.26.4
     sha: 598beaf3cc6fdd9a5dfb1630c2800c7acd31df7aaf0f565796fba2b53ca1af1b
-  - kind: registry
-    name: nom
-    version: 7.1.3
-    sha: d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a
-  - kind: registry
-    name: num-complex
-    version: 0.4.6
-    sha: 73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495
-  - kind: registry
-    name: num-integer
-    version: 0.1.46
-    sha: 7969661fd2958a5cb096e56c8e1ad0444ac2bbcd0061bd28660485a44879858f
-  - kind: registry
-    name: num-traits
-    version: 0.2.19
-    sha: 071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841
   - kind: registry
     name: once_cell
     version: 1.19.0
@@ -541,14 +373,6 @@ sources:
     version: 0.2.0
     sha: 9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50
   - kind: registry
-    name: ort
-    version: 2.0.0-rc.2
-    sha: 0bc80894094c6a875bfac64415ed456fa661081a278a035e22be661305c87e14
-  - kind: registry
-    name: ort-sys
-    version: 2.0.0-rc.2
-    sha: b3d9c1373fc813d3f024d394f621f4c6dde0734c79b1c17113c3bb5bf0084bbe
-  - kind: registry
     name: oxilangtag
     version: 0.1.5
     sha: 23f3f87617a86af77fa3691e6350483e7154c2ead9f1261b75130e21ca0f8acb
@@ -556,14 +380,6 @@ sources:
     name: parking
     version: 2.2.0
     sha: bb813b8af86854136c6922af0598d719255ecb2179515e6e7730d468f05c9cae
-  - kind: registry
-    name: peeking_take_while
-    version: 0.1.2
-    sha: 19b17cddbe7ec3f8bc800887bab5e717348c95ea2ca0b1bf0837fb964dc67099
-  - kind: registry
-    name: percent-encoding
-    version: 2.3.1
-    sha: e3148f5046208a5d56bcfc03053e3ca6334e51da8dfb19b6cdc8b306fae3283e
   - kind: registry
     name: pin-project-lite
     version: 0.2.14
@@ -613,6 +429,10 @@ sources:
     version: 1.0.86
     sha: 5e719e8df665df0d1c8fbfd238015744736151d4445ec0836b8e628aae103b77
   - kind: registry
+    name: quick-xml
+    version: 0.38.4
+    sha: b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c
+  - kind: registry
     name: quote
     version: 1.0.36
     sha: 0fa76aaf39101c457836aec0ce2316dbdc3ab723cdda1c6bd4e6ad4208acaca7
@@ -629,22 +449,6 @@ sources:
     version: 0.6.4
     sha: ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c
   - kind: registry
-    name: rawpointer
-    version: 0.2.1
-    sha: 60a357793950651c4ed0f3f52338f53b2f809f32d83a07f72909fa13e4c6c1e3
-  - kind: registry
-    name: rayon
-    version: 1.10.0
-    sha: b418a60154510ca1a002a752ca9714984e21e4241e804d32555251faf8b78ffa
-  - kind: registry
-    name: rayon-core
-    version: 1.12.1
-    sha: 1465873a3dfdaa8ae7cb14b4383657caab0b3e8a0aa9ae8e04b044854c8dfce2
-  - kind: registry
-    name: redox_syscall
-    version: 0.4.1
-    sha: 4722d768eff46b75989dd134e5c353f0d6296e5aaa3132e776cbdb56be7731aa
-  - kind: registry
     name: regex
     version: 1.10.5
     sha: b91213439dad192326a0d7c6ee3955910425f441d7038e0d6933b0aec5c4517f
@@ -657,18 +461,6 @@ sources:
     version: 0.8.4
     sha: 7a66a03ae7c801facd77a29370b4faec201768915ac14a721ba36f20bc9c209b
   - kind: registry
-    name: riff-wave
-    version: 0.1.3
-    sha: 2a749a2a6b5d4e3659a095accc05fdb5b2439fc409c4a00d049a2e72e8352df1
-  - kind: registry
-    name: ring
-    version: 0.17.8
-    sha: c17fa4cb658e3583423e915b9f3acc01cceaee1860e33d59ebae66adc3a2dc0d
-  - kind: registry
-    name: rustc-hash
-    version: 1.1.0
-    sha: 08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2
-  - kind: registry
     name: rustix
     version: 0.37.27
     sha: fea8ca367a3a01fe35e6943c400addf443c0f57670e6ec51196f71a4b8762dd2
@@ -677,25 +469,9 @@ sources:
     version: 0.38.34
     sha: 70dc5ec042f7a43c4a73241207cecc9873a06d45debb38b329f8541d85c2730f
   - kind: registry
-    name: rustls
-    version: 0.22.4
-    sha: bf4ef73721ac7bcd79b2b315da7779d8fc09718c6b3d2d1b2d94850eb8c18432
-  - kind: registry
-    name: rustls-pki-types
-    version: 1.7.0
-    sha: 976295e77ce332211c0d24d92c0e83e50f5c5f046d11082cea19f3df13a3562d
-  - kind: registry
-    name: rustls-webpki
-    version: 0.102.4
-    sha: ff448f7e92e913c4b7d4c6d8e4540a1724b319b4152b8aef6d4cf8339712b33e
-  - kind: registry
     name: ryu
     version: 1.0.18
     sha: f3cb5ba0dc43242ce17de99c180e96db90b235b8a9fdc9543c96d2209116bd9f
-  - kind: registry
-    name: scopeguard
-    version: 1.2.0
-    sha: 94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49
   - kind: registry
     name: serde
     version: 1.0.203
@@ -721,14 +497,6 @@ sources:
     version: 0.10.6
     sha: e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba
   - kind: registry
-    name: sha2
-    version: 0.10.8
-    sha: 793db75ad2bcafc3ffa7c68b215fee268f537982cd901d132f89c6343f3a3dc8
-  - kind: registry
-    name: shlex
-    version: 1.3.0
-    sha: 0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64
-  - kind: registry
     name: signal-hook-registry
     version: 1.4.2
     sha: a9e9e0b4211b72e7b8b6e85c807d36c212bdb33ea8587f7569562a84df5465b1
@@ -745,26 +513,6 @@ sources:
     version: 0.4.10
     sha: 9f7916fc008ca5542385b89a3d3ce689953c143e9304a9bf8beec1de48994c0d
   - kind: git
-    commit: 45ba1a797f8523a5a468ab10d441083839482661
-    repo: https://github.com/eeejay/sonata.git
-    name: sonata-core
-    version: 0.2.0
-  - kind: git
-    commit: 45ba1a797f8523a5a468ab10d441083839482661
-    repo: https://github.com/eeejay/sonata.git
-    name: sonata-piper
-    version: 0.2.0
-  - kind: git
-    commit: 45ba1a797f8523a5a468ab10d441083839482661
-    repo: https://github.com/eeejay/sonata.git
-    name: sonata-synth
-    version: 0.2.0
-  - kind: git
-    commit: 45ba1a797f8523a5a468ab10d441083839482661
-    repo: https://github.com/eeejay/sonata.git
-    name: sonic-sys
-    version: 1.0.0
-  - kind: git
     commit: 2cf966707a1354e59b06d95905d7ec5897b5d7cf
     repo: https://github.com/project-spiel/rust-bindings.git
     name: speechprovider
@@ -775,17 +523,9 @@ sources:
     name: speechprovider-sys
     version: 0.0.1
   - kind: registry
-    name: spin
-    version: 0.9.8
-    sha: 6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67
-  - kind: registry
     name: static_assertions
     version: 1.1.0
     sha: a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f
-  - kind: registry
-    name: subtle
-    version: 2.6.0
-    sha: 0d0208408ba0c3df17ed26eb06992cb1a1268d41b2c0e12e65203fbe3972cee5
   - kind: registry
     name: syn
     version: 1.0.109
@@ -803,10 +543,6 @@ sources:
     version: 7.0.1
     sha: 6c81f13d9a334a6c242465140bd262fae382b752ff2011c4f7419919a9c97922
   - kind: registry
-    name: tar
-    version: 0.4.41
-    sha: cb797dad5fb5b76fcf519e702f4a589483b5ef06567f160c392832c1f5e44909
-  - kind: registry
     name: target-lexicon
     version: 0.12.14
     sha: e1fc403891a21bcfb7c37834ba66a547a8f402146eba7265b5a6d88059c9ff2f
@@ -822,14 +558,6 @@ sources:
     name: thiserror-impl
     version: 1.0.61
     sha: 46c3384250002a6d5af4d114f2845d37b57521033f30d5c3f46c4d70e1197533
-  - kind: registry
-    name: tinyvec
-    version: 1.6.0
-    sha: 87cc5ceb3875bb20c2890005a4e226a4651264a5c75edb2421b52861a0a0cb50
-  - kind: registry
-    name: tinyvec_macros
-    version: 0.1.1
-    sha: 1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20
   - kind: registry
     name: toml
     version: 0.8.2
@@ -867,33 +595,9 @@ sources:
     version: 1.1.0
     sha: 89daebc3e6fd160ac4aa9fc8b3bf71e1f74fbf92367ae71fb83a037e8bf164b9
   - kind: registry
-    name: unicode-bidi
-    version: 0.3.15
-    sha: 08f95100a766bf4f8f28f90d77e0a5461bbdb219042e7679bebe79004fed8d75
-  - kind: registry
     name: unicode-ident
     version: 1.0.12
     sha: 3354b9ac3fae1ff6755cb6db53683adb661634f67557942dea4facebec0fee4b
-  - kind: registry
-    name: unicode-normalization
-    version: 0.1.23
-    sha: a56d1686db2308d901306f92a263857ef59ea39678a5458e7cb17f01415101f5
-  - kind: registry
-    name: unicode-segmentation
-    version: 1.11.0
-    sha: d4c87d22b6e3f4a18d4d40ef354e97c90fcb14dd91d7dc0aa9d8a1172ebf7202
-  - kind: registry
-    name: untrusted
-    version: 0.9.0
-    sha: 8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1
-  - kind: registry
-    name: ureq
-    version: 2.9.7
-    sha: d11a831e3c0b56e438a28308e7c810799e3c118417f342d30ecec080105395cd
-  - kind: registry
-    name: url
-    version: 2.5.2
-    sha: 22784dbdf76fdde8af1aeda5622b546b422b6fc585325248a2bf9f5e41e94d6c
   - kind: registry
     name: value-bag
     version: 1.9.0
@@ -942,10 +646,6 @@ sources:
     name: web-sys
     version: 0.3.69
     sha: 77afa9a11836342370f4817622a2f0f418b134426d91a82dfb48f532d2ec13ef
-  - kind: registry
-    name: webpki-roots
-    version: 0.26.3
-    sha: bd7c23921eeb1713a4e851530e9b9756e4fb0e89978582942612524cf09f01cd
   - kind: registry
     name: winapi
     version: 0.3.9
@@ -1039,10 +739,6 @@ sources:
     version: 0.5.40
     sha: f593a95398737aeed53e489c785df13f3618e41dbcd6718c6addbf1395aa6876
   - kind: registry
-    name: xattr
-    version: 1.3.1
-    sha: 8da84f1a25939b27f6820d92aed108f83ff920fdf11a7b19366c27c4cda81d4f
-  - kind: registry
     name: xdg-home
     version: 1.2.0
     sha: ca91dcf8f93db085f3a0a29358cd0b9d670915468f4290e8b85d118a34211ab8
@@ -1059,10 +755,6 @@ sources:
     version: 2.6.1
     sha: 437d738d3750bed6ca9b8d423ccc7a8eb284f6b1d6d4e225a0e4e6258d864c8d
   - kind: registry
-    name: zeroize
-    version: 1.8.1
-    sha: ced3678a2879b30306d323f4542626697a464a97c0a07c9aebf7ebca65cd4dde
-  - kind: registry
     name: zvariant
     version: 3.15.2
     sha: 4eef2be88ba09b358d3b58aca6e41cd853631d44787f319a1383ca83424fb2db
@@ -1074,92 +766,34 @@ sources:
     name: zvariant_utils
     version: 1.0.1
     sha: 7234f0d811589db492d16893e3f21e8e2fd282e6d01b0cddee310322062cc200
-- kind: git_repo
-  directory: espeak-ng
-  url: github:espeak-ng/espeak-ng.git
-  # Not tracked: the commit piper1-gpl v1.9.0 builds its phonemizer from.
-  ref: 1.52.0-67-g212928b394a96e8fd2096616bfd54e17845c48f6
-- kind: tar
-  directory: ort
-  base-dir: ''
-  (?):
-  - arch == "x86_64":
-      url: pyke_parcel:v2/delivery/ortrs/packages/msort-binary/1.17.3/ortrs-msort_static-v1.17.3-x86_64-unknown-linux-gnu.tgz
-      ref: 6faf334246a635808fcdac6d5550c4d56814b1e92cca5fc0642af41437bf071f
-  - arch == "aarch64":
-      url: pyke_parcel:v2/delivery/ortrs/packages/msort-binary/1.17.3/ortrs-msort_static-v1.17.3-aarch64-unknown-linux-gnu.tgz
-      ref: ca36fb040f127c5cafa081bac713240ee8c3f4d9f1bd7b789b789ffdd4885f0f
-# ONNX Runtime's MIT licence and third-party notices, from its 1.17.3 wheel.
-- kind: local
-  path: files/spiel/onnxruntime
-  directory: onnxruntime-licence
 
 build-depends:
 - freedesktop-sdk.bst:components/rust.bst
-# sonic-sys runs bindgen, which links libclang.
-- freedesktop-sdk.bst:components/llvm.bst
 - freedesktop-sdk.bst:components/pkg-config.bst
-- freedesktop-sdk.bst:public-stacks/buildsystem-cmake.bst
+- freedesktop-sdk.bst:public-stacks/buildsystem-make.bst
 
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 - freedesktop-sdk.bst:components/glib.bst
-- gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/sonic.bst
 - tuna/spiel/libspeechprovider.bst
+- tuna/spiel/libpiper.bst
 
 variables:
-  espeak-prefix: '%{prefix}/lib/speech-provider-piper'
+  libpiper-prefix: '%{prefix}/lib/speech-provider-piper'
   voices-dir: '%{datadir}/piper/voices'
+
+environment:
+  VOICES_DIR: '%{voices-dir}'
+  LIBPIPER_DIR: '%{libpiper-prefix}'
+  LIBPIPER_RPATH: '1'
+  ESPEAK_DATA_DIR: '%{libpiper-prefix}/share/espeak-ng-data'
 
 config:
   build-commands:
-  - |
-    cmake -S espeak-ng -B espeak-ng/_build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_INSTALL_PREFIX="%{espeak-prefix}" \
-      -DBUILD_SHARED_LIBS=OFF \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DUSE_ASYNC=OFF -DUSE_MBROLA=OFF -DUSE_LIBSONIC=OFF -DUSE_LIBPCAUDIO=OFF \
-      -DUSE_KLATT=OFF -DUSE_SPEECHPLAYER=OFF \
-      -DEXTRA_cmn=ON -DEXTRA_ru=ON \
-      -DCMAKE_C_FLAGS="${CFLAGS} -D_FILE_OFFSET_BITS=64"
-    cmake --build espeak-ng/_build
-    DESTDIR="$PWD/espeak-ng/_root" cmake --install espeak-ng/_build
-    mkdir -p espeak-ng/_link
-    cp espeak-ng/_root%{espeak-prefix}/lib/libespeak-ng.a espeak-ng/_build/src/ucd-tools/libucd.a espeak-ng/_link/
-
-  # cargo2 vendors git crates with an empty .cargo-checksum.json, so they
-  # can be patched in place.
-  - |
-    for crate in espeak-phonemizer-1.0.0 sonata-synth-0.2.0; do
-      test -d ".vendored-crates/$crate" || { echo "missing vendored crate $crate" >&2; exit 1; }
-    done
-    sed -i -e '/^#!\[feature(ptr_sub_ptr)\]/d' -e 's/\.sub_ptr(/.offset_from_unsigned(/' \
-      .vendored-crates/espeak-phonemizer-1.0.0/src/lib.rs
-    sed -i 's/sonicWriteFloatToStream(stream, samples\.as_ptr(),/sonicWriteFloatToStream(stream, samples.as_ptr() as *mut f32,/' \
-      .vendored-crates/sonata-synth-0.2.0/src/lib.rs
-    grep -q 'offset_from_unsigned(' .vendored-crates/espeak-phonemizer-1.0.0/src/lib.rs
-    grep -q 'as_ptr() as \*mut f32' .vendored-crates/sonata-synth-0.2.0/src/lib.rs
-
-  # -lspeech-provider-1.0: see tuna/spiel/speech-provider-espeak.bst.
-  - |
-    mkdir -p link-compat
-    ln -sf "%{libdir}/libspeech-provider.so" link-compat/libspeech-provider-1.0.so
-    export RUSTC_BOOTSTRAP=espeak_phonemizer
-    export USE_SYSTEM_ESPEAK=1
-    export SYSTEM_SONIC_PREFIX="%{prefix}"
-    ORT_LIB_LOCATION=$(dirname "$(find "$PWD/ort" -name libonnxruntime.a | head -n1)")
-    test -f "$ORT_LIB_LOCATION/libonnxruntime.a"
-    export ORT_LIB_LOCATION
-    export VOICES_DIR="%{voices-dir}"
-    export RUSTFLAGS="-L native=$PWD/link-compat -L native=$PWD/espeak-ng/_link -C link-arg=$PWD/espeak-ng/_link/libucd.a"
-    cargo build --offline --frozen --release
+  - cargo build --offline --frozen --release
 
   install-commands:
   - install -Dm0755 target/release/speech-provider-piper "%{install-root}%{bindir}/speech-provider-piper"
-  - |
-    install -d "%{install-root}%{espeak-prefix}/share"
-    cp -a "espeak-ng/_root%{espeak-prefix}/share/espeak-ng-data" "%{install-root}%{espeak-prefix}/share/"
   - install -d "%{install-root}%{voices-dir}"
   - |
     install -d "%{install-root}%{datadir}/dbus-1/services"
@@ -1167,7 +801,3 @@ config:
       > "%{install-root}%{datadir}/dbus-1/services/ai.piper.Speech.Provider.service"
   - install -Dm0644 data/ai.piper.Speech.Provider.metainfo.xml "%{install-root}%{datadir}/metainfo/ai.piper.Speech.Provider.metainfo.xml"
   - install -Dm0644 LICENSE "%{install-root}%{datadir}/licenses/speech-provider-piper/LICENSE"
-  - install -Dm0644 espeak-ng/COPYING "%{install-root}%{datadir}/licenses/speech-provider-piper/espeak-ng/COPYING"
-  - install -Dm0644 espeak-ng/COPYING.UCD "%{install-root}%{datadir}/licenses/speech-provider-piper/espeak-ng/COPYING.UCD"
-  - install -Dm0644 onnxruntime-licence/LICENSE "%{install-root}%{datadir}/licenses/speech-provider-piper/onnxruntime/LICENSE"
-  - install -Dm0644 onnxruntime-licence/ThirdPartyNotices.txt "%{install-root}%{datadir}/licenses/speech-provider-piper/onnxruntime/ThirdPartyNotices.txt"

@@ -4,9 +4,10 @@
 # (patches/orca/, from that repository's patches/gnome-51/) and built with
 # its Spiel backend (-Dspiel=true) against tuna/spiel/libspiel.bst. The
 # patches need the git tree: they touch files the release tarballs leave
-# out. Orca's default speech system stays Speech Dispatcher
-# (speech-server-factory "speechdispatcherfactory"); users can pick Spiel in
-# Orca's preferences or run `orca --speech-system spiel` (docs/speech.md).
+# out. Ohio makes Spiel Orca's default speech system in dconf
+# (tuna/spiel/orca-defaults.bst); Speech Dispatcher stays available in
+# Orca's Preferences and with `orca --speech-system speechdispatcherfactory`
+# (docs/speech.md).
 #
 # track-bst-sources follows the branch and checks that the patches still
 # apply. When gnome-build-meta moves to a new GNOME series, move `track`

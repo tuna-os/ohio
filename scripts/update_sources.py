@@ -45,12 +45,19 @@ TRACKED = [
     # Spiel speech stack (docs/speech.md).
     ("tuna/orca.bst", "Orca (Spiel-parity patches)",
      "review: gnome-51 branch head; patches/orca comes from tuna-os/orca-spiel"),
-    ("tuna/spiel/libspiel.bst", "libspiel", ""),
-    ("tuna/spiel/libspeechprovider.bst", "libspeechprovider", "review: unreleased branch head"),
-    ("tuna/spiel/speech-provider-espeak.bst", "speech-provider-espeak",
+    # Spiel's tuna-os forks move together, on their +tunaN tags.
+    ("tuna/spiel/libspiel.bst", "libspiel (tuna-os fork)",
+     "review: move with libspeechprovider and speech-provider-espeak"),
+    ("tuna/spiel/libspeechprovider.bst", "libspeechprovider (tuna-os fork)",
+     "review: move with libspiel and speech-provider-espeak"),
+    ("tuna/spiel/speech-provider-espeak.bst", "speech-provider-espeak (tuna-os fork)",
+     "review: move with libspiel and libspeechprovider; cargo2 crates re-tracked"),
+    ("tuna/spiel/libpiper.bst", "libpiper (piper1-gpl)",
+     "review: the eSpeak NG and open_jtalk commits and the ONNX Runtime package "
+     "must match the new libpiper/CMakeLists.txt"),
+    ("tuna/spiel/speech-provider-piper.bst", "speech-provider-piper (tuna-os libpiper port)",
      "review: unreleased branch head; cargo2 crates re-tracked"),
-    ("tuna/spiel/speech-provider-piper.bst", "speech-provider-piper",
-     "review: unreleased branch head; the build patches two vendored sonata crates"),
+    ("tuna/spiel/speechd-spiel.bst", "speechd-spiel", "review: unreleased branch head"),
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
      "review: unreleased branch head"),

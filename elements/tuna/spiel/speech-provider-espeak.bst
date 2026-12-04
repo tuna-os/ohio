@@ -7,18 +7,23 @@
 # cargo's exit status. The crate list is regenerated from Cargo.lock by
 # `bst source track` (cargo2).
 #
-# Source swap point: tuna-os/speech-provider-espeak (branch `tuna`) carries
-# provider fixes. Once it has a release tag, point the git_repo source at
-# github:tuna-os/speech-provider-espeak.git with that tag as `ref` (and a
-# matching `track` pattern), then run `bst source track` on this element so
-# cargo2 re-reads the fork's Cargo.lock.
+# Built from tuna-os/speech-provider-espeak, Tuna's fork (branch `tuna`, see
+# its UPSTREAM.md): SSML marks forwarded with their names and advertised
+# (EVENTS_SSML_MARK), MBROLA voices listed only when usable, no full stop
+# read twice after an element, and no crash above ~450 words per minute.
+# Ship it with the forked libspiel
+# (tuna/spiel/libspiel.bst): without its mark fix, mark names are lost and
+# Orca's Say All cannot follow them. The fork's tests are not run here
+# (cargo builds the binary directly; they need a session bus).
+# To go back to upstream: github:project-spiel/speech-provider-espeak.git,
+# track main, then `bst source track` so cargo2 re-reads Cargo.lock.
 kind: manual
 
 sources:
 - kind: git_repo
-  url: github:project-spiel/speech-provider-espeak.git
-  track: main
-  ref: SPEECH_PROVIDER_ESPEAK_0_1_0-3-g02b41494829112957f68289fd2149719bb9d8091
+  url: github:tuna-os/speech-provider-espeak.git
+  track: SPEECH_PROVIDER_ESPEAK_*+tuna*
+  ref: SPEECH_PROVIDER_ESPEAK_0_1_0+tuna2-0-gc6e6721373e67fde72b00abcd9e46945e4315029
 - kind: cargo2
   url: crates:crates
   ref:
@@ -867,14 +872,7 @@ environment:
 
 config:
   build-commands:
-  # The Rust bindings pinned in Cargo.lock (project-spiel/rust-bindings)
-  # link -lspeech-provider-1.0, the library's name before libspeechprovider
-  # gained a soname. Resolve that name to the installed library at link
-  # time; the binary still records the soname (libspeech-provider.so.1.0).
-  - |
-    mkdir -p link-compat
-    ln -sf "%{libdir}/libspeech-provider.so" link-compat/libspeech-provider-1.0.so
-    RUSTFLAGS="-L native=$PWD/link-compat" cargo build --offline --frozen --release
+  - cargo build --offline --frozen --release
 
   install-commands:
   - install -Dm0755 target/release/speech-provider-espeak "%{install-root}%{bindir}/speech-provider-espeak"

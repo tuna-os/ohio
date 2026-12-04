@@ -4,7 +4,7 @@
 Lists the voices Spiel finds on the session bus, requires one from each
 provider the image ships (speech-provider-espeak and speech-provider-piper),
 then speaks an English sentence without naming a voice, requires Spiel to
-pick the default Piper voice for it, captures the audio in a file sink and
+pick the default Piper voice for it, captures the audio it plays and
 requires it to be non-silent.
 
     spiel-proof.py [--voice ID] [--raw OUT.raw] [--min-rms N]
@@ -81,11 +81,17 @@ def main() -> None:
 
     # Replace the speaker's audio sink with a file: raw mono S16LE at the
     # voice's rate, so the samples can be checked without a sound server.
+    # A fakesink that plays in real time and hands each buffer to us: the
+    # speaker keeps its sink prepared between utterances and flushes it,
+    # which a buffering filesink does not survive.
     sink = Gst.parse_bin_from_description(
         "audioconvert ! audioresample ! "
         f"audio/x-raw,format=S16LE,channels=1,rate={RATE} ! "
-        f"filesink location={args.raw} sync=false",
+        "fakesink name=capture sync=true signal-handoffs=true",
         True)
+    captured = bytearray()
+    sink.get_by_name("capture").connect(
+        "handoff", lambda _sink, buffer, _pad: captured.extend(buffer.extract_dup(0, buffer.get_size())))
     speaker.props.sink = sink
 
     loop = GLib.MainLoop()
@@ -122,11 +128,10 @@ def main() -> None:
     if outcome.get("result") != "finished":
         fail(f"speaking with {args.voice}: {outcome.get('result')}")
 
-    # Let the filesink flush what the pipeline already handed it.
-    speaker.props.sink.set_state(Gst.State.NULL)
+    data = bytes(captured)
+    with open(args.raw, "wb") as raw:
+        raw.write(data)
     samples = array.array("h")
-    with open(args.raw, "rb") as raw:
-        data = raw.read()
     samples.frombytes(data[: len(data) // 2 * 2])
     if not samples:
         fail(f"no audio captured in {args.raw}")
