@@ -66,8 +66,15 @@ class LiveIsoInvariants(unittest.TestCase):
         body = text(SRC / "configure-live.sh")
         self.assertIn('<action id="org.tunaos.Installer.install">', body)
         self.assertIn("/usr/local/bin/fisherman</annotate>", body)
-        self.assertIn('ln -sf "${FISHERMAN_BIN}" /usr/local/bin/fisherman', body)
-        self.assertIn("/current/active/files/bin/fisherman", body)
+        # fisherman is the checksum-pinned release the Containerfile stages,
+        # not the GNOME installer Flatpak's bundled copy, which cannot install
+        # from media-input.json.
+        self.assertIn('tar -xzf /tmp/fisherman.tar.gz -C "$(readlink -m /usr/local/bin)" fisherman', body)
+        self.assertIn("/usr/local/bin/fisherman --version", body)
+        self.assertNotIn("/current/active/files/bin/fisherman", body)
+        containerfile = text(ROOT / "ohio/Containerfile")
+        self.assertIn('sha256sum -c -', containerfile)
+        self.assertIn("COPY --from=fisherman-release /fisherman.tar.gz /tmp/fisherman.tar.gz", containerfile)
 
     def test_installer_starts_with_the_tuna_session(self):
         body = text(SRC / "configure-live.sh")
