@@ -48,12 +48,14 @@ config:
 
   - |
     # Blueshell first for the Tuna session's desktop names
-    # (XDG_CURRENT_DESKTOP=Tuna:GNOME), which xdg-terminal-exec reads before
-    # its generic list. That list (bluefin/xdg-terminal-exec.bst) only
-    # excludes terminals; Blueshell is the only one installed.
+    # (XDG_CURRENT_DESKTOP=Tuna:GNOME), and in the system config list that
+    # xdg-terminal-exec reads before any list in /usr/share, for callers with
+    # no desktop names. The upstream list (bluefin/xdg-terminal-exec.bst)
+    # stays: it only excludes terminals. A user's ~/.config list still wins.
     for list in tuna-xdg-terminals.list gnome-xdg-terminals.list; do
       install -Dm644 xdg-terminals.list "%{install-root}%{datadir}/xdg-terminal-exec/$list"
     done
+    install -Dm644 xdg-terminals.list "%{install-root}%{sysconfdir}/xdg/xdg-terminals.list"
 
   - |
     # os-release's LOGO is the project id, as on TunaOS; Ohio's mark and

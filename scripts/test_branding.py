@@ -67,6 +67,7 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertEqual(entries, ["org.tunaos.blueshell.desktop"])
         install = element("tuna/branding.bst")
         self.assertIn("tuna-xdg-terminals.list gnome-xdg-terminals.list", install)
+        self.assertIn('"%{install-root}%{sysconfdir}/xdg/xdg-terminals.list"', install)
         common = element("bluefin/common.bst")
         self.assertIn("xdg-terminal-exec/gnome-xdg-terminals.list", common)
         keybindings = (ROOT / "files/dconf/06-dakota-keybindings").read_text()

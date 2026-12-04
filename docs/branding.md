@@ -39,7 +39,8 @@ first boot without a network still has a terminal and every launch path
 can name it:
 
 - `xdg-terminal-exec` lists `org.tunaos.blueshell.desktop` first for the
-  Tuna session's desktop names (`tuna-` and `gnome-xdg-terminals.list`).
+  Tuna session's desktop names (`tuna-` and `gnome-xdg-terminals.list`) and
+  for callers with none (`/etc/xdg/xdg-terminals.list`).
 - Ctrl+Alt+T and Ctrl+Alt+Return run `xdg-terminal-exec`
   (`files/dconf/06-dakota-keybindings`).
 - Run a Command's Ctrl+Return reads

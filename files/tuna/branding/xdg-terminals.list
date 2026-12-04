@@ -1,5 +1,6 @@
 # Ohio's one terminal, Blueshell (tuna/blueshell.bst). xdg-terminal-exec
 # reads <desktop>-xdg-terminals.list for each XDG_CURRENT_DESKTOP name
 # before xdg-terminals.list; tuna/branding.bst installs this file as
-# tuna-xdg-terminals.list and gnome-xdg-terminals.list (Tuna;GNOME).
+# tuna-xdg-terminals.list and gnome-xdg-terminals.list (Tuna;GNOME) in
+# /usr/share/xdg-terminal-exec, and as /etc/xdg/xdg-terminals.list.
 org.tunaos.blueshell.desktop
