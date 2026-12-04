@@ -10,6 +10,9 @@ depends:
   # Shell extensions have no shell to run in.
   - tuna/tuna-desktop.bst
   - tuna/greeter.bst
+  # Spiel speech synthesis: libspiel, the eSpeak NG and Piper speech
+  # providers and the default Piper voice (docs/speech.md).
+  - tuna/spiel/spiel.bst
 
   # IBus Rime; users select their own input sources in GNOME.
   - bluefin/ibus-rime.bst

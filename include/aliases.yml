@@ -39,6 +39,7 @@ aliases:
   gnome_nightly: https://nightly.gnome.org/
   gnupg_ftp: https://www.gnupg.org/ftp/
   gstreamer: https://gstreamer.freedesktop.org/
+  huggingface: https://huggingface.co/
   infradead: https://www.infradead.org/
   kerberos: https://kerberos.org/
   kernel_pub: https://www.kernel.org/pub/
@@ -54,6 +55,8 @@ aliases:
   pagure_releases: https://releases.pagure.org/
   phosh: https://sources.phosh.mobi/releases/
   pypi: https://files.pythonhosted.org/packages/
+  # pyke's ONNX Runtime builds, as ort-sys and speech-provider-piper use them
+  pyke_parcel: https://parcel.pyke.io/
   qemu: https://download.qemu.org/
   samba_pub: https://download.samba.org/pub/
   snowballstem: https://snowballstem.org/dist/

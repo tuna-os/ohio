@@ -320,6 +320,8 @@ elif name == "curl" and args[-1].startswith("https://raw.githubusercontent.com/O
     print(os.environ.get("WRAP_BODY", f"[wrap-git]\ndirectory = {wrap}\nrevision = " + ("1" if wrap == "glm" else "2") * 40))
 elif name == "curl" and "core-deps%2Fvte.bst" in args[-1]:
     print(os.environ.get("UPSTREAM_VTE", "kind: meson\nsources:\n- kind: tar\n  url: gnome_downloads:vte/99.88/vte-99.88.77.tar.xz\n  ref: " + "a" * 64 + "\nbuild-depends:\n"))
+elif name == "curl" and "core%2Forca.bst" in args[-1]:
+    print(os.environ.get("UPSTREAM_ORCA", "kind: meson\n\nsources:\n- kind: tar\n  url: gnome_downloads:orca/99/orca-99.8.tar.xz\n  ref: " + "b" * 64 + "\nbuild-depends:\n"))
 elif name == "curl" and "alsa-lib.bst" in args[-1]:
     assert "ref=" + "c" * 40 in args[-1]
     print(os.environ.get("UPSTREAM_ALSA", "sources:\n- kind: git_repo\n  url: github:alsa-project/alsa-lib.git\n  track: v*.*.*\n  ref: v9.8.7.1-0-g" + "a" * 40))
@@ -669,13 +671,19 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"ref={SHA}", calls[2][-1])
         self.assertIn("elements%2Fcore-deps%2Fvte.bst", calls[3][-1])
         self.assertIn(f"ref={SHA}", calls[3][-1])
-        self.assertIn("elements%2Fcomponents%2Falsa-lib.bst", calls[4][-1])
-        self.assertEqual(calls[5][-1], updater.ALSA_UTILS.feed)
-        self.assertEqual(calls[6], ["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
+        self.assertIn("elements%2Fcore%2Forca.bst", calls[4][-1])
+        self.assertIn(f"ref={SHA}", calls[4][-1])
+        self.assertIn("elements%2Fcomponents%2Falsa-lib.bst", calls[5][-1])
+        self.assertEqual(calls[6][-1], updater.ALSA_UTILS.feed)
+        self.assertEqual(calls[7], ["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
                                     "source", "track", "bluefin/alsa-utils.bst"])
-        self.assertEqual(calls[7:], [["just", "patch-sync"], ["just", "patch-drift-check"]])
+        self.assertEqual(calls[8:], [["just", "patch-sync"], ["just", "patch-drift-check"]])
         vte = (self.root / "elements/bluefin/vte.bst").read_text()
         self.assertIn("url: gnome_downloads:vte/99.88/vte-99.88.77.tar.xz\n  ref: " + "a" * 64, vte)
+        # Orca is rebuilt from exactly gnome-build-meta's release, with Spiel.
+        orca = (self.root / "elements/tuna/orca.bst").read_text()
+        self.assertIn("url: gnome_downloads:orca/99/orca-99.8.tar.xz\n  ref: " + "b" * 64, orca)
+        self.assertIn("-Dspiel=true", orca)
         # The alsa-lib 9.8.7.1 hotfix pairs with alsa-utils 9.8.7, never 9.8.8.
         alsa = (self.root / "elements/bluefin/alsa-utils.bst").read_text()
         self.assertIn("url: alsa_project:utils/alsa-utils-9.8.7.tar.bz2\n", alsa)
