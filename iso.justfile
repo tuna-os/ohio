@@ -543,3 +543,10 @@ plain-wait-boot target:
         "{{plain-qemu-monitor-installed}}" "/tmp/plain-screenshot-final.ppm" \
         "{{plain-qemu-serial-installed}}"
     bash "{{target}}/src/show-screenshot.sh" /tmp/plain-screenshot-final.ppm "Installed boot (plain)" || true
+
+# System proof on the installed system that plain-test-qemu left running
+# with DESKTOP_PROOF=1 (scripts/system-proof.sh): LocalSearch activation,
+# GeoClue's Tuna agent, NetworkManager's plugins, the initramfs's microcode,
+# mei_gsc_proxy and regulatory.db, pam_oo7's logging and the default fonts.
+plain-system-proof target:
+    ./scripts/system-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/system-proof.log"
