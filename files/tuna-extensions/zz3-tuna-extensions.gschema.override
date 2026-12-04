@@ -1,0 +1,9 @@
+# Dakota's default GNOME Shell extensions, as their Tuna ports
+# (tuna-desktop docs/extension-ports.md). Caffeine, AppIndicator, fuzzy
+# search, Bazaar and Gradia are built into Tuna's shell; dash-to-dock,
+# blur-my-shell and tilingshell are native Tuna features. Tailscale, Sync
+# Folder Toggle and Power Status Color stay opt-in, as in Dakota.
+# A user who had changed GNOME's enabled-extensions keeps that choice: the
+# shell imports it once on first start.
+[org.tuna.shell.extensions]
+enabled-extensions=['org.tuna.extensions.GSConnect', 'org.tuna.extensions.CommandMenu', 'org.tuna.extensions.BudsLink']
