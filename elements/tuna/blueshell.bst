@@ -308,14 +308,19 @@ config:
       export ZIG_LIB_DIR="%{libdir}/zig"
       # Zig's bundled glibc stubs can lag the fdsdk glibc, leaving libs
       # referencing symbols the stubs lack. Point zig at the real system
-      # libc instead of its stubs; cc_dir holds GCC's crtbegin/crtend.
+      # libc instead of its stubs; gcc_dir holds GCC's crtbegin/crtend (Zig
+      # 0.16's name for it; bluefin/ghostty.bst's Zig 0.17 calls it cc_dir).
+      # The multiarch include directory if there is one; never empty, which
+      # Zig 0.16 rejects.
+      sys_include_dir=$(ls -d /usr/include/*-linux-gnu 2>/dev/null | head -n1)
+      sys_include_dir=${sys_include_dir:-/usr/include}
       cat > /tmp/system-libc.conf <<LIBC
       include_dir=/usr/include
-      sys_include_dir=$(ls -d /usr/include/*-linux-gnu 2>/dev/null | head -n1 || echo /usr/include)
+      sys_include_dir=$sys_include_dir
       crt_dir=%{libdir}
       msvc_lib_dir=
       kernel32_lib_dir=
-      cc_dir=$(dirname "$(gcc -print-file-name=crtbeginS.o)")
+      gcc_dir=$(dirname "$(gcc -print-file-name=crtbeginS.o)")
       darwin_sdk_dir=
       LIBC
       sed -i 's/^      //' /tmp/system-libc.conf
