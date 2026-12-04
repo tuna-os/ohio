@@ -112,6 +112,17 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertLess(body.index("- name: Sign ISO"), body.index("- name: Publish dated ISO objects"))
         self.assertLess(body.index("- name: Boot verification"), body.index("- name: Publish dated ISO objects"))
 
+    def test_iso_signer_requirements_are_hash_pinned(self):
+        # build-iso.yml installs the signer in the job that holds the OIDC
+        # token and the R2 keys. A --hash on every requirement makes pip refuse
+        # any file, and any dependency, that this file does not list.
+        body = text(ROOT / ".github/requirements-sigstore.txt").replace("\\\n", " ")
+        reqs = [line for line in body.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertTrue(reqs)
+        for req in reqs:
+            self.assertRegex(req, r"^[A-Za-z0-9_.-]+==\S+( +--hash=sha256:[0-9a-f]{64})+$")
+        self.assertIn("-r .github/requirements-sigstore.txt", text(WORKFLOWS / "build-iso.yml"))
+
     def test_workflow_actions_are_pinned(self):
         for name in ("build-iso.yml", "test-plain-install.yml", "test-luks-install.yml"):
             for match in re.finditer(r"uses:\s*([^\s#]+)", text(WORKFLOWS / name)):
