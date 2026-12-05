@@ -67,24 +67,8 @@ jobs:
           read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
           echo "chunk blob: $SIZE bytes"
 
-          s=$(date +%s); get "$URL" "$TOKEN" > /dev/null; row "download, 1 stream" $(( $(date +%s) - s )) "$SIZE"
-
-          # 8 ranges at once, each to /dev/null
-          s=$(date +%s)
-          part=$(( SIZE / 8 + 1 ))
-          for i in 0 1 2 3 4 5 6 7; do
-            a=$(( i * part )); b=$(( a + part - 1 ))
-            curl -fsSL --http1.1 --retry 5 --retry-all-errors -H "Authorization: Bearer $TOKEN" -r "$a-$b" "$URL" > /dev/null &
-          done
-          wait
-          row "download, 8 ranges in parallel" $(( $(date +%s) - s )) "$SIZE"
-
           read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
           s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c > /dev/null; row "download + zstd -d" $(( $(date +%s) - s )) "$SIZE"
-
-          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
-          s=$(date +%s); n=$(get "$URL" "$TOKEN" | zstd -d -T0 -c | tar -t | wc -l)
-          row "download + zstd + tar -t ($n members)" $(( $(date +%s) - s )) "$SIZE"
 
           # GNU tar extraction into an empty directory, for comparison
           mkdir -p /mnt/gnutar 2>/dev/null || sudo mkdir -p /mnt/gnutar; sudo chown "$USER" /mnt/gnutar

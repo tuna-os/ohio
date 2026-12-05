@@ -1,0 +1,84 @@
+name: "Experiment: whole Ohio build in one job"
+
+# tuna-os/bst-ci#152: a fresh runner pulled Ohio's whole graph from Dakota's
+# cache in 7 min, while build_final spends 61 min restoring our tarballs.
+# This builds oci/bluefin.bst in a single job with only the public caches
+# (no core, no chunks, no tarballs), then exports and chunkifies the image
+# as build-ohio.yml does, and times each part. Nothing is published.
+# Not for merge.
+
+on:
+  push:
+    branches: [exp/pull-speed]
+    paths: ['.github/workflows/exp-single-job.yml']
+
+permissions:
+  contents: read
+
+env:
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d
+  BST_TARGET: oci/bluefin.bst
+  PUBLISH_NAME: ohio
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Build the image from the public caches only
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+        run: |
+          mkdir -p logs
+          s=$(date +%s)
+          timeout 320m just bst --log-file /src/logs/build.log build "$BST_TARGET"
+          t=$(( $(date +%s) - s ))
+          built=$(grep -cE "\] SUCCESS \S+-build\.[0-9-]+\.log" logs/build.log || true)
+          pulled=$(grep -oE "Pull Queue: processed [0-9]+" logs/build.log | tail -1)
+          echo "| bst build | $((t / 60)) min $((t % 60)) s | $built built, $pulled |" | tee -a "$GITHUB_STEP_SUMMARY"
+          du -sh ~/.cache/buildstream/cas | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Export the OCI image
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
+          OCI_IMAGE_VERSION: testing
+          EXPORT_DROP_BST_CACHE: '1'
+        run: |
+          s=$(date +%s)
+          just export default
+          t=$(( $(date +%s) - s ))
+          echo "| export | $((t / 60)) min $((t % 60)) s | |" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Chunkify and lint
+        env:
+          BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
+        run: |
+          sudo rm -rf "${HOME}/.cache/buildstream"
+          s=$(date +%s)
+          just chunkify "localhost/${PUBLISH_NAME}:latest"
+          just lint
+          t=$(( $(date +%s) - s ))
+          echo "| chunkify + lint | $((t / 60)) min $((t % 60)) s | |" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: single-job-logs
+          path: logs/
+          retention-days: 7
