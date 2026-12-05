@@ -47,6 +47,7 @@ jobs:
       - name: Time each stage
         run: |
           set -uo pipefail
+          trap 'echo "stage failed: exit $?"' ERR
           blob() {  # repo tag -> prints "url size token"
             local token digest size
             token=$(curl -fsS "https://ghcr.io/token?scope=repository:$1:pull" | jq -r .token)
@@ -55,8 +56,9 @@ jobs:
               "https://ghcr.io/v2/$1/manifests/$2" | jq -r '.layers[0] | "\(.digest) \(.size)"')
             echo "https://ghcr.io/v2/$1/blobs/$digest $size $token"
           }
+          # HTTP/1.1: GHCR's CDN resets HTTP/2 streams on long downloads (curl 92).
           get() {  # url token -> stdout, one stream
-            curl -fsSL -H "Authorization: Bearer $2" "$1"
+            curl -fsSL --http1.1 --retry 5 --retry-all-errors -H "Authorization: Bearer $2" "$1"
           }
           row() {  # name seconds bytes
             local mbs=$(( $3 / 1000000 / ($2 > 0 ? $2 : 1) ))
@@ -72,7 +74,7 @@ jobs:
           part=$(( SIZE / 8 + 1 ))
           for i in 0 1 2 3 4 5 6 7; do
             a=$(( i * part )); b=$(( a + part - 1 ))
-            curl -fsSL -H "Authorization: Bearer $TOKEN" -r "$a-$b" "$URL" > /dev/null &
+            curl -fsSL --http1.1 --retry 5 --retry-all-errors -H "Authorization: Bearer $TOKEN" -r "$a-$b" "$URL" > /dev/null &
           done
           wait
           row "download, 8 ranges in parallel" $(( $(date +%s) - s )) "$SIZE"

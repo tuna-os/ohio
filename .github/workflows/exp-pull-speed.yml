@@ -43,12 +43,13 @@ jobs:
               -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
               -w /src "$BST2_IMAGE" bst --no-interactive --config /src/buildstream-ci.conf "$@"
           }
-          for scope in build; do
+          # bst prints the pull summary to stderr; keep it in the log too
+          for scope in all; do
             start=$(date +%s)
             bst --log-file "/src/logs/pull-$scope.log" artifact pull --deps "$scope" oci/bluefin.bst || echo "pull exited $?"
             end=$(date +%s)
             size=$(du -sh "$HOME/.cache/buildstream/cas" | cut -f1)
-            pulled=$(grep -c "SUCCESS Pulling" "logs/pull-$scope.log" || true)
+            pulled=$(grep -oE "Pull Queue: processed [0-9]+" "logs/pull-$scope.log" | tail -1)
             echo "| --deps $scope | $(( (end - start) / 60 )) min $(( (end - start) % 60 )) s | $pulled artifacts | CAS $size |" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           df -h / | tee -a "$GITHUB_STEP_SUMMARY"
