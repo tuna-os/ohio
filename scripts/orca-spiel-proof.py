@@ -26,10 +26,9 @@ import time
 
 import gi
 
-gi.require_version("Gio", "2.0")
 gi.require_version("Gst", "1.0")
 gi.require_version("Spiel", "1.0")
-from gi.repository import Gio, GLib, Gst, Spiel  # noqa: E402
+from gi.repository import GLib, Gst, Spiel  # noqa: E402
 
 ESPEAK = "org.espeak.Speech.Provider"
 RATE = 22050
@@ -65,11 +64,14 @@ def main() -> None:
 
     Gst.init(None)
 
-    # The defaults Ohio ships in the dconf distro database, which Orca reads
-    # for its default profile.
-    speech = Gio.Settings.new_with_path("org.gnome.Orca.Speech", "/org/gnome/orca/default/speech/")
-    factory = speech.get_string("speech-server-factory")
-    synthesizer = speech.get_string("synthesizer")
+    # Orca's own settings lookup, which is what decides the speech system:
+    # Ohio's defaults are in the dconf distro database, and Orca reads them
+    # only through patches/orca/0013 (administrator defaults).
+    from orca import speech_manager  # pylint: disable=import-outside-toplevel
+
+    manager = speech_manager.get_manager()
+    factory = manager.get_speech_server_factory()
+    synthesizer = manager._get_setting(manager.KEY_SYNTHESIZER, "s", "")  # pylint: disable=protected-access
     print(f"Orca speech-server-factory={factory!r} synthesizer={synthesizer!r}", flush=True)
     if factory != "spiel":
         fail(f"Orca's speech system is {factory!r}, not Spiel")
