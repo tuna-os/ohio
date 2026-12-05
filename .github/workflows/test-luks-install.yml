@@ -8,7 +8,10 @@ name: LUKS Install End-to-End Test
 #   just luks-test-qemu ohio
 #
 # Screenshots (live desktop, Plymouth prompt, installed desktop) are published
-# to the ci-screenshots branch and embedded in the PR comment / job summary.
+# to the ci-screenshots branch and embedded in the PR comment / job summary,
+# and uploaded as the luks-e2e-screenshots artifact. The installed system must
+# boot with `splash` and ask for the passphrase on Plymouth's graphical splash
+# with Ohio's watermark (luks-unlock.py splash-check).
 
 on:
   pull_request:
@@ -281,6 +284,21 @@ jobs:
           path: |
             /tmp/ohio-qemu-live-serial.log
             /tmp/ohio-qemu-installed-serial.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Plymouth screenshots
+        # The passphrase prompt on Plymouth's graphical splash (the test fails
+        # unless it shows Ohio's watermark and the boot used `splash`), with
+        # the live and installed desktops. PNGs from the publish step above.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: luks-e2e-screenshots-${{ matrix.installer_channel }}
+          path: |
+            /tmp/plymouth.png
+            /tmp/live-boot.png
+            /tmp/final-boot.png
           if-no-files-found: warn
           retention-days: 14
 

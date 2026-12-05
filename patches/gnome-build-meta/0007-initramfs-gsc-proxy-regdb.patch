@@ -1,0 +1,55 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta's initramfs carries mei_gsc_proxy and the regulatory database itself.
+Subject: initramfs: add mei_gsc_proxy and the wireless regulatory database
+
+On Meteor Lake and later Intel graphics, i915 loads in the initramfs and
+waits for the MEI GSC proxy component before it finishes GSC setup. The
+proxy driver, mei_gsc_proxy, is a module that was only on the root file
+system, so i915 waited out its timeout and boot stalled about 20 seconds
+("GSC proxy component didn't bind within the expected timeout") until
+the module loaded after switch-root.
+
+cfg80211 is built into the kernel and requests regulatory.db once, when
+it initialises in the initramfs. The database was not there, so the
+request failed and Wi-Fi stayed on the restrictive world domain for the
+whole boot. Ship regulatory.db and its signature from wireless-regdb-bin.
+
+diff --git a/elements/oci/initramfs/deps.bst b/elements/oci/initramfs/deps.bst
+index 8646bc8e..92d46b6f 100644
+--- a/elements/oci/initramfs/deps.bst
++++ b/elements/oci/initramfs/deps.bst
+@@ -14,6 +14,7 @@ depends:
+ - freedesktop-sdk.bst:components/tpm2-tools.bst
+ - freedesktop-sdk.bst:components/tzdata.bst
+ - freedesktop-sdk.bst:components/util-linux.bst
++- freedesktop-sdk.bst:components/wireless-regdb-bin.bst
+ - freedesktop-sdk-extra.bst:components/zram-generator.bst
+ - gnomeos-deps/plymouth-gnome-theme.bst
+ - gnomeos-deps/udev-hide-usr.bst
+diff --git a/files/gnomeos/generate-initramfs/modules/50-kmod/module.sh b/files/gnomeos/generate-initramfs/modules/50-kmod/module.sh
+index 113e082f..76902d31 100644
+--- a/files/gnomeos/generate-initramfs/modules/50-kmod/module.sh
++++ b/files/gnomeos/generate-initramfs/modules/50-kmod/module.sh
+@@ -52,6 +52,7 @@ MODULES_BY_NAME=(
+     intel-lpss-pci
+     intel-lpss-acpi
+     i2c-designware-pci
++    mei_gsc_proxy
+ )
+ 
+ install() {
+@@ -69,6 +70,14 @@ install() {
+         done
+     done
+ 
++    # cfg80211 is built in and reads the wireless regulatory database once,
++    # when it initialises, which is in the initramfs.
++    for path in /usr/lib/firmware/regulatory.db{,.p7s}{,.xz,.zst}; do
++        if [ -f "${path}" ]; then
++            install_file "${path}"
++        fi
++    done
++
+     for mod in "${MODULES[@]}"; do
+         if [ -d "/usr/lib/modules/${kernelver}/kernel/${mod}" ]; then
+             while IFS= read -r -d '' file; do

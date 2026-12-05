@@ -16,6 +16,11 @@ depends:
 
   - bluefin/brew.bst
   - bluefin/brew-tarball.bst
+  # GeoClue's agent, LocalSearch and default fonts in Tuna's session.
+  - tuna/session-integration.bst
+  # GNOME Shell's and Mutter's schemas and Settings' shortcut lists, which
+  # Tuna Desktop honours without GNOME Shell.
+  - tuna/gnome-keybinding-schemas.bst
 
   - bluefin/tailscale.bst
   # Tuna extension ports of Dakota's GNOME Shell extensions (tuna-desktop
@@ -29,7 +34,8 @@ depends:
   - bluefin/chairlift.bst
 
 
-  - bluefin/ghostty.bst
+  # Ohio's terminal: Blueshell, in place of Dakota's Ghostty.
+  - tuna/blueshell.bst
 
   - bluefin/fastfetch.bst
   - bluefin/nerd-fonts-symbols.bst
@@ -51,7 +57,6 @@ depends:
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
   - bluefin/flatpak-apps.bst
-  - bluefin/wallpaper-month.bst
   - bluefin/bootc-install-config.bst
   - bluefin/composefs-loop-udisks-ignore.bst
   - bluefin/udev-groups.bst
@@ -59,7 +64,12 @@ depends:
   # Papers is preinstalled from Flathub as org.gnome.Papers instead of built
   # from gnome-build-meta. common.bst grants that Flatpak read access to the
   # Documentation PDF for the logo menu entry.
-  - bluefin/wallpapers.bst
+  # TunaOS wallpaper, fastfetch, accent and default terminal, in place of
+  # Bluefin's wallpapers (docs/branding.md).
+  - tuna/branding.bst
+  # org.gnome.shell's schemas, which Tuna's dock, app grid and shell
+  # keybindings read.
+  - tuna/gnome-shell-schemas.bst
 
   - bluefin/uutils-coreutils.bst
   - bluefin/sudo-rs.bst

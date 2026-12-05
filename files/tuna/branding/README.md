@@ -13,3 +13,18 @@ Open Font License 1.1, `OFL-Baloo2.txt`) with the TunaOS accent `#0069DA`.
 
 The same PNG is `files/plymouth/ohio-boot-logo.png`, the Plymouth watermark.
 Regenerate all of them together; builds never run the generators.
+
+Ohio's other TunaOS assets, installed by `elements/tuna/branding.bst`
+(docs/branding.md):
+
+- `ohio-fastfetch.txt` — Ohio's name as fastfetch's two-tone lettermark,
+  made with tunaOS `scripts/branding/make-fastfetch-logos.py`'s renderer
+  (pyfiglet 1.0.4, ANSI Shadow; it reproduces tunaOS's `albacore.txt`
+  byte for byte). `$1` is the accent, `$2` the grey shading.
+- `fastfetch.jsonc` — TunaOS's fastfetch layout for Ohio;
+  `tunaos-fastfetch.sh` and `.fish` point `neofetch` at plain fastfetch.
+- `zz2-ohio-branding.gschema.override` — wallpaper, accent, Run a Command's
+  terminal and the dock.
+- `tunaos-wallpapers.xml` — the wallpaper in Settings' Appearance page. The
+  image itself is fetched from tunaOS, pinned by checksum.
+- `xdg-terminals.list` — Blueshell first for xdg-terminal-exec.

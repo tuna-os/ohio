@@ -195,6 +195,110 @@ def qemu_check_serial(serial_log: str) -> str:
     return ""
 
 
+
+# ── Plymouth splash helpers ───────────────────────────────────────────────────
+#
+# With `splash`, Plymouth's bgrt theme (files/plymouth/plymouthd.defaults)
+# draws Ohio's boot logo as its watermark, unscaled, centred and 96% of the
+# way down (two-step's WatermarkHorizontalAlignment=.5,
+# WatermarkVerticalAlignment=.96). Finding those pixels in a screendump
+# proves the graphical splash is up; Plymouth's text mode draws no image.
+# The reference is the logo flattened onto black as a PPM, made by the
+# luks-unlock-qemu recipe (OHIO_PLYMOUTH_WATERMARK).
+
+WATERMARK_SEARCH = 12     # pixels either side of the expected position
+WATERMARK_MAX_DIFF = 30   # mean per-channel difference over the logo's pixels
+
+
+def read_ppm(path: str):
+    """Return (width, height, rgb bytes) of a binary PPM, or None."""
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        return None
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while pos < len(data) and data[pos:pos + 1].isspace():
+            pos += 1
+        if data[pos:pos + 1] == b"#":
+            pos = data.index(b"\n", pos)
+            continue
+        end = pos
+        while end < len(data) and not data[end:end + 1].isspace():
+            end += 1
+        fields.append(data[pos:end])
+        pos = end
+    if fields[0] != b"P6" or fields[3] != b"255":
+        return None
+    width, height = int(fields[1]), int(fields[2])
+    pixels = data[pos + 1:pos + 1 + width * height * 3]
+    return (width, height, pixels) if len(pixels) == width * height * 3 else None
+
+
+def watermark_shown(screen_path: str, watermark_path: str) -> bool:
+    """True when the screendump shows the watermark where two-step draws it."""
+    screen, mark = read_ppm(screen_path), read_ppm(watermark_path)
+    if not screen or not mark:
+        return False
+    sw, sh, spx = screen
+    mw, mh, mpx = mark
+    if mw > sw or mh > sh:
+        return False
+    # The logo's own pixels: anything visibly brighter than the black it sits on.
+    logo = [(x, y, mpx[(y * mw + x) * 3:(y * mw + x) * 3 + 3])
+            for y in range(mh) for x in range(mw)
+            if sum(mpx[(y * mw + x) * 3:(y * mw + x) * 3 + 3]) > 120]
+    if not logo:
+        return False
+    x0, y0 = round(0.5 * (sw - mw)), round(0.96 * (sh - mh))
+    for dy in range(-WATERMARK_SEARCH, WATERMARK_SEARCH + 1):
+        for dx in range(-WATERMARK_SEARCH, WATERMARK_SEARCH + 1):
+            ox, oy = x0 + dx, y0 + dy
+            if ox < 0 or oy < 0 or ox + mw > sw or oy + mh > sh:
+                continue
+            diff = 0
+            for x, y, rgb in logo:
+                i = ((oy + y) * sw + ox + x) * 3
+                diff += abs(spx[i] - rgb[0]) + abs(spx[i + 1] - rgb[1]) + abs(spx[i + 2] - rgb[2])
+                if diff > WATERMARK_MAX_DIFF * 3 * len(logo):
+                    break
+            else:
+                return True
+    return False
+
+
+def serial_text(serial_log: str) -> str:
+    import re
+    try:
+        raw = open(serial_log, "rb").read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return " ".join(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw).split())
+
+
+def kernel_cmdline(serial_log: str) -> str:
+    import re
+    match = re.search(r"Kernel command line: (\S.*?)(?= \[ *[0-9]+\.[0-9]+\]|$)", serial_text(serial_log))
+    return match[1] if match else ""
+
+
+def run_splash_check(screenshot: str, serial_log: str, watermark: str):
+    """Fail unless the installed boot used `splash` and the passphrase prompt
+    was Plymouth's graphical splash with Ohio's watermark."""
+    cmdline = kernel_cmdline(serial_log)
+    print(f"[luks-unlock] installed kernel command line: {cmdline or '(not found)'}", flush=True)
+    failures = []
+    if "splash" not in cmdline.split():
+        failures.append("the installed kernel command line has no `splash`")
+    if not watermark_shown(screenshot, watermark):
+        failures.append(f"{screenshot} does not show Ohio's Plymouth watermark (graphical splash)")
+    for failure in failures:
+        print(f"[luks-unlock] ERROR: {failure}", file=sys.stderr)
+    if failures:
+        print(f"OHIO_PLYMOUTH_SPLASH_FAIL failures={len(failures)}", flush=True)
+        sys.exit(1)
+    print("OHIO_PLYMOUTH_SPLASH_OK cmdline=splash theme=bgrt watermark=ohio-boot-logo prompt=luks", flush=True)
+
 # ── Mode implementations ──────────────────────────────────────────────────────
 
 def run_libvirt(vm: str, passphrase: str, mac: str):
@@ -272,6 +376,23 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
         # Primary path: detect Plymouth passphrase prompt via serial log.
         # With console=tty0 console=ttyS0 in the BLS entry, Plymouth writes
         # the prompt to serial.  Input still comes from tty0, so sendkey works.
+        # Graphical splash: Plymouth ignores the serial console
+        # (plymouth.ignore-serial-consoles), so the prompt is not on serial.
+        # systemd still logs the cryptsetup unit there; once it has started
+        # and the watermark is on screen, Plymouth is asking.
+        watermark = os.environ.get("OHIO_PLYMOUTH_WATERMARK", "")
+        if (watermark and "Starting systemd-cryptsetup@" in serial_text(serial_log)
+                and qemu_screendump(monitor_sock, snap)[0] >= 0
+                and watermark_shown(snap, watermark)):
+            print("[luks-unlock] Plymouth splash with the passphrase unit running", flush=True)
+            print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for the prompt to draw...", flush=True)
+            time.sleep(PLYMOUTH_WAIT)
+            qemu_screendump(monitor_sock, "/tmp/luks-screenshot-plymouth.ppm")
+            print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
+            qemu_send_passphrase(monitor_sock, passphrase)
+            print("[luks-unlock] Passphrase sent — watching for boot...", flush=True)
+            break
+
         serial_result = qemu_check_serial(serial_log)
         if serial_result == "plymouth":
             print("[luks-unlock] Plymouth passphrase prompt detected via serial", flush=True)
@@ -452,6 +573,13 @@ def main():
             sys.exit(1)
         run_wait_live(sys.argv[2], sys.argv[3])
 
+    elif mode == "splash-check":
+        if len(sys.argv) < 5:
+            print("Usage: luks-unlock.py splash-check <plymouth-screenshot.ppm> <serial-log> <watermark.ppm>",
+                  file=sys.stderr)
+            sys.exit(1)
+        run_splash_check(sys.argv[2], sys.argv[3], sys.argv[4])
+
     elif mode == "wait-boot":
         if len(sys.argv) < 5:
             print("Usage: luks-unlock.py wait-boot <monitor-sock> <screenshot-path> <serial-log>", file=sys.stderr)
@@ -459,7 +587,7 @@ def main():
         run_wait_boot(sys.argv[2], sys.argv[3], sys.argv[4])
 
     else:
-        print(f"Unknown mode: {mode!r}. Use 'libvirt', 'qemu', 'wait-live', or 'wait-boot'.", file=sys.stderr)
+        print(f"Unknown mode: {mode!r}. Use 'libvirt', 'qemu', 'wait-live', 'wait-boot' or 'splash-check'.", file=sys.stderr)
         sys.exit(1)
 
 
