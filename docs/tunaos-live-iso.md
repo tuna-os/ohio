@@ -49,10 +49,18 @@ The live session:
   no lock, blanking or sleep (`/etc/dconf/db/distro.d/99-ohio-live`).
 - Dakota's live masks (updaters, first-boot jobs, ESP writers, swap file).
 - The installer is `org.bootcinstaller.Installer`, the GNOME frontend from
-  tuna-os/installer, from `https://tunaos.org/flatpak/tuna-os.flatpakrepo`,
-  in the ISO only. `ohio/src/installer-app-id` names it for both scripts.
-  No `org.tunaos.Installer` app exists on that remote; the GNOME row of
-  `INSTALLER-FRONTENDS.md` (tuna-os/tunaos) is this app.
+  tuna-os/installer, in the ISO only. It is built into the ISO from the
+  Flatpak OCI bundle `ghcr.io/tuna-os/bootc-installer:gnome-x86_64`, pinned
+  by manifest digest (`INSTALLER_OCI_DIGEST`, Containerfile stage
+  `installer-flatpak`): skopeo fetches it, `flatpak build-import-bundle
+  --oci` imports it into a local repo, and `install-flatpaks.sh` installs it
+  from a temporary `file://` remote that it deletes afterwards. No Flatpak
+  remote of TunaOS is used (the `tuna-os` remote is not used anywhere).
+  Bump the digest on purpose, from
+  `skopeo inspect docker://ghcr.io/tuna-os/bootc-installer:gnome-x86_64`.
+  `ohio/src/installer-app-id` names the app for both scripts and the
+  Containerfile stage. The GNOME row of `INSTALLER-FRONTENDS.md`
+  (tuna-os/tunaos) is this app.
 - Tuna Desktop runs no XDG autostart, so the installer is the user unit
   `ohio-live-installer.service`, `WantedBy=tuna-session.target`.
 - fisherman (bundled in the Flatpak) is linked at `/usr/local/bin/fisherman`;

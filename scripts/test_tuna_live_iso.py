@@ -36,6 +36,24 @@ class LiveIsoInvariants(unittest.TestCase):
             self.assertNotIn(app_id, body, f"{script} hardcodes {app_id}")
         self.assertNotIn(app_id, text(SRC / "flatpaks"))
 
+    def test_installer_is_built_in_without_a_flatpak_remote(self):
+        # The installer comes from the digest-pinned OCI bundle, never from
+        # the tuna-os Flatpak remote (tunaos.org/flatpak), which TunaOS does
+        # not use.
+        containerfile = text(ROOT / "ohio/Containerfile")
+        self.assertRegex(containerfile, r"ARG INSTALLER_OCI_DIGEST=sha256:[0-9a-f]{64}\n")
+        self.assertIn('skopeo copy', containerfile)
+        self.assertIn('@${INSTALLER_OCI_DIGEST}', containerfile)
+        self.assertIn("flatpak build-import-bundle --oci", containerfile)
+        self.assertIn("COPY src/installer-app-id /installer-app-id", containerfile)
+        body = text(SRC / "install-flatpaks.sh")
+        self.assertIn("file:///installer-repo", body)
+        self.assertIn("flatpak remote-delete --system --force ohio-installer-local", body)
+        for path in [ROOT / "ohio/Containerfile", *sorted(p for p in SRC.rglob("*") if p.is_file())]:
+            body = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("tunaos.org/flatpak", body, path)
+            self.assertNotIn("tuna-os.flatpakrepo", body, path)
+
     def test_ready_marker_is_shared(self):
         self.assertIn(f"ExecStart=/bin/echo {READY}", text(SRC / "configure-live.sh"))
         self.assertIn(READY, text(ROOT / "iso.justfile"))
