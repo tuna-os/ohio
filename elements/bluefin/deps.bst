@@ -23,6 +23,13 @@ depends:
   - tuna/gnome-keybinding-schemas.bst
 
   - bluefin/tailscale.bst
+  # Tuna extension ports of Dakota's GNOME Shell extensions (tuna-desktop
+  # docs/extension-ports.md): the daemons they drive and Dakota's defaults.
+  # The GNOME Shell extension elements stay out: Ohio has no GNOME session.
+  - bluefin/tailscale-setup.bst
+  - bluefin/syncthing.bst
+  - tuna/gsconnect.bst
+  - tuna/extension-defaults.bst
   - bluefin/uupd.bst
   - bluefin/chairlift.bst
 

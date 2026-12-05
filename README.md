@@ -33,7 +33,13 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 - **TunaOS wallpaper, fastfetch and accent, and Blueshell as the terminal.** No Bluefin art or fastfetch; Blueshell replaces Ghostty everywhere a terminal opens ([docs/branding.md](docs/branding.md)).
 - **TunaOS branding.** The mark is the Noto Emoji fish with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
 - **Kernel fix.** Ohio's kernel carries the mainline btrfs fs-verity fix that 7.3.7 lacks (`patches/linux/`).
-- **No GNOME Shell extensions.** There is no shell to run them in.
+- **Tuna extensions in place of GNOME Shell extensions.** There is no GNOME Shell to run Dakota's extensions in, so they stay out of the image. Their behaviour comes from Tuna Desktop instead ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)):
+  - Caffeine, AppIndicator, fuzzy app search, Bazaar, Gradia and the audio device hider and renamer are built into Tuna's shell.
+  - Dash to Dock, Blur my Shell and Tiling Shell are native Tuna features.
+  - GSConnect, Custom Command Menu and BudsLink run as Tuna extensions and are on by default, as in Dakota.
+  - Tailscale, Sync Folder Toggle and Power Status Color are Tuna extensions too. Turn them on in Extensions.
+
+  `elements/tuna/extension-defaults.bst` sets these defaults and keeps Dakota's dconf keyfiles. `elements/tuna/gsconnect.bst` ships GSConnect's daemon without GNOME Shell.
 
 ## Status
 
