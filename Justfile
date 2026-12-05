@@ -363,6 +363,16 @@ export variant="default":
     mkdir -p .build-ownership-source
     cp --no-dereference "$SIDECAR" .build-ownership-source/ownership-final.json
 
+    # CI's single disk cannot hold the BuildStream cache beside the podman load
+    # and squash. Once the image is checked out the cache is not needed, so CI
+    # sets EXPORT_DROP_BST_CACHE=1 to drop it here, before podman copies the
+    # layers twice.
+    if [ "${EXPORT_DROP_BST_CACHE:-0}" = 1 ]; then
+        echo "==> Dropping the BuildStream cache before loading the image"
+        $SUDO_CMD rm -rf "${HOME}/.cache/buildstream"
+        df -h / .
+    fi
+
     # Load the multi-layer OCI image and squash into a single layer.
     # BuildStream produces separate layers (platform + gnomeos + bluefin);
     # bootc and registry distribution work better with one squashed layer.
