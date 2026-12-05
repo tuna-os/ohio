@@ -42,6 +42,8 @@ TRACKED = [
     ("bluefin/uutils-coreutils.bst", "uutils-coreutils", "review: core system component"),
     # Ohio: Tuna Desktop follows its main branch (cargo2 crates re-tracked).
     ("tuna/tuna-desktop.bst", "tuna-desktop", "review: unreleased branch head"),
+    # Ohio: Valent's Files extension, from tuna-os/valent's tuna/main.
+    ("tuna/valent-nautilus.bst", "valent nautilus extension", "review: unreleased branch head"),
     # Spiel speech stack (docs/speech.md).
     ("tuna/orca.bst", "Orca (Spiel-parity patches)",
      "review: gnome-51 branch head; patches/orca comes from tuna-os/orca-spiel"),
