@@ -70,14 +70,26 @@ state=$(systemctl --user is-active localsearch-3.service)
 if [ "$state" = active ]; then ok "localsearch-3.service is active"; else fail "localsearch-3.service is $state"; fi
 
 echo "GeoClue"
+# Like gnome-shell, Tuna's shell registers its agent when GeoClue's bus name
+# appears, and GeoClue is D-Bus-activated by its first client (time zone,
+# weather, Maps). Activate it the way a client would, then require the
+# shell's latest registration attempt this boot to have succeeded (GeoClue
+# may already have been running, with the shell registered then).
+if gdbus call --system --dest org.freedesktop.GeoClue2 --object-path /org/freedesktop/GeoClue2/Manager \
+        --method org.freedesktop.DBus.Properties.Get org.freedesktop.GeoClue2.Manager InUse >/dev/null; then
+    ok "GeoClue activated over D-Bus"
+else
+    fail "GeoClue could not be activated over D-Bus"
+fi
+agent=""
 for _ in $(seq 1 12); do
-    journal | grep -q 'location agent \(not \)\?registered' && break
+    agent=$(journal | grep 'tuna-shell-gtk: location agent \(not \)\?registered' | tail -1)
+    [ -n "$agent" ] && break
     sleep 5
 done
-agent=$(journal | grep 'tuna-shell-gtk: location agent' | tail -1)
 case "$agent" in
     *"location agent registered: tuna-shell"*) ok "$agent" ;;
-    *) fail "tuna-shell is not GeoClue's agent: ${agent:-no registration logged}"
+    *) fail "tuna-shell is not GeoClue's agent: ${agent:-no registration logged after GeoClue was activated}"
        grep -rh '^whitelist' /etc/geoclue/geoclue.conf /etc/geoclue/conf.d/ 2>&1 | sed 's/^/    | /' ;;
 esac
 
