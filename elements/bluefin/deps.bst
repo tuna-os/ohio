@@ -60,6 +60,8 @@ depends:
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
   - bluefin/flatpak-apps.bst
+  # The TunaOS office suite as preinstalled Flatpaks, from the tuna-os remote.
+  - tuna/office-suite.bst
   - bluefin/bootc-install-config.bst
   - bluefin/composefs-loop-udisks-ignore.bst
   - bluefin/udev-groups.bst

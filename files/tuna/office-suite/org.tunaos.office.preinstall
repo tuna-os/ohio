@@ -1,0 +1,21 @@
+# The TunaOS office suite (tuna-os/gtk-office-suite), installed once on
+# first boot by flatpak-preinstall.service from the tuna-os remote that
+# tuna-os.flatpakrepo (same directory in the source tree) adds. A person
+# who uninstalls one keeps it uninstalled: flatpak preinstall never puts
+# back an app that was removed.
+#
+# The suite is pre-alpha (its README), so Ohio adds no mimeapps.list
+# default for them: their desktop files' MimeType lines are their only
+# claim. They show under Open With, and open a type by default only where
+# no other installed app claims it.
+[Flatpak Preinstall org.tunaos.letters]
+Branch=master
+IsRuntime=false
+
+[Flatpak Preinstall org.tunaos.tables]
+Branch=master
+IsRuntime=false
+
+[Flatpak Preinstall org.tunaos.decks]
+Branch=master
+IsRuntime=false
