@@ -15,9 +15,10 @@ Rules, in order:
      succeeded at least MIN_SOAK_HOURS ago (the soak). Newer builds wait.
   4. Nothing to do when the candidate's digest already is :stable, or the
      candidate is not ahead of the commit :stable was built from.
-  5. A candidate whose promotion already failed is retried only when no
-     newer signed build is soaking (the newer one is the better bet, e.g.
-     when the gates on testing check a fix the candidate lacks). Stop after
+  5. A candidate whose promotion already failed is retried only while it
+     is still the head of testing and no newer signed build is soaking.
+     Otherwise a newer build is coming, which is the better bet (e.g. the
+     gates on testing check a fix the candidate lacks). Stop after
      MAX_GATE_FAILURES failed promote-stable.yml runs for the candidate: a
      person looks at it.
 
@@ -83,6 +84,9 @@ class Sources:
     def compare(self, base: str, head: str) -> str:
         return self.run(["gh", "api", f"repos/{self.repository}/compare/{base}...{head}",
                          "--jq", ".status"]).strip()
+
+    def head(self, branch: str) -> str:
+        return self.run(["gh", "api", f"repos/{self.repository}/commits/{branch}", "--jq", ".sha"]).strip()
 
     def inspect(self, ref: str) -> dict | None:
         try:
@@ -151,9 +155,9 @@ def decide(src: Sources, now: dt.datetime, notes: list[str]) -> Decision:
 
     failed = [r for r in src.runs("promote-stable.yml", "--status", "failure", limit=30)
               if sha in r.get("displayTitle", "")]
-    if failed and soaking:
-        return Decision("wait", f"promote-stable.yml already failed for {sha}; a newer testing build is"
-                                " soaking, so wait for it instead of retrying", sha, digest)
+    if failed and (soaking or src.head("testing") != sha):
+        return Decision("wait", f"promote-stable.yml already failed for {sha} and testing has moved on;"
+                                " wait for a newer build instead of retrying", sha, digest)
     if len(failed) >= MAX_GATE_FAILURES:
         return Decision("stop", f"promote-stable.yml failed {len(failed)} times for {sha}"
                                 f" (runs {', '.join(str(r['databaseId']) for r in failed)}). A person must look.",
