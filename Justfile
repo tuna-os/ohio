@@ -151,6 +151,7 @@ validate:
     python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
     python3 -m unittest scripts.test_release scripts.test_stable_release scripts.test_auto_promote
     python3 -m unittest scripts.test_render_card
+    python3 -m unittest scripts.test_image_signing
     just patch-drift-check
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
