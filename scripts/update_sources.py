@@ -174,6 +174,10 @@ PINNED = {
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
+    # Override of gnome-build-meta's core-deps/gnome-online-accounts.bst with
+    # the patches from tuna-os/gnome-online-accounts (see the element).
+    "tuna/gnome-online-accounts.bst": "the same tarball gnome-build-meta builds, plus a patch queue "
+                                      "exported from the fork; move both together with the junction",
     # Override of gnome-build-meta's element, kept until the junction moves
     # past commit 8a89846d (see the element's header).
     "gnomeos-deps/thermald.bst": "fixes a renamed upstream tag; drop it, not update it, once the junction moves",
