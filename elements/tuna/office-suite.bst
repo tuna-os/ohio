@@ -1,13 +1,14 @@
 # The TunaOS office suite (Letters, Tables, Decks) from tuna-os/gtk-office-suite,
 # preinstalled as Flatpaks (tuna-desktop docs/design/accounts-collab-office.md,
-# phase 0):
+# phase 0), and GNOME Text Editor as the plain-text default:
 #
-# - remotes.d adds the tuna-os Flatpak remote system-wide, so the apps update
-#   with the rest of the Flatpaks. It is the remote the live ISO already
-#   installs the installer from (ohio/src/install-flatpaks.sh).
-# - preinstall.d names the three apps for flatpak-preinstall.service
+# - preinstall.d names the apps for flatpak-preinstall.service
 #   (bluefin/firstboot-services.bst), which installs them on first boot and
-#   never reinstalls one the person removed.
+#   never reinstalls one the person removed. The suite comes from FlatPark,
+#   whose signed remote bluefin/common.bst already installs; Text Editor
+#   comes from Flathub.
+# - tuna-mimeapps.list (read before mimeapps.list in a Tuna:GNOME session)
+#   makes Text Editor the text/plain default, since Letters claims it too.
 kind: manual
 
 sources:
@@ -23,5 +24,6 @@ variables:
 
 config:
   install-commands:
-  - install -Dm0644 tuna-os.flatpakrepo "%{install-root}%{datadir}/flatpak/remotes.d/tuna-os.flatpakrepo"
   - install -Dm0644 org.tunaos.office.preinstall "%{install-root}%{datadir}/flatpak/preinstall.d/org.tunaos.office.preinstall"
+  - install -Dm0644 org.gnome.TextEditor.preinstall "%{install-root}%{datadir}/flatpak/preinstall.d/org.gnome.TextEditor.preinstall"
+  - install -Dm0644 tuna-mimeapps.list "%{install-root}%{datadir}/applications/tuna-mimeapps.list"

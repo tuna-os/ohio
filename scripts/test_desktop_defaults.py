@@ -159,36 +159,42 @@ class OfficeSuitePreinstallTests(unittest.TestCase):
         parser.read_string(path.read_text())
         return parser
 
-    def test_preinstall_names_the_three_apps_from_master(self) -> None:
+    def test_preinstall_names_the_three_apps_from_flatpark_stable(self) -> None:
         parser = self.parse(self.SOURCE / "org.tunaos.office.preinstall")
         self.assertEqual(
             parser.sections(), [f"Flatpak Preinstall {app}" for app in self.APPS]
         )
         for section in parser.sections():
-            # The tuna-os remote publishes one branch, master (DefaultBranch).
-            self.assertEqual(parser[section]["Branch"], "master")
+            # FlatPark publishes the suite on its stable branch.
+            self.assertEqual(parser[section]["Branch"], "stable")
             self.assertEqual(parser[section]["IsRuntime"], "false")
 
-    def test_remote_is_the_tuna_os_oci_remote_the_live_iso_uses(self) -> None:
-        repo = self.parse(self.SOURCE / "tuna-os.flatpakrepo")["Flatpak Repo"]
-        self.assertEqual(repo["Url"], "oci+https://tunaos.org/flatpak")
-        self.assertEqual(repo["DefaultBranch"], "master")
-        self.assertEqual(repo["AuthenticatorName"], "org.flatpak.Authenticator.Oci")
-        # flatpak names a remotes.d remote after its file: the live ISO's
-        # `flatpak remote-add ... tuna-os` and this file must agree.
-        self.assertIn(
-            "tuna-os https://tunaos.org/flatpak/tuna-os.flatpakrepo",
-            " ".join(
-                (ROOT / "ohio/src/install-flatpaks.sh").read_text().replace("\\\n", " ").split()
-            ),
-        )
+    def test_the_suite_comes_from_a_signed_remote_the_image_already_has(self) -> None:
+        # No remote of our own: FlatPark arrives with projectbluefin/common
+        # (bluefin/common.bst), signed, and nothing here may add an
+        # unsigned one.
+        self.assertFalse(list(self.SOURCE.glob("*.flatpakrepo")))
+        self.assertIn("bluefin/common.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+        for repo in ROOT.joinpath("files").rglob("*.flatpakrepo"):
+            self.assertIn("GPGKey=", repo.read_text(), repo)
 
-    def test_element_installs_both_files_and_is_in_the_image(self) -> None:
+    def test_text_editor_is_preinstalled_and_the_plain_text_default(self) -> None:
+        editor = self.parse(self.SOURCE / "org.gnome.TextEditor.preinstall")
+        self.assertEqual(editor.sections(), ["Flatpak Preinstall org.gnome.TextEditor"])
+        self.assertEqual(editor["Flatpak Preinstall org.gnome.TextEditor"]["Branch"], "stable")
+        defaults = self.parse(self.SOURCE / "tuna-mimeapps.list")["Default Applications"]
+        self.assertEqual(defaults["text/plain"], "org.gnome.TextEditor.desktop")
+
+    def test_element_installs_the_files_and_is_in_the_image(self) -> None:
         element = (ROOT / "elements/tuna/office-suite.bst").read_text()
-        self.assertIn('%{datadir}/flatpak/remotes.d/tuna-os.flatpakrepo"', element)
-        self.assertIn(
-            '%{datadir}/flatpak/preinstall.d/org.tunaos.office.preinstall"', element
-        )
+        for target in (
+            '%{datadir}/flatpak/preinstall.d/org.tunaos.office.preinstall"',
+            '%{datadir}/flatpak/preinstall.d/org.gnome.TextEditor.preinstall"',
+            # Tuna's session is XDG_CURRENT_DESKTOP=Tuna:GNOME, so GIO reads
+            # tuna-mimeapps.list before the generic lists.
+            '%{datadir}/applications/tuna-mimeapps.list"',
+        ):
+            self.assertIn(target, element)
         deps = (ROOT / "elements/bluefin/deps.bst").read_text()
         self.assertIn("  - tuna/office-suite.bst\n", deps)
 
