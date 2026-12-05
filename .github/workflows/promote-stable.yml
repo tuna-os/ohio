@@ -26,8 +26,14 @@ name: Promote testing to stable
 #      ohio/stable/ (dated objects, then the ohio-live-latest.iso aliases).
 #
 # Dispatch only, and dry_run defaults to true; a dry run still runs the gates.
+# auto-promote-stable.yml dispatches it with dry_run=false for a soaked
+# testing build (docs/ci.md "Automatic stable promotion").
 # Only the promote job can write packages; it has no checkout and runs no
 # repository code. Shares rollback-stable.yml's concurrency group.
+
+# The commit is in the run name, so auto-promote-stable.yml can count the
+# failed runs for a candidate.
+run-name: "Promote ${{ inputs.target_sha || 'the newest signed testing build' }} to stable${{ inputs.dry_run && ' (dry run)' || '' }}"
 
 on:
   workflow_dispatch:
