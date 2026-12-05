@@ -149,7 +149,7 @@ validate:
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso
     python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
-    python3 -m unittest scripts.test_release scripts.test_stable_release
+    python3 -m unittest scripts.test_release scripts.test_stable_release scripts.test_auto_promote
     python3 -m unittest scripts.test_render_card
     just patch-drift-check
     just bst show --deps all oci/bluefin.bst

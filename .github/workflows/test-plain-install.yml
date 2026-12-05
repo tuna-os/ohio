@@ -27,6 +27,9 @@ on:
       - 'scripts/vte_term.py'
       - 'scripts/prepare-payload.sh'
       - 'scripts/embed-oci-payload.sh'
+      - 'scripts/system-proof.sh'
+      - 'scripts/initramfs-list.py'
+      - 'scripts/pam-auth-check.py'
       - '.github/workflows/test-plain-install.yml'
   # After each successful build on testing, so README.md's verified desktop
   # tracks the latest image.
@@ -251,6 +254,30 @@ jobs:
           put verification/desktop-fastfetch.png output/desktop-fastfetch.png "Verified desktop: ${SOURCE_SHA:0:7} (run ${RUN_ID})"
           put verification/provenance.json /tmp/provenance.json "Verified desktop provenance: ${SOURCE_SHA:0:7} (run ${RUN_ID})"
           echo "![Verified desktop](https://raw.githubusercontent.com/${REPO}/ci-screenshots/verification/desktop-fastfetch.png)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: System proof (LocalSearch, GeoClue, NetworkManager, initramfs, pam_oo7, fonts)
+        # On the installed system the plain test left running: D-Bus
+        # activates LocalSearch, GeoClue admits Tuna's agent, every
+        # NetworkManager device plugin loads, the initramfs has early
+        # microcode, mei_gsc_proxy and regulatory.db, gdm-password's pam_oo7
+        # logs nothing about the password, and fc-match picks Adwaita Sans
+        # and Adwaita Mono (scripts/system-proof.sh).
+        id: system_proof
+        if: steps.plain_test.outcome == 'success'
+        env:
+          # A pull request installs the committed payload_ref (:testing),
+          # which has these fixes only once the PR that adds them has merged.
+          OHIO_SYSTEM_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}
+        run: just output_dir=output plain-system-proof "$TARGET"
+
+      - name: Upload system proof log
+        if: always() && steps.system_proof.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-system-proof-${{ matrix.installer_channel }}
+          path: output/system-proof.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Post PR comment
         # GitHub downgrades GITHUB_TOKEN to read-only for pull_request-triggered
