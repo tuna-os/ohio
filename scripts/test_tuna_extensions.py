@@ -20,7 +20,8 @@ DEFAULTS = ROOT / "elements/tuna/extension-defaults.bst"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
-    "gsconnect@andyholmes.github.io": "org.tuna.extensions.GSConnect",
+    # Owner decision: Valent in place of GSConnect.
+    "gsconnect@andyholmes.github.io": "org.tuna.extensions.Valent",
     "custom-command-list@storageb.github.com": "org.tuna.extensions.CommandMenu",
     "BudsLink-Companion@maniacx.github.com": "org.tuna.extensions.BudsLink",
 }
@@ -89,12 +90,14 @@ class TunaExtensionPorts(unittest.TestCase):
         for element in (
             "bluefin/tailscale-setup.bst",
             "bluefin/syncthing.bst",
-            "tuna/gsconnect.bst",
             "tuna/extension-defaults.bst",
         ):
             self.assertIn(element, deps)
-        gsconnect = (ROOT / "elements/tuna/gsconnect.bst").read_text()
-        self.assertNotIn("- gnome-build-meta.bst:core/gnome-shell.bst", gsconnect)
+        # Valent's Flatpak in place of GSConnect's daemon.
+        self.assertFalse((ROOT / "elements/tuna/gsconnect.bst").exists())
+        self.assertNotIn("gsconnect", deps)
+        preinstall = ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall"
+        self.assertIn("[Flatpak Preinstall ca.andyholmes.Valent]", preinstall.read_text())
         defaults = DEFAULTS.read_text()
         for keyfile in ("06-dakota-keybindings", "08-dakota-extension-defaults"):
             self.assertIn(f"distro.d/{keyfile}", defaults)

@@ -23,6 +23,7 @@ on:
       - 'scripts/plain-install-qemu.sh'
       - 'scripts/desktop-proof-prepare.sh'
       - 'scripts/desktop-fastfetch-proof.sh'
+      - 'scripts/valent-proof.sh'
       - 'scripts/fastfetch-ocr-match.sh'
       - 'scripts/vte_term.py'
       - 'scripts/spiel-proof.py'
@@ -193,6 +194,16 @@ jobs:
             exit 0
           fi
           just output_dir=output plain-speech-proof "$TARGET"
+
+      - name: Valent proof (preinstalled, its Tuna tile on by default)
+        # Valent replaces GSConnect (tuna-desktop docs/extension-ports.md): its
+        # Flatpak comes from the first-boot preinstall, Tuna's Valent
+        # extension is enabled by Ohio's defaults and running, and Valent
+        # starts on the session bus with its device model.
+        id: valent
+        if: steps.plain_test.outcome == 'success'
+        continue-on-error: true
+        run: bash scripts/valent-proof.sh 2223 ohiotest ohiotest
 
       - name: Convert and publish screenshot
         if: always()
