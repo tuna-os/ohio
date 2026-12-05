@@ -120,8 +120,16 @@ class DecideTests(unittest.TestCase):
         s["jobs"][70] = {ap.MOVE_JOB: ("skipped", ago(20))}
         self.assertEqual(decide(s)[0].action, "promote")
 
+    def test_a_failed_candidate_waits_for_a_newer_soaking_build(self):
+        s = base()
+        s["promote-stable.yml"] = [{"databaseId": 81, "status": "completed", "conclusion": "failure",
+                                    "createdAt": ago(3), "headSha": STABLE,
+                                    "displayTitle": f"Promote {OLD} to stable (dry run)"}] + s["promote-stable.yml"]
+        self.assertEqual(decide(s)[0].action, "wait")
+
     def test_stops_after_two_failed_promotions_of_the_candidate(self):
         s = base()
+        del s["build-ohio.yml"][0]  # no newer build soaking
         fail = {"status": "completed", "conclusion": "failure", "createdAt": ago(3), "headSha": STABLE,
                 "displayTitle": f"Promote {OLD} to stable"}
         s["promote-stable.yml"] = [dict(fail, databaseId=81)] + s["promote-stable.yml"]

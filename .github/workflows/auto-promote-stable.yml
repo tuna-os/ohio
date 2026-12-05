@@ -4,7 +4,7 @@ name: Auto-promote testing to stable
 # no person in the loop. The owner gave standing approval for this.
 #
 #   build-ohio.yml on testing completes ──┐
-#   daily at 22:00 UTC ───────────────────┼─► scripts/auto_promote.py ─► promote-stable.yml (dry_run=false)
+#   every 4 hours ────────────────────────┼─► scripts/auto_promote.py ─► promote-stable.yml (dry_run=false)
 #   manual dispatch (dry_run) ────────────┘
 #
 # scripts/auto_promote.py only selects the candidate: the newest signed
@@ -20,9 +20,9 @@ name: Auto-promote testing to stable
 # is untouched and still moves :stable back by hand.
 #
 # GITHUB_TOKEN may dispatch a workflow, so no other token is needed. The
-# daily slot follows build-ohio.yml (02:30 UTC, about 7 h), so the day's
-# build has soaked 12 h by then. Kill switch: repository variable
-# OHIO_AUTO_PROMOTE=off.
+# schedule only re-runs the decision (seconds): a build that finishes late
+# still gets promoted within 4 h of its 12 h soak ending. Kill switch:
+# repository variable OHIO_AUTO_PROMOTE=off.
 
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] only a trigger: reads nothing from the triggering run and checks out testing
@@ -30,7 +30,7 @@ on:
     types: [completed]
     branches: [testing]
   schedule:
-    - cron: '0 22 * * *'
+    - cron: '20 */4 * * *'
   workflow_dispatch:
     inputs:
       dry_run:

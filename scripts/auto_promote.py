@@ -15,8 +15,11 @@ Rules, in order:
      succeeded at least MIN_SOAK_HOURS ago (the soak). Newer builds wait.
   4. Nothing to do when the candidate's digest already is :stable, or the
      candidate is not ahead of the commit :stable was built from.
-  5. Stop after MAX_GATE_FAILURES failed promote-stable.yml runs for the
-     candidate: a person looks at it.
+  5. A candidate whose promotion already failed is retried only when no
+     newer signed build is soaking (the newer one is the better bet, e.g.
+     when the gates on testing check a fix the candidate lacks). Stop after
+     MAX_GATE_FAILURES failed promote-stable.yml runs for the candidate: a
+     person looks at it.
 
 Prints key=value lines (also to $GITHUB_OUTPUT) and a Markdown summary
 (also to $GITHUB_STEP_SUMMARY). Exit 0 for every decision; exit 1 only for
@@ -115,6 +118,7 @@ def decide(src: Sources, now: dt.datetime, notes: list[str]) -> Decision:
 
     soak = dt.timedelta(hours=MIN_SOAK_HOURS)
     candidate = None
+    soaking = 0
     for run in src.runs("build-ohio.yml", "--branch", "testing", "--status", "success"):
         sha = run.get("headSha", "")
         job = src.job(run["databaseId"], "sign_final")
@@ -125,6 +129,7 @@ def decide(src: Sources, now: dt.datetime, notes: list[str]) -> Decision:
         if age < soak:
             notes.append(f"- `{sha}` (run {run['databaseId']}): signed {age.total_seconds() / 3600:.1f} h ago,"
                          f" soaking until {(signed + soak):%Y-%m-%d %H:%M} UTC")
+            soaking += 1
             continue
         candidate = (sha, run["databaseId"], age)
         break
@@ -146,6 +151,9 @@ def decide(src: Sources, now: dt.datetime, notes: list[str]) -> Decision:
 
     failed = [r for r in src.runs("promote-stable.yml", "--status", "failure", limit=30)
               if sha in r.get("displayTitle", "")]
+    if failed and soaking:
+        return Decision("wait", f"promote-stable.yml already failed for {sha}; a newer testing build is"
+                                " soaking, so wait for it instead of retrying", sha, digest)
     if len(failed) >= MAX_GATE_FAILURES:
         return Decision("stop", f"promote-stable.yml failed {len(failed)} times for {sha}"
                                 f" (runs {', '.join(str(r['databaseId']) for r in failed)}). A person must look.",
