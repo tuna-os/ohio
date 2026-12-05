@@ -102,7 +102,7 @@ class TunaExtensionPorts(unittest.TestCase):
         preinstall = ROOT / "files/oci/bluefin-flatpak/preinstall.d/org.tunaos.valent.preinstall"
         self.assertIn("[Flatpak Preinstall org.tunaos.valent]", preinstall.read_text())
         # Tuna's build from FlatPark (signed, from bluefin/common.bst), not
-        # Flathub's ca.andyholmes.Valent and not a remote of Ohio's own.
+        # ca.andyholmes.Valent (not on Flathub) and not a remote of Ohio's own.
         self.assertIn("Branch=stable", preinstall.read_text())
         self.assertFalse(
             (ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall").exists()
