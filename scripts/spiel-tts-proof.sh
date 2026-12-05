@@ -92,8 +92,8 @@ echo "== Orca starts on Spiel with Ohio's defaults (no options)"
 "${SCP[@]}" "${USER_NAME}@127.0.0.1:/var/tmp/orca-spiel.out" "$OUT/orca-spiel.out" 2>/dev/null || true
 
 fail=0
-for want in 'ORCA: Valid speech server factory: spiel' \
-            'SPEECH MANAGER: Using speech server factory: spiel' \
+# (Orca logs "Valid speech server factory" only when given --speech-system.)
+for want in 'SPEECH MANAGER: Using speech server factory: spiel' \
             'org.espeak.Speech.Provider' \
             'SPEECH MANAGER: Server initialized'; do
     if grep -qF "$want" "$OUT/orca-spiel.debug"; then
