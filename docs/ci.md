@@ -246,7 +246,7 @@ checking to the unchanged `promote-stable.yml`.
 | `rollback-stable.yml` moved `:stable` after the last promotion | pause until a person promotes by hand (`just release --apply`) |
 | Candidate: the newest `build-ohio.yml` run on `testing` whose `sign_final` succeeded at least 12 h ago | newer builds keep soaking |
 | The candidate's digest is already `:stable`, or it is not ahead of `:stable`'s commit | nothing to do |
-| `promote-stable.yml` already failed for the candidate and a newer signed build is soaking | wait for the newer build instead of retrying |
+| `promote-stable.yml` already failed for the candidate and `testing` has moved past it (or a newer signed build is soaking) | wait for the newer build instead of retrying |
 | `promote-stable.yml` already failed twice for the candidate | stop with an error; a person looks |
 | Otherwise | dispatch `promote-stable.yml` with `target_sha` and `dry_run=false` |
 
