@@ -4,7 +4,9 @@
 # (patches/orca/, from that repository's patches/gnome-51/) and built with
 # its Spiel backend (-Dspiel=true) against tuna/spiel/libspiel.bst. The
 # patches need the git tree: they touch files the release tarballs leave
-# out. Ohio makes Spiel Orca's default speech system in dconf
+# out. patches/orca/0013 is Ohio's own: Orca reads only user values from
+# GSettings, so it also honours defaults set in a dconf system database or a
+# schema override. Ohio makes Spiel Orca's default speech system that way
 # (tuna/spiel/orca-defaults.bst); Speech Dispatcher stays available in
 # Orca's Preferences and with `orca --speech-system speechdispatcherfactory`
 # (docs/speech.md).

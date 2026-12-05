@@ -90,8 +90,11 @@ gsettings set org.monotonous.libspiel language-voice-mapping \
 Orca speaks through Spiel with the eSpeak NG provider. Ohio sets this in the
 dconf system database (`/etc/dconf/db/distro.d/50-ohio-orca-spiel`), keys
 `speech-server-factory` and `synthesizer` under
-`/org/gnome/orca/default/speech/`. Anything you choose in Orca's Preferences
-is stored in your own dconf and takes precedence.
+`/org/gnome/orca/default/speech/`. Stock Orca reads only values a user set
+and ignores system defaults, so Ohio carries `patches/orca/0013`, which makes
+Orca honour defaults from a dconf system database or a schema override.
+Anything you choose in Orca's Preferences is stored in your own dconf and
+takes precedence.
 
 - **Use a Piper voice in Orca:** open Orca's Preferences (Orca+Space), and on
   the Speech page pick the Piper synthesizer and voice.

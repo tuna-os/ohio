@@ -3,11 +3,11 @@
 # with the forked libspiel), and Say All that follows SSML marks. Piper is a
 # synthesizer choice away in Orca's Preferences (Speech, Synthesizer).
 #
-# Orca reads its settings from dconf only, falling back to defaults in its
-# code (a gschema override does not reach it), so these go in the distro
-# system database, for its default profile. A user's own choice in Orca's
-# Preferences is stored in their dconf and wins, including switching the
-# speech system back to Speech Dispatcher.
+# These go in the distro dconf system database, for Orca's default profile.
+# Stock Orca reads only user values and would ignore them; Ohio's
+# patches/orca/0013 makes it honour administrator defaults (tuna/orca.bst).
+# A user's own choice in Orca's Preferences is stored in their dconf and
+# wins, including switching the speech system back to Speech Dispatcher.
 kind: manual
 
 build-depends:
