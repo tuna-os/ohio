@@ -1,0 +1,104 @@
+name: "Experiment: CAS restore speed, stage by stage"
+
+# tuna-os/bst-ci#152: build_final restores 11 CAS tarballs of 25-36 GB each
+# at 32-58 MB/s. This times each stage of one restore on a fresh GitHub-hosted
+# runner, to find the limit: network (one stream, then 8 ranges at once),
+# zstd, tar parsing in C, and bst-ci's cas_untar.py (fresh, then a second
+# tarball merged on top). Uses public Brussels blobs. Not for merge.
+
+on:
+  push:
+    branches: [exp/pull-speed]
+    paths: ['.github/workflows/exp-restore-speed.yml']
+
+permissions:
+  contents: read
+
+env:
+  REPO_CORE: tuna-os/brussels/cache-xfce-linux-core
+  TAG_CORE: latest
+  REPO_CHUNK: tuna-os/brussels/cache-xfce-linux-chunk0-json-c
+  TAG_CHUNK: 5deb3130a5ff03d9da3210a628524d7c618c42cd59ab435db4577870b05a8678
+
+jobs:
+  stages:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          path: bst-ci
+          persist-credentials: false
+
+      - name: Runner facts
+        run: |
+          nproc; free -g; df -h / /mnt 2>/dev/null || df -h /
+          echo "| Stage | Seconds | MB/s (compressed) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Time each stage
+        run: |
+          set -uo pipefail
+          blob() {  # repo tag -> prints "url size token"
+            local token digest size
+            token=$(curl -fsS "https://ghcr.io/token?scope=repository:$1:pull" | jq -r .token)
+            read -r digest size < <(curl -fsS -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+              "https://ghcr.io/v2/$1/manifests/$2" | jq -r '.layers[0] | "\(.digest) \(.size)"')
+            echo "https://ghcr.io/v2/$1/blobs/$digest $size $token"
+          }
+          get() {  # url token -> stdout, one stream
+            curl -fsSL -H "Authorization: Bearer $2" "$1"
+          }
+          row() {  # name seconds bytes
+            local mbs=$(( $3 / 1000000 / ($2 > 0 ? $2 : 1) ))
+            echo "| $1 | $2 | $mbs |" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
+          echo "chunk blob: $SIZE bytes"
+
+          s=$(date +%s); get "$URL" "$TOKEN" > /dev/null; row "download, 1 stream" $(( $(date +%s) - s )) "$SIZE"
+
+          # 8 ranges at once, each to /dev/null
+          s=$(date +%s)
+          part=$(( SIZE / 8 + 1 ))
+          for i in 0 1 2 3 4 5 6 7; do
+            a=$(( i * part )); b=$(( a + part - 1 ))
+            curl -fsSL -H "Authorization: Bearer $TOKEN" -r "$a-$b" "$URL" > /dev/null &
+          done
+          wait
+          row "download, 8 ranges in parallel" $(( $(date +%s) - s )) "$SIZE"
+
+          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
+          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c > /dev/null; row "download + zstd -d" $(( $(date +%s) - s )) "$SIZE"
+
+          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
+          s=$(date +%s); n=$(get "$URL" "$TOKEN" | zstd -d -T0 -c | tar -t | wc -l)
+          row "download + zstd + tar -t ($n members)" $(( $(date +%s) - s )) "$SIZE"
+
+          # GNU tar extraction into an empty directory, for comparison
+          mkdir -p /mnt/gnutar 2>/dev/null || sudo mkdir -p /mnt/gnutar; sudo chown "$USER" /mnt/gnutar
+          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
+          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c | tar -x -C /mnt/gnutar
+          row "download + zstd + GNU tar -x (empty dir, /mnt)" $(( $(date +%s) - s )) "$SIZE"
+          du -sh /mnt/gnutar; sudo rm -rf /mnt/gnutar
+
+          # bst-ci's restore: fresh, then a second tarball merged on top
+          export PYTHONPATH="$GITHUB_WORKSPACE/bst-ci/scripts"
+          C="$HOME/.cache/buildstream"; mkdir -p "$C"
+          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
+          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c | python3 bst-ci/scripts/cas_untar.py "$C"
+          row "cas_untar.py, fresh" $(( $(date +%s) - s )) "$SIZE"
+
+          read -r URL SIZE TOKEN < <(blob "$REPO_CORE" "$TAG_CORE")
+          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c | python3 bst-ci/scripts/cas_untar.py "$C"
+          row "cas_untar.py, core merged on top" $(( $(date +%s) - s )) "$SIZE"
+          du -sh "$C"; df -h /

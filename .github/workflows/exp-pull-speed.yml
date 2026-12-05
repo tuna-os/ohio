@@ -7,6 +7,7 @@ name: "Experiment: pull speed from public caches"
 on:
   push:
     branches: [exp/pull-speed]
+    paths: ['.github/workflows/exp-pull-speed.yml']
 
 permissions:
   contents: read
