@@ -1,0 +1,2622 @@
+From 1cca1f79b66e859a62285effdd332ae881051f9c Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Sat, 5 Dec 2026 16:58:39 +0000
+Subject: [PATCH 2/3] Add a Matrix provider (TunaOS spike)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A Matrix account signed in through the Matrix OAuth 2.0 API (spec v1.15
+and later), for MAS and Spindle's built-in provider:
+
+- goamatrixauth.c, GTK-free: discovery (.well-known, auth_metadata with
+  the MSC2965 unstable fallback), RFC 7591 registration as a native
+  client, the authorization-code grant with PKCE S256 and a state, an
+  RFC 8252 loopback redirect served from its own thread, token exchange,
+  refresh, whoami and RFC 7009 revocation. All randomness is getrandom().
+- goamatrixprovider.c: the Settings dialog (Matrix ID or server name,
+  then the homeserver's sign-in page in the browser), one Matrix device
+  per account with a client-chosen TUNA… device id, GetAccessToken with
+  refresh in goa-daemon, EnsureCredentials checked with whoami,
+  re-authentication on the same device, the Chat feature, and removal
+  that revokes the tokens.
+- org.gnome.OnlineAccounts.Matrix: UserId, HomeserverUrl, DeviceId,
+  AccountManagementUrl.
+- test-matrix-auth: offline cases, plus a live run against a homeserver
+  when GOA_MATRIX_TEST_SERVER is set (the test plays the browser on
+  Spindle's sign-in form).
+
+The redirect is the loopback, not goa-oauth2://: MAS accepts a
+private-use scheme only when it is the reverse DNS of the client_uri
+host. As the spec requires, http://127.0.0.1/callback is registered
+without a port and the sign-in uses the listener's port (RFC 8252 §7.3);
+Spindle needs tuna-os/spindle#1004 for that.
+
+Design: tuna-os/tuna-desktop docs/design/accounts-collab-office.md.
+Tracking: tuna-os/tuna-desktop#1546.
+
+Upstream-Status: Inappropriate [TunaOS addition, carried permanently: upstream GOA scopes providers to core GNOME apps (GOA#249)]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013p5gMhUp224Ttwyj9jmYRL
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ data/dbus-interfaces.xml           |  30 +
+ meson.build                        |   6 +
+ meson_options.txt                  |   2 +
+ src/goabackend/goamatrixauth.c     | 938 +++++++++++++++++++++++++++++
+ src/goabackend/goamatrixauth.h     | 132 ++++
+ src/goabackend/goamatrixprovider.c | 894 +++++++++++++++++++++++++++
+ src/goabackend/goamatrixprovider.h |  26 +
+ src/goabackend/goaprovider.c       |   4 +
+ src/goabackend/meson.build         |  14 +
+ src/goabackend/test-matrix-auth.c  | 407 +++++++++++++
+ 10 files changed, 2453 insertions(+)
+ create mode 100644 src/goabackend/goamatrixauth.c
+ create mode 100644 src/goabackend/goamatrixauth.h
+ create mode 100644 src/goabackend/goamatrixprovider.c
+ create mode 100644 src/goabackend/goamatrixprovider.h
+ create mode 100644 src/goabackend/test-matrix-auth.c
+
+diff --git a/data/dbus-interfaces.xml b/data/dbus-interfaces.xml
+index 969689c3..1c7e6109 100644
+--- a/data/dbus-interfaces.xml
++++ b/data/dbus-interfaces.xml
+@@ -673,6 +673,36 @@
+   <interface name="org.gnome.OnlineAccounts.Chat">
+   </interface>
+ 
++  <!--
++      org.gnome.OnlineAccounts.Matrix:
++      @since: 3.58.1-tuna
++
++      Implemented by accounts of the Matrix provider, which signs in through
++      the Matrix OAuth 2.0 API (spec v1.15 and later). The account holds one
++      Matrix device of its own; its token, from
++      #org.gnome.OnlineAccounts.OAuth2Based.GetAccessToken, is that device's
++      and must not be used as a chat client's device.
++
++      This interface is a TunaOS addition and is not in upstream GNOME
++      Online Accounts.
++  -->
++  <interface name="org.gnome.OnlineAccounts.Matrix">
++    <!-- UserId: The fully qualified Matrix user ID, e.g. @alice:example.org. -->
++    <property name="UserId" type="s" access="read"/>
++
++    <!-- HomeserverUrl: The base URL of the client-server API. -->
++    <property name="HomeserverUrl" type="s" access="read"/>
++
++    <!-- DeviceId: The Matrix device this account signed in as. -->
++    <property name="DeviceId" type="s" access="read"/>
++
++    <!-- AccountManagementUrl:
++         The homeserver's account management page (MSC4191), or an empty
++         string when it has none.
++      -->
++    <property name="AccountManagementUrl" type="s" access="read"/>
++  </interface>
++
+   <!--
+       org.gnome.OnlineAccounts.Documents:
+ 
+diff --git a/meson.build b/meson.build
+index 76f39d66..152e34ce 100644
+--- a/meson.build
++++ b/meson.build
+@@ -208,6 +208,11 @@ config_h.set_quoted('GOA_WEBDAV_NAME', 'webdav')
+ enable_webdav = get_option('webdav')
+ config_h.set('GOA_WEBDAV_ENABLED', enable_webdav)
+ 
++# Matrix (TunaOS addition)
++config_h.set_quoted('GOA_MATRIX_NAME', 'matrix')
++enable_matrix = get_option('matrix')
++config_h.set('GOA_MATRIX_ENABLED', enable_matrix)
++
+ # Microsoft Graph API account
+ config_h.set_quoted('GOA_MS_GRAPH_NAME', 'ms_graph')
+ 
+@@ -284,6 +289,7 @@ summary({
+     'ownCloud': enable_owncloud,
+     'WebDAV': enable_webdav,
+     'Microsoft 365': enable_ms_graph,
++    'Matrix': enable_matrix,
+   },
+   bool_yn: true,
+   section: 'Providers',
+diff --git a/meson_options.txt b/meson_options.txt
+index 2cbd941d..d11656b8 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -17,6 +17,8 @@ option('owncloud', type: 'boolean', value: true, description: 'Enable ownCloud p
+ 
+ option('webdav', type: 'boolean', value: true, description: 'Enable WebDAV provider')
+ 
++option('matrix', type: 'boolean', value: true, description: 'Enable Matrix provider (TunaOS)')
++
+ option('ms_graph', type: 'boolean', value: true, description: 'Enable Microsoft 365 provider')
+ option('ms_graph_client_id', type: 'string', value: 'b155a604-3c31-4079-93b0-6bb6aa9d5464', description: 'Microsoft 365 client id')
+ 
+diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
+new file mode 100644
+index 00000000..9a4f4368
+--- /dev/null
++++ b/src/goabackend/goamatrixauth.c
+@@ -0,0 +1,938 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#include "config.h"
++
++#include <errno.h>
++#include <string.h>
++#include <sys/random.h>
++
++#include <glib/gi18n-lib.h>
++#include <json-glib/json-glib.h>
++
++#include "goamatrixauth.h"
++
++#define AUTH_METADATA_PATH          "/_matrix/client/v1/auth_metadata"
++#define AUTH_METADATA_UNSTABLE_PATH "/_matrix/client/unstable/org.matrix.msc2965/auth_metadata"
++#define WHOAMI_PATH                 "/_matrix/client/v3/account/whoami"
++#define SCOPE_API                   "urn:matrix:client:api:*"
++#define SCOPE_DEVICE_PREFIX         "urn:matrix:client:device:"
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++void
++goa_matrix_server_free (GoaMatrixServer *server)
++{
++  if (server == NULL)
++    return;
++
++  g_free (server->homeserver_url);
++  g_free (server->issuer);
++  g_free (server->authorization_endpoint);
++  g_free (server->token_endpoint);
++  g_free (server->registration_endpoint);
++  g_free (server->revocation_endpoint);
++  g_free (server->account_management_uri);
++  g_free (server);
++}
++
++void
++goa_matrix_tokens_free (GoaMatrixTokens *tokens)
++{
++  if (tokens == NULL)
++    return;
++
++  g_free (tokens->access_token);
++  g_free (tokens->refresh_token);
++  g_free (tokens);
++}
++
++SoupSession *
++goa_matrix_session_new (void)
++{
++  return soup_session_new_with_options ("user-agent", "gnome-online-accounts/" PACKAGE_VERSION " ",
++                                        "timeout", 30,
++                                        NULL);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Randomness: everything here is a bearer of authority (PKCE verifier, state,
++ * device id), so it all comes from getrandom(2).
++ */
++
++static void
++fill_random (guchar *bytes,
++             gsize   length)
++{
++  gsize filled = 0;
++
++  while (filled < length)
++    {
++      ssize_t n = getrandom (bytes + filled, length - filled, 0);
++
++      if (n < 0)
++        {
++          if (errno == EINTR)
++            continue;
++          g_error ("getrandom() failed: %s", g_strerror (errno));
++        }
++      filled += (gsize) n;
++    }
++}
++
++static char *
++base64url (const guchar *data,
++           gsize         length)
++{
++  g_autofree char *b64 = g_base64_encode (data, length);
++  GString *out = g_string_new (NULL);
++
++  for (const char *p = b64; *p != '\0'; p++)
++    {
++      if (*p == '+')
++        g_string_append_c (out, '-');
++      else if (*p == '/')
++        g_string_append_c (out, '_');
++      else if (*p != '=')
++        g_string_append_c (out, *p);
++    }
++
++  return g_string_free (out, FALSE);
++}
++
++char *
++goa_matrix_generate_state (void)
++{
++  guchar bytes[24];
++
++  fill_random (bytes, sizeof bytes);
++  return base64url (bytes, sizeof bytes);
++}
++
++void
++goa_matrix_generate_pkce (char **out_verifier,
++                          char **out_challenge)
++{
++  guchar bytes[32];
++  guint8 digest[32];
++  gsize digest_len = sizeof digest;
++  g_autoptr(GChecksum) checksum = g_checksum_new (G_CHECKSUM_SHA256);
++  char *verifier;
++
++  fill_random (bytes, sizeof bytes);
++  verifier = base64url (bytes, sizeof bytes);
++
++  g_checksum_update (checksum, (const guchar *) verifier, -1);
++  g_checksum_get_digest (checksum, digest, &digest_len);
++
++  *out_verifier = verifier;
++  *out_challenge = base64url (digest, digest_len);
++}
++
++/* The client picks the device id (MSC2967): ten or more characters of the
++ * RFC 3986 unreserved set. "TUNA" plus twelve from an unambiguous
++ * alphabet keeps it readable in a device list.
++ */
++char *
++goa_matrix_generate_device_id (void)
++{
++  static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
++  guchar bytes[12];
++  GString *id = g_string_new ("TUNA");
++
++  fill_random (bytes, sizeof bytes);
++  for (gsize i = 0; i < sizeof bytes; i++)
++    g_string_append_c (id, alphabet[bytes[i] % (sizeof alphabet - 1)]);
++
++  return g_string_free (id, FALSE);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* HTTP helpers */
++
++static JsonObject *
++send_for_json (SoupSession   *session,
++               SoupMessage   *msg,
++               guint         *out_status,
++               GCancellable  *cancellable,
++               GError       **error)
++{
++  g_autoptr(GBytes) body = NULL;
++  g_autoptr(JsonParser) parser = NULL;
++  JsonNode *root;
++  guint status;
++
++  body = soup_session_send_and_read (session, msg, cancellable, error);
++  if (body == NULL)
++    return NULL;
++
++  status = soup_message_get_status (msg);
++  if (out_status != NULL)
++    *out_status = status;
++
++  parser = json_parser_new ();
++  if (g_bytes_get_size (body) == 0
++      || !json_parser_load_from_data (parser,
++                                      g_bytes_get_data (body, NULL),
++                                      g_bytes_get_size (body),
++                                      NULL)
++      || (root = json_parser_get_root (parser)) == NULL
++      || !JSON_NODE_HOLDS_OBJECT (root))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("%s answered HTTP %u without a JSON object"),
++                   g_uri_get_host (soup_message_get_uri (msg)), status);
++      return NULL;
++    }
++
++  return json_object_ref (json_node_get_object (root));
++}
++
++static char *
++dup_string_member (JsonObject *object,
++                   const char *member)
++{
++  JsonNode *node = json_object_get_member (object, member);
++
++  if (node == NULL || !JSON_NODE_HOLDS_VALUE (node)
++      || json_node_get_value_type (node) != G_TYPE_STRING)
++    return NULL;
++
++  return g_strdup (json_node_get_string (node));
++}
++
++static void
++set_oauth_error (GError     **error,
++                 JsonObject  *object,
++                 guint        status,
++                 const char  *what)
++{
++  g_autofree char *code = object ? dup_string_member (object, "error") : NULL;
++  g_autofree char *description = object ? dup_string_member (object, "error_description") : NULL;
++  int domain_code = G_IO_ERROR_FAILED;
++
++  /* invalid_grant is the one that means "sign in again". */
++  if (g_strcmp0 (code, "invalid_grant") == 0 || status == 401)
++    domain_code = G_IO_ERROR_PERMISSION_DENIED;
++
++  g_set_error (error, G_IO_ERROR, domain_code,
++               "%s: HTTP %u %s%s%s",
++               what, status,
++               code != NULL ? code : "",
++               description != NULL ? ": " : "",
++               description != NULL ? description : "");
++}
++
++static SoupMessage *
++new_form_post (const char *uri,
++               GHashTable *form)
++{
++  char *encoded = soup_form_encode_hash (form);
++  gsize length = strlen (encoded);
++  g_autoptr(GBytes) bytes = g_bytes_new_take (encoded, length);
++  SoupMessage *msg = soup_message_new (SOUP_METHOD_POST, uri);
++
++  if (msg == NULL)
++    return NULL;
++
++  soup_message_set_request_body_from_bytes (msg, SOUP_FORM_MIME_TYPE_URLENCODED, bytes);
++  soup_message_headers_replace (soup_message_get_request_headers (msg), "Accept", "application/json");
++  return msg;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Discovery */
++
++/* "@alice:example.org", "example.org", "example.org:8448" and URLs with a
++ * scheme are accepted. Returns the part discovery starts from: a server
++ * name, or the URL itself when one was given.
++ */
++char *
++goa_matrix_server_name_from_input (const char  *input,
++                                   GError     **error)
++{
++  g_autofree char *trimmed = g_strstrip (g_strdup (input != NULL ? input : ""));
++  const char *colon;
++
++  if (g_str_has_prefix (trimmed, "https://") || g_str_has_prefix (trimmed, "http://"))
++    {
++      gsize len = strlen (trimmed);
++
++      while (len > 0 && trimmed[len - 1] == '/')
++        trimmed[--len] = '\0';
++      return g_steal_pointer (&trimmed);
++    }
++
++  if (trimmed[0] == '@')
++    {
++      colon = strchr (trimmed, ':');
++      if (colon == NULL || colon[1] == '\0' || colon == trimmed + 1)
++        goto invalid;
++      return g_strdup (colon + 1);
++    }
++
++  if (trimmed[0] != '\0' && strchr (trimmed, '/') == NULL && strchr (trimmed, '@') == NULL)
++    return g_steal_pointer (&trimmed);
++
++ invalid:
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++               _("Enter a Matrix ID such as @alice:example.org, or a server name"));
++  return NULL;
++}
++
++static char *
++base_url_from_well_known (SoupSession   *session,
++                          const char    *server_name,
++                          GCancellable  *cancellable,
++                          GError       **error)
++{
++  g_autofree char *uri = g_strdup_printf ("https://%s/.well-known/matrix/client", server_name);
++  g_autoptr(SoupMessage) msg = soup_message_new (SOUP_METHOD_GET, uri);
++  g_autoptr(JsonObject) object = NULL;
++  g_autoptr(GError) local_error = NULL;
++  JsonObject *homeserver;
++  guint status = 0;
++  char *base;
++  gsize len;
++
++  if (msg == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++                   _("“%s” is not a valid server name"), server_name);
++      return NULL;
++    }
++
++  object = send_for_json (session, msg, &status, cancellable, &local_error);
++
++  /* No .well-known (or not JSON): the server name is the API host. */
++  if (object == NULL || status != 200
++      || !json_object_has_member (object, "m.homeserver")
++      || (homeserver = json_object_get_object_member (object, "m.homeserver")) == NULL
++      || (base = dup_string_member (homeserver, "base_url")) == NULL)
++    {
++      if (local_error != NULL && g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        {
++          g_propagate_error (error, g_steal_pointer (&local_error));
++          return NULL;
++        }
++      return g_strdup_printf ("https://%s", server_name);
++    }
++
++  len = strlen (base);
++  while (len > 0 && base[len - 1] == '/')
++    base[--len] = '\0';
++  return base;
++}
++
++static JsonObject *
++fetch_auth_metadata (SoupSession   *session,
++                     const char    *base_url,
++                     GCancellable  *cancellable,
++                     GError       **error)
++{
++  const char *paths[] = { AUTH_METADATA_PATH, AUTH_METADATA_UNSTABLE_PATH };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (paths); i++)
++    {
++      g_autofree char *uri = g_strconcat (base_url, paths[i], NULL);
++      g_autoptr(SoupMessage) msg = soup_message_new (SOUP_METHOD_GET, uri);
++      g_autoptr(JsonObject) object = NULL;
++      g_autoptr(GError) local_error = NULL;
++      guint status = 0;
++
++      if (msg == NULL)
++        break;
++
++      object = send_for_json (session, msg, &status, cancellable, &local_error);
++      if (status == 200 && object != NULL)
++        return g_steal_pointer (&object);
++
++      if (local_error != NULL && status == 0)
++        {
++          /* A transport error: no point trying the unstable path. */
++          g_propagate_error (error, g_steal_pointer (&local_error));
++          return NULL;
++        }
++    }
++
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++               _("%s does not offer Matrix’s OAuth 2.0 sign-in (spec v1.15). "
++                 "Ask its administrator to enable it, for example with the "
++                 "Matrix Authentication Service."),
++               base_url);
++  return NULL;
++}
++
++static gboolean
++supports_s256 (JsonObject *metadata)
++{
++  JsonArray *methods;
++
++  if (!json_object_has_member (metadata, "code_challenge_methods_supported"))
++    return FALSE;
++
++  methods = json_object_get_array_member (metadata, "code_challenge_methods_supported");
++  for (guint i = 0; methods != NULL && i < json_array_get_length (methods); i++)
++    if (g_strcmp0 (json_array_get_string_element (methods, i), "S256") == 0)
++      return TRUE;
++
++  return FALSE;
++}
++
++GoaMatrixServer *
++goa_matrix_discover (SoupSession   *session,
++                     const char    *input,
++                     GCancellable  *cancellable,
++                     GError       **error)
++{
++  g_autoptr(GoaMatrixServer) server = g_new0 (GoaMatrixServer, 1);
++  g_autoptr(JsonObject) metadata = NULL;
++  g_autofree char *start = NULL;
++
++  start = goa_matrix_server_name_from_input (input, error);
++  if (start == NULL)
++    return NULL;
++
++  if (g_str_has_prefix (start, "https://") || g_str_has_prefix (start, "http://"))
++    server->homeserver_url = g_steal_pointer (&start);
++  else
++    server->homeserver_url = base_url_from_well_known (session, start, cancellable, error);
++
++  if (server->homeserver_url == NULL)
++    return NULL;
++
++  metadata = fetch_auth_metadata (session, server->homeserver_url, cancellable, error);
++  if (metadata == NULL)
++    return NULL;
++
++  server->issuer = dup_string_member (metadata, "issuer");
++  server->authorization_endpoint = dup_string_member (metadata, "authorization_endpoint");
++  server->token_endpoint = dup_string_member (metadata, "token_endpoint");
++  server->registration_endpoint = dup_string_member (metadata, "registration_endpoint");
++  server->revocation_endpoint = dup_string_member (metadata, "revocation_endpoint");
++  server->account_management_uri = dup_string_member (metadata, "account_management_uri");
++
++  if (server->authorization_endpoint == NULL || server->token_endpoint == NULL
++      || server->registration_endpoint == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                   _("%s’s sign-in service lacks an authorization, token or registration endpoint"),
++                   server->homeserver_url);
++      return NULL;
++    }
++
++  if (!supports_s256 (metadata))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                   _("%s’s sign-in service does not support PKCE (S256)"),
++                   server->homeserver_url);
++      return NULL;
++    }
++
++  return g_steal_pointer (&server);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Registration (RFC 7591, MSC2966) */
++
++char *
++goa_matrix_register_client (SoupSession            *session,
++                            const GoaMatrixServer  *server,
++                            const char             *redirect_uri,
++                            GCancellable           *cancellable,
++                            GError                **error)
++{
++  g_autoptr(JsonBuilder) builder = json_builder_new ();
++  g_autoptr(JsonGenerator) generator = json_generator_new ();
++  g_autoptr(JsonNode) root = NULL;
++  g_autoptr(SoupMessage) msg = NULL;
++  g_autoptr(JsonObject) response = NULL;
++  g_autoptr(GBytes) body = NULL;
++  g_autofree char *json = NULL;
++  char *client_id;
++  guint status = 0;
++
++  json_builder_begin_object (builder);
++  json_builder_set_member_name (builder, "client_name");
++  json_builder_add_string_value (builder, GOA_MATRIX_CLIENT_NAME);
++  json_builder_set_member_name (builder, "client_uri");
++  json_builder_add_string_value (builder, GOA_MATRIX_CLIENT_URI);
++  json_builder_set_member_name (builder, "application_type");
++  json_builder_add_string_value (builder, "native");
++  json_builder_set_member_name (builder, "token_endpoint_auth_method");
++  json_builder_add_string_value (builder, "none");
++  json_builder_set_member_name (builder, "redirect_uris");
++  json_builder_begin_array (builder);
++  json_builder_add_string_value (builder, redirect_uri);
++  json_builder_end_array (builder);
++  json_builder_set_member_name (builder, "response_types");
++  json_builder_begin_array (builder);
++  json_builder_add_string_value (builder, "code");
++  json_builder_end_array (builder);
++  json_builder_set_member_name (builder, "grant_types");
++  json_builder_begin_array (builder);
++  json_builder_add_string_value (builder, "authorization_code");
++  json_builder_add_string_value (builder, "refresh_token");
++  json_builder_end_array (builder);
++  json_builder_end_object (builder);
++
++  root = json_builder_get_root (builder);
++  json_generator_set_root (generator, root);
++  json = json_generator_to_data (generator, NULL);
++
++  msg = soup_message_new (SOUP_METHOD_POST, server->registration_endpoint);
++  if (msg == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("The registration endpoint is not a valid URL"));
++      return NULL;
++    }
++  body = g_bytes_new (json, strlen (json));
++  soup_message_set_request_body_from_bytes (msg, "application/json", body);
++
++  response = send_for_json (session, msg, &status, cancellable, error);
++  if (response == NULL)
++    return NULL;
++
++  if (status != 200 && status != 201)
++    {
++      set_oauth_error (error, response, status, _("Client registration failed"));
++      return NULL;
++    }
++
++  client_id = dup_string_member (response, "client_id");
++  if (client_id == NULL)
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                 _("Client registration returned no client_id"));
++  return client_id;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Authorization (MSC2964, MSC2967) */
++
++char *
++goa_matrix_build_authorization_uri (const GoaMatrixServer *server,
++                                    const char            *client_id,
++                                    const char            *redirect_uri,
++                                    const char            *device_id,
++                                    const char            *state,
++                                    const char            *code_challenge,
++                                    const char            *login_hint)
++{
++  g_autofree char *scope = g_strconcat (SCOPE_API, " ", SCOPE_DEVICE_PREFIX, device_id, NULL);
++  g_autoptr(GHashTable) query = g_hash_table_new (g_str_hash, g_str_equal);
++  g_autofree char *encoded = NULL;
++
++  g_hash_table_insert (query, (gpointer) "response_type", (gpointer) "code");
++  g_hash_table_insert (query, (gpointer) "response_mode", (gpointer) "query");
++  g_hash_table_insert (query, (gpointer) "client_id", (gpointer) client_id);
++  g_hash_table_insert (query, (gpointer) "redirect_uri", (gpointer) redirect_uri);
++  g_hash_table_insert (query, (gpointer) "scope", scope);
++  g_hash_table_insert (query, (gpointer) "state", (gpointer) state);
++  g_hash_table_insert (query, (gpointer) "code_challenge", (gpointer) code_challenge);
++  g_hash_table_insert (query, (gpointer) "code_challenge_method", (gpointer) "S256");
++  if (login_hint != NULL && login_hint[0] == '@')
++    {
++      /* MSC4198 spells a Matrix user as mxid:@alice:example.org. */
++      g_autofree char *hint = g_strconcat ("mxid:", login_hint, NULL);
++      g_hash_table_insert (query, (gpointer) "login_hint", g_steal_pointer (&hint));
++      encoded = soup_form_encode_hash (query);
++      g_free (g_hash_table_lookup (query, "login_hint"));
++    }
++  else
++    encoded = soup_form_encode_hash (query);
++
++  return g_strconcat (server->authorization_endpoint,
++                      strchr (server->authorization_endpoint, '?') ? "&" : "?",
++                      encoded,
++                      NULL);
++}
++
++static GoaMatrixTokens *
++token_request (SoupSession   *session,
++               const char    *token_endpoint,
++               GHashTable    *form,
++               const char    *what,
++               GCancellable  *cancellable,
++               GError       **error)
++{
++  g_autoptr(SoupMessage) msg = new_form_post (token_endpoint, form);
++  g_autoptr(JsonObject) response = NULL;
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++  guint status = 0;
++
++  if (msg == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("The token endpoint is not a valid URL"));
++      return NULL;
++    }
++
++  response = send_for_json (session, msg, &status, cancellable, error);
++  if (response == NULL)
++    return NULL;
++
++  if (status != 200)
++    {
++      set_oauth_error (error, response, status, what);
++      return NULL;
++    }
++
++  tokens = g_new0 (GoaMatrixTokens, 1);
++  tokens->access_token = dup_string_member (response, "access_token");
++  tokens->refresh_token = dup_string_member (response, "refresh_token");
++  if (json_object_has_member (response, "expires_in"))
++    tokens->expires_in = json_object_get_int_member (response, "expires_in");
++
++  if (tokens->access_token == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("%s: the response has no access_token"), what);
++      return NULL;
++    }
++
++  return g_steal_pointer (&tokens);
++}
++
++GoaMatrixTokens *
++goa_matrix_exchange_code (SoupSession            *session,
++                          const GoaMatrixServer  *server,
++                          const char             *client_id,
++                          const char             *redirect_uri,
++                          const char             *code,
++                          const char             *code_verifier,
++                          GCancellable           *cancellable,
++                          GError                **error)
++{
++  g_autoptr(GHashTable) form = g_hash_table_new (g_str_hash, g_str_equal);
++
++  g_hash_table_insert (form, (gpointer) "grant_type", (gpointer) "authorization_code");
++  g_hash_table_insert (form, (gpointer) "code", (gpointer) code);
++  g_hash_table_insert (form, (gpointer) "redirect_uri", (gpointer) redirect_uri);
++  g_hash_table_insert (form, (gpointer) "client_id", (gpointer) client_id);
++  g_hash_table_insert (form, (gpointer) "code_verifier", (gpointer) code_verifier);
++
++  return token_request (session, server->token_endpoint, form,
++                        _("Exchanging the authorization code failed"),
++                        cancellable, error);
++}
++
++GoaMatrixTokens *
++goa_matrix_refresh (SoupSession   *session,
++                    const char    *token_endpoint,
++                    const char    *client_id,
++                    const char    *refresh_token,
++                    GCancellable  *cancellable,
++                    GError       **error)
++{
++  g_autoptr(GHashTable) form = g_hash_table_new (g_str_hash, g_str_equal);
++
++  g_hash_table_insert (form, (gpointer) "grant_type", (gpointer) "refresh_token");
++  g_hash_table_insert (form, (gpointer) "refresh_token", (gpointer) refresh_token);
++  g_hash_table_insert (form, (gpointer) "client_id", (gpointer) client_id);
++
++  return token_request (session, token_endpoint, form,
++                        _("Refreshing the access token failed"),
++                        cancellable, error);
++}
++
++gboolean
++goa_matrix_whoami (SoupSession   *session,
++                   const char    *homeserver_url,
++                   const char    *access_token,
++                   char         **out_user_id,
++                   char         **out_device_id,
++                   GCancellable  *cancellable,
++                   GError       **error)
++{
++  g_autofree char *uri = g_strconcat (homeserver_url, WHOAMI_PATH, NULL);
++  g_autofree char *authorization = g_strconcat ("Bearer ", access_token, NULL);
++  g_autoptr(SoupMessage) msg = soup_message_new (SOUP_METHOD_GET, uri);
++  g_autoptr(JsonObject) response = NULL;
++  guint status = 0;
++
++  if (msg == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("The homeserver URL is not valid"));
++      return FALSE;
++    }
++
++  soup_message_headers_replace (soup_message_get_request_headers (msg), "Authorization", authorization);
++  response = send_for_json (session, msg, &status, cancellable, error);
++  if (response == NULL)
++    return FALSE;
++
++  if (status != 200)
++    {
++      g_autofree char *errcode = dup_string_member (response, "errcode");
++
++      g_set_error (error, G_IO_ERROR,
++                   status == 401 ? G_IO_ERROR_PERMISSION_DENIED : G_IO_ERROR_FAILED,
++                   "whoami: HTTP %u %s", status, errcode != NULL ? errcode : "");
++      return FALSE;
++    }
++
++  if (out_user_id != NULL)
++    *out_user_id = dup_string_member (response, "user_id");
++  if (out_device_id != NULL)
++    *out_device_id = dup_string_member (response, "device_id");
++
++  return TRUE;
++}
++
++gboolean
++goa_matrix_revoke (SoupSession   *session,
++                   const char    *revocation_endpoint,
++                   const char    *client_id,
++                   const char    *token,
++                   const char    *token_type_hint,
++                   GCancellable  *cancellable,
++                   GError       **error)
++{
++  g_autoptr(GHashTable) form = g_hash_table_new (g_str_hash, g_str_equal);
++  g_autoptr(SoupMessage) msg = NULL;
++  g_autoptr(GBytes) body = NULL;
++  guint status;
++
++  g_hash_table_insert (form, (gpointer) "token", (gpointer) token);
++  g_hash_table_insert (form, (gpointer) "client_id", (gpointer) client_id);
++  if (token_type_hint != NULL)
++    g_hash_table_insert (form, (gpointer) "token_type_hint", (gpointer) token_type_hint);
++
++  msg = new_form_post (revocation_endpoint, form);
++  if (msg == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("The revocation endpoint is not a valid URL"));
++      return FALSE;
++    }
++
++  body = soup_session_send_and_read (session, msg, cancellable, error);
++  if (body == NULL)
++    return FALSE;
++
++  /* RFC 7009: 200 for success, including for a token already invalid. */
++  status = soup_message_get_status (msg);
++  if (status != 200)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                   _("Revoking the token failed: HTTP %u"), status);
++      return FALSE;
++    }
++
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The loopback redirect (RFC 8252 §7.3) */
++
++struct _GoaMatrixLoopback
++{
++  GThread      *thread;
++  GMainContext *context;
++  GMainLoop    *loop;
++  SoupServer   *server;
++  char         *redirect_uri;
++
++  GMutex        lock;
++  GCond         cond;
++  gboolean      received;
++  char         *code;
++  char         *state;
++  char         *error;
++  char         *error_description;
++};
++
++static const char RESPONSE_HTML[] =
++  "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
++  "<title>Signed in</title></head><body style=\"font-family:sans-serif\">"
++  "<h1>%s</h1><p>%s</p></body></html>";
++
++static void
++loopback_callback (SoupServer        *server,
++                   SoupServerMessage *msg,
++                   const char        *path,
++                   GHashTable        *query,
++                   gpointer           user_data)
++{
++  GoaMatrixLoopback *self = user_data;
++  g_autofree char *html = NULL;
++  const char *code = query ? g_hash_table_lookup (query, "code") : NULL;
++  const char *state = query ? g_hash_table_lookup (query, "state") : NULL;
++  const char *err = query ? g_hash_table_lookup (query, "error") : NULL;
++
++  if (soup_server_message_get_method (msg) != SOUP_METHOD_GET)
++    {
++      soup_server_message_set_status (msg, SOUP_STATUS_METHOD_NOT_ALLOWED, NULL);
++      return;
++    }
++
++  g_mutex_lock (&self->lock);
++  if (!self->received && (code != NULL || err != NULL))
++    {
++      self->received = TRUE;
++      self->code = g_strdup (code);
++      self->state = g_strdup (state);
++      self->error = g_strdup (err);
++      self->error_description = g_strdup (query ? g_hash_table_lookup (query, "error_description") : NULL);
++      g_cond_broadcast (&self->cond);
++    }
++  g_mutex_unlock (&self->lock);
++
++  if (code != NULL)
++    html = g_strdup_printf (RESPONSE_HTML, "You are signed in",
++                            "You can close this window and return to Settings.");
++  else
++    html = g_strdup_printf (RESPONSE_HTML, "Sign-in did not finish",
++                            "Return to Settings to try again.");
++
++  soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
++  soup_server_message_set_response (msg, "text/html; charset=utf-8", SOUP_MEMORY_COPY,
++                                    html, strlen (html));
++}
++
++static gpointer
++loopback_thread (gpointer user_data)
++{
++  GoaMatrixLoopback *self = user_data;
++
++  g_main_context_push_thread_default (self->context);
++  g_main_loop_run (self->loop);
++  g_main_context_pop_thread_default (self->context);
++  return NULL;
++}
++
++GoaMatrixLoopback *
++goa_matrix_loopback_new (GError **error)
++{
++  GoaMatrixLoopback *self = g_new0 (GoaMatrixLoopback, 1);
++  g_autoptr(GInetAddress) loopback = g_inet_address_new_loopback (G_SOCKET_FAMILY_IPV4);
++  g_autoptr(GSocketAddress) address = g_inet_socket_address_new (loopback, 0);
++  GSList *uris;
++  guint port;
++
++  g_mutex_init (&self->lock);
++  g_cond_init (&self->cond);
++  self->context = g_main_context_new ();
++  self->loop = g_main_loop_new (self->context, FALSE);
++
++  /* The server's sources attach to the thread-default context when it
++   * listens, so listen with ours pushed.
++   */
++  g_main_context_push_thread_default (self->context);
++  self->server = soup_server_new ("server-header", "gnome-online-accounts", NULL);
++  soup_server_add_handler (self->server, "/callback", loopback_callback, self, NULL);
++  if (!soup_server_listen (self->server, address, 0, error))
++    {
++      g_main_context_pop_thread_default (self->context);
++      goa_matrix_loopback_free (self);
++      return NULL;
++    }
++  g_main_context_pop_thread_default (self->context);
++
++  uris = soup_server_get_uris (self->server);
++  port = g_uri_get_port (uris->data);
++  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
++
++  self->redirect_uri = g_strdup_printf ("http://127.0.0.1:%u/callback", port);
++  self->thread = g_thread_new ("goa-matrix-loopback", loopback_thread, self);
++  return self;
++}
++
++/* The URI used in the authorization and token requests: with the port
++ * the kernel gave the listener.
++ */
++const char *
++goa_matrix_loopback_get_redirect_uri (GoaMatrixLoopback *self)
++{
++  return self->redirect_uri;
++}
++
++/* The URI to register: the Matrix spec's redirect URI validation lists
++ * http://127.0.0.1/callback as valid and a loopback URI with a port as
++ * invalid, and the server must then accept any port in the request
++ * (RFC 8252 §7.3).
++ */
++const char *
++goa_matrix_loopback_get_registered_uri (GoaMatrixLoopback *self)
++{
++  return "http://127.0.0.1/callback";
++}
++
++char *
++goa_matrix_loopback_wait (GoaMatrixLoopback  *self,
++                          const char         *expected_state,
++                          guint               timeout_seconds,
++                          GCancellable       *cancellable,
++                          GError            **error)
++{
++  gint64 deadline = g_get_monotonic_time () + (gint64) timeout_seconds * G_TIME_SPAN_SECOND;
++  char *code = NULL;
++
++  g_mutex_lock (&self->lock);
++  while (!self->received)
++    {
++      /* Wake every 200 ms to notice cancellation. */
++      gint64 wake = MIN (deadline, g_get_monotonic_time () + 200 * G_TIME_SPAN_MILLISECOND);
++
++      if (g_cancellable_is_cancelled (cancellable) || g_get_monotonic_time () >= deadline)
++        break;
++      g_cond_wait_until (&self->cond, &self->lock, wake);
++    }
++
++  if (!self->received)
++    {
++      if (!g_cancellable_set_error_if_cancelled (cancellable, error))
++        g_set_error (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
++                     _("The sign-in page did not return in time"));
++    }
++  else if (self->error != NULL)
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                 _("The server refused the sign-in: %s%s%s"), self->error,
++                 self->error_description ? ": " : "",
++                 self->error_description ? self->error_description : "");
++  else if (g_strcmp0 (self->state, expected_state) != 0)
++    /* A response for some other request (or a forged one): never use it. */
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                 _("The sign-in response did not match this request"));
++  else
++    code = g_strdup (self->code);
++  g_mutex_unlock (&self->lock);
++
++  return code;
++}
++
++void
++goa_matrix_loopback_free (GoaMatrixLoopback *self)
++{
++  if (self == NULL)
++    return;
++
++  if (self->thread != NULL)
++    {
++      g_main_loop_quit (self->loop);
++      g_main_context_wakeup (self->context);
++      g_thread_join (self->thread);
++    }
++
++  if (self->server != NULL)
++    {
++      soup_server_disconnect (self->server);
++      g_object_unref (self->server);
++    }
++  g_clear_pointer (&self->loop, g_main_loop_unref);
++  g_clear_pointer (&self->context, g_main_context_unref);
++  g_free (self->redirect_uri);
++  g_free (self->code);
++  g_free (self->state);
++  g_free (self->error);
++  g_free (self->error_description);
++  g_mutex_clear (&self->lock);
++  g_cond_clear (&self->cond);
++  g_free (self);
++}
+diff --git a/src/goabackend/goamatrixauth.h b/src/goabackend/goamatrixauth.h
+new file mode 100644
+index 00000000..d6da8ec7
+--- /dev/null
++++ b/src/goabackend/goamatrixauth.h
+@@ -0,0 +1,132 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * The Matrix OAuth 2.0 API (spec v1.15+, MSC3861 and its sub-proposals),
++ * client side, with no GTK: server discovery, dynamic client registration,
++ * the authorization-code grant with PKCE over an RFC 8252 loopback
++ * redirect, refresh, whoami and revocation. The provider
++ * (goamatrixprovider.c) drives it from a worker thread; the test
++ * (test-matrix-auth.c) drives it against a real homeserver.
++ */
++
++#ifndef __GOA_MATRIX_AUTH_H__
++#define __GOA_MATRIX_AUTH_H__
++
++#include <gio/gio.h>
++#include <libsoup/soup.h>
++
++G_BEGIN_DECLS
++
++#define GOA_MATRIX_CLIENT_NAME "GNOME Online Accounts"
++#define GOA_MATRIX_CLIENT_URI  "https://tunaos.org/accounts"
++
++typedef struct
++{
++  char *homeserver_url;          /* client-server API base, no trailing slash */
++  char *issuer;
++  char *authorization_endpoint;
++  char *token_endpoint;
++  char *registration_endpoint;
++  char *revocation_endpoint;     /* nullable */
++  char *account_management_uri;  /* nullable, MSC4191 */
++} GoaMatrixServer;
++
++void             goa_matrix_server_free         (GoaMatrixServer *server);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaMatrixServer, goa_matrix_server_free)
++
++typedef struct
++{
++  char   *access_token;
++  char   *refresh_token;         /* nullable */
++  gint64  expires_in;            /* seconds, 0 when the server gave none */
++} GoaMatrixTokens;
++
++void             goa_matrix_tokens_free         (GoaMatrixTokens *tokens);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaMatrixTokens, goa_matrix_tokens_free)
++
++SoupSession     *goa_matrix_session_new         (void);
++
++char            *goa_matrix_server_name_from_input (const char  *input,
++                                                    GError     **error);
++
++GoaMatrixServer *goa_matrix_discover            (SoupSession   *session,
++                                                 const char    *input,
++                                                 GCancellable  *cancellable,
++                                                 GError       **error);
++
++char            *goa_matrix_register_client     (SoupSession            *session,
++                                                 const GoaMatrixServer  *server,
++                                                 const char             *redirect_uri,
++                                                 GCancellable           *cancellable,
++                                                 GError                **error);
++
++char            *goa_matrix_generate_device_id  (void);
++char            *goa_matrix_generate_state      (void);
++void             goa_matrix_generate_pkce       (char **out_verifier,
++                                                 char **out_challenge);
++
++char            *goa_matrix_build_authorization_uri (const GoaMatrixServer *server,
++                                                     const char            *client_id,
++                                                     const char            *redirect_uri,
++                                                     const char            *device_id,
++                                                     const char            *state,
++                                                     const char            *code_challenge,
++                                                     const char            *login_hint);
++
++GoaMatrixTokens *goa_matrix_exchange_code       (SoupSession            *session,
++                                                 const GoaMatrixServer  *server,
++                                                 const char             *client_id,
++                                                 const char             *redirect_uri,
++                                                 const char             *code,
++                                                 const char             *code_verifier,
++                                                 GCancellable           *cancellable,
++                                                 GError                **error);
++
++GoaMatrixTokens *goa_matrix_refresh             (SoupSession   *session,
++                                                 const char    *token_endpoint,
++                                                 const char    *client_id,
++                                                 const char    *refresh_token,
++                                                 GCancellable  *cancellable,
++                                                 GError       **error);
++
++gboolean         goa_matrix_whoami              (SoupSession   *session,
++                                                 const char    *homeserver_url,
++                                                 const char    *access_token,
++                                                 char         **out_user_id,
++                                                 char         **out_device_id,
++                                                 GCancellable  *cancellable,
++                                                 GError       **error);
++
++gboolean         goa_matrix_revoke              (SoupSession   *session,
++                                                 const char    *revocation_endpoint,
++                                                 const char    *client_id,
++                                                 const char    *token,
++                                                 const char    *token_type_hint,
++                                                 GCancellable  *cancellable,
++                                                 GError       **error);
++
++/* The RFC 8252 loopback redirect: an HTTP listener on 127.0.0.1 with a
++ * kernel-chosen port, served from a thread of its own, that accepts one
++ * /callback carrying the expected state.
++ */
++typedef struct _GoaMatrixLoopback GoaMatrixLoopback;
++
++GoaMatrixLoopback *goa_matrix_loopback_new          (GError            **error);
++const char        *goa_matrix_loopback_get_redirect_uri (GoaMatrixLoopback *loopback);
++const char        *goa_matrix_loopback_get_registered_uri (GoaMatrixLoopback *loopback);
++char              *goa_matrix_loopback_wait         (GoaMatrixLoopback  *loopback,
++                                                     const char         *expected_state,
++                                                     guint               timeout_seconds,
++                                                     GCancellable       *cancellable,
++                                                     GError            **error);
++void               goa_matrix_loopback_free         (GoaMatrixLoopback  *loopback);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaMatrixLoopback, goa_matrix_loopback_free)
++
++G_END_DECLS
++
++#endif /* __GOA_MATRIX_AUTH_H__ */
+diff --git a/src/goabackend/goamatrixprovider.c b/src/goabackend/goamatrixprovider.c
+new file mode 100644
+index 00000000..3ad5d5ef
+--- /dev/null
++++ b/src/goabackend/goamatrixprovider.c
+@@ -0,0 +1,894 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * A Matrix account, signed in through the Matrix OAuth 2.0 API (spec v1.15
++ * and later: MSC3861, MSC2964-2967, MSC4254). Works with the Matrix
++ * Authentication Service and with Spindle's built-in provider.
++ *
++ * - Sign-in: discovery, dynamic registration as a native client, the
++ *   authorization-code grant with PKCE S256 in the system browser, and an
++ *   RFC 8252 loopback redirect (goamatrixauth.c). Upstream's goa-oauth2://
++ *   redirect cannot be used: MAS accepts a private-use scheme only when it
++ *   is the reverse DNS of the client_uri host.
++ * - The account owns one Matrix device with a client-chosen id; its token
++ *   is never meant to be a chat client's device (one Olm identity per
++ *   device). GetAccessToken refreshes it; removing the account revokes it.
++ * - org.gnome.OnlineAccounts.Matrix publishes UserId, HomeserverUrl,
++ *   DeviceId and AccountManagementUrl.
++ *
++ * TunaOS addition (tuna-os/tuna-desktop#1546); not in upstream GOA.
++ */
++
++#include "config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "goamatrixauth.h"
++#include "goaprovider.h"
++#include "goaproviderdialog.h"
++#include "goautils.h"
++
++#include "goamatrixprovider.h"
++
++/* Sign-in waits this long for the browser to come back. */
++#define SIGN_IN_TIMEOUT_SECONDS (10 * 60)
++/* Refresh when the token has less than this left. */
++#define REFRESH_MARGIN_SECONDS  (5 * 60)
++
++struct _GoaMatrixProvider
++{
++  GoaProvider parent_instance;
++};
++
++G_DEFINE_TYPE_WITH_CODE (GoaMatrixProvider, goa_matrix_provider, GOA_TYPE_PROVIDER,
++                         goa_provider_ensure_extension_points_registered ();
++                         g_io_extension_point_implement (GOA_PROVIDER_EXTENSION_POINT_NAME,
++                                                         g_define_type_id,
++                                                         GOA_MATRIX_NAME,
++                                                         0));
++
++G_LOCK_DEFINE_STATIC (token_lock_create);
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static const gchar *
++get_provider_type (GoaProvider *provider)
++{
++  return GOA_MATRIX_NAME;
++}
++
++static gchar *
++get_provider_name (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_strdup (_("Matrix"));
++}
++
++static GoaProviderGroup
++get_provider_group (GoaProvider *provider)
++{
++  return GOA_PROVIDER_GROUP_BRANDED;
++}
++
++static GoaProviderFeatures
++get_provider_features (GoaProvider *provider)
++{
++  return GOA_PROVIDER_FEATURE_BRANDED | GOA_PROVIDER_FEATURE_CHAT;
++}
++
++static GIcon *
++get_provider_icon (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  const char *names[] = { "goa-account-matrix", "goa-account", NULL };
++
++  return g_themed_icon_new_from_names ((char **) names, -1);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Tokens: one refresh at a time per account, in goa-daemon. */
++
++static GVariant *
++build_credentials (const GoaMatrixTokens *tokens)
++{
++  GVariantBuilder builder;
++
++  g_variant_builder_init (&builder, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&builder, "{sv}", "access_token", g_variant_new_string (tokens->access_token));
++  if (tokens->expires_in > 0)
++    g_variant_builder_add (&builder, "{sv}", "access_token_expires_at",
++                           g_variant_new_int64 (goa_utils_convert_duration_sec_to_abs_usec (tokens->expires_in)));
++  if (tokens->refresh_token != NULL)
++    g_variant_builder_add (&builder, "{sv}", "refresh_token", g_variant_new_string (tokens->refresh_token));
++
++  return g_variant_builder_end (&builder);
++}
++
++static GMutex *
++token_lock_for (GoaObject *object)
++{
++  GMutex *lock;
++
++  G_LOCK (token_lock_create);
++  lock = g_object_get_data (G_OBJECT (object), "goa-matrix-token-lock");
++  if (lock == NULL)
++    {
++      lock = g_new0 (GMutex, 1);
++      g_mutex_init (lock);
++      g_object_set_data_full (G_OBJECT (object), "goa-matrix-token-lock", lock, g_free);
++    }
++  G_UNLOCK (token_lock_create);
++
++  return lock;
++}
++
++static void
++not_authorized (GError **error)
++{
++  if (error != NULL && *error != NULL)
++    {
++      (*error)->domain = GOA_ERROR;
++      (*error)->code = GOA_ERROR_NOT_AUTHORIZED;
++    }
++}
++
++static char *
++get_access_token_sync (GoaProvider   *provider,
++                       GoaObject     *object,
++                       gboolean       force_refresh,
++                       gint          *out_expires_in,
++                       GCancellable  *cancellable,
++                       GError       **error)
++{
++  GMutex *lock = token_lock_for (object);
++  g_autoptr(GVariant) credentials = NULL;
++  g_autoptr(SoupSession) session = NULL;
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++  g_autofree char *access_token = NULL;
++  g_autofree char *refresh_token = NULL;
++  g_autofree char *token_endpoint = NULL;
++  g_autofree char *client_id = NULL;
++  gint64 expires_at = 0;
++  gint expires_in = 0;
++  char *ret = NULL;
++
++  g_mutex_lock (lock);
++
++  credentials = goa_utils_lookup_credentials_sync (provider, object, cancellable, error);
++  if (credentials == NULL)
++    {
++      not_authorized (error);
++      goto out;
++    }
++
++  g_variant_lookup (credentials, "access_token", "s", &access_token);
++  g_variant_lookup (credentials, "refresh_token", "s", &refresh_token);
++  if (g_variant_lookup (credentials, "access_token_expires_at", "x", &expires_at))
++    expires_in = goa_utils_convert_abs_usec_to_duration_sec (expires_at);
++
++  if (access_token == NULL)
++    {
++      g_set_error (error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED,
++                   _("Credentials do not contain access_token"));
++      goto out;
++    }
++
++  /* A token with no expiry, or with time left, is used as it is. */
++  if (!force_refresh && (expires_at == 0 || expires_in > REFRESH_MARGIN_SECONDS))
++    {
++      ret = g_steal_pointer (&access_token);
++      goto out;
++    }
++
++  if (refresh_token == NULL)
++    {
++      g_set_error (error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED,
++                   _("The access token expired and cannot be refreshed"));
++      goto out;
++    }
++
++  token_endpoint = goa_util_lookup_keyfile_string (object, "TokenEndpoint");
++  client_id = goa_util_lookup_keyfile_string (object, "ClientId");
++  session = goa_matrix_session_new ();
++  tokens = goa_matrix_refresh (session, token_endpoint, client_id, refresh_token, cancellable, error);
++  if (tokens == NULL)
++    {
++      /* invalid_grant: the session is gone and the person must sign in. */
++      if (error != NULL && g_error_matches (*error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
++        not_authorized (error);
++      goto out;
++    }
++
++  /* Servers SHOULD rotate; keep the old one only if no new one came. */
++  if (tokens->refresh_token == NULL)
++    tokens->refresh_token = g_steal_pointer (&refresh_token);
++
++  if (!goa_utils_store_credentials_for_object_sync (provider, object, build_credentials (tokens),
++                                                    cancellable, error))
++    {
++      not_authorized (error);
++      goto out;
++    }
++
++  expires_in = (gint) tokens->expires_in;
++  ret = g_strdup (tokens->access_token);
++
++ out:
++  if (ret != NULL && out_expires_in != NULL)
++    *out_expires_in = expires_in;
++  g_mutex_unlock (lock);
++  return ret;
++}
++
++static gboolean
++ensure_credentials_sync (GoaProvider   *provider,
++                         GoaObject     *object,
++                         gint          *out_expires_in,
++                         GCancellable  *cancellable,
++                         GError       **error)
++{
++  g_autofree char *access_token = NULL;
++  g_autofree char *homeserver_url = NULL;
++  g_autofree char *user_id = NULL;
++  g_autoptr(SoupSession) session = NULL;
++  g_autoptr(GError) local_error = NULL;
++  gint expires_in = 0;
++
++  access_token = get_access_token_sync (provider, object, FALSE, &expires_in, cancellable, error);
++  if (access_token == NULL)
++    return FALSE;
++
++  /* Ask the server: a token can be revoked long before it expires. */
++  homeserver_url = goa_util_lookup_keyfile_string (object, "HomeserverUrl");
++  session = goa_matrix_session_new ();
++  if (!goa_matrix_whoami (session, homeserver_url, access_token, &user_id, NULL, cancellable, &local_error))
++    {
++      if (!g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
++        {
++          g_propagate_error (error, g_steal_pointer (&local_error));
++          return FALSE;
++        }
++
++      /* 401: one forced refresh, then give up and ask for sign-in. */
++      g_clear_error (&local_error);
++      g_clear_pointer (&access_token, g_free);
++      access_token = get_access_token_sync (provider, object, TRUE, &expires_in, cancellable, error);
++      if (access_token == NULL
++          || !goa_matrix_whoami (session, homeserver_url, access_token, &user_id, NULL, cancellable, error))
++        {
++          not_authorized (error);
++          return FALSE;
++        }
++    }
++
++  if (g_strcmp0 (user_id, goa_account_get_identity (goa_object_peek_account (object))) != 0)
++    {
++      g_set_error (error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED,
++                   _("The token belongs to %s, not to this account"), user_id);
++      return FALSE;
++    }
++
++  if (out_expires_in != NULL)
++    *out_expires_in = expires_in;
++  return TRUE;
++}
++
++/* Runs in a thread of its own, per D-Bus call. */
++static gboolean
++on_handle_get_access_token (GoaOAuth2Based        *interface,
++                            GDBusMethodInvocation *invocation,
++                            gpointer               user_data)
++{
++  GoaObject *object = GOA_OBJECT (g_dbus_interface_get_object (G_DBUS_INTERFACE (interface)));
++  g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (GOA_MATRIX_NAME);
++  g_autofree char *access_token = NULL;
++  GError *error = NULL;
++  gint expires_in = 0;
++
++  access_token = get_access_token_sync (provider, object, FALSE, &expires_in, NULL, &error);
++  if (access_token == NULL)
++    g_dbus_method_invocation_take_error (invocation, error);
++  else
++    goa_oauth2_based_complete_get_access_token (interface, invocation, access_token, expires_in);
++
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static gboolean
++build_object (GoaProvider         *provider,
++              GoaObjectSkeleton   *object,
++              GKeyFile            *key_file,
++              const gchar         *group,
++              GDBusConnection     *connection,
++              gboolean             just_added,
++              GError             **error)
++{
++  g_autoptr(GoaAccount) account = NULL;
++  g_autoptr(GoaOAuth2Based) oauth2_based = NULL;
++  g_autoptr(GoaMatrix) matrix = NULL;
++  g_autoptr(GoaChat) chat = NULL;
++  g_autoptr(GKeyFile) goa_conf = NULL;
++  g_autofree char *homeserver_url = NULL;
++  g_autofree char *device_id = NULL;
++  g_autofree char *client_id = NULL;
++  g_autofree char *management = NULL;
++  gboolean chat_enabled;
++
++  if (!GOA_PROVIDER_CLASS (goa_matrix_provider_parent_class)->build_object (provider, object, key_file, group,
++                                                                            connection, just_added, error))
++    return FALSE;
++
++  account = goa_object_get_account (GOA_OBJECT (object));
++  homeserver_url = g_key_file_get_string (key_file, group, "HomeserverUrl", NULL);
++  device_id = g_key_file_get_string (key_file, group, "DeviceId", NULL);
++  client_id = g_key_file_get_string (key_file, group, "ClientId", NULL);
++  management = g_key_file_get_string (key_file, group, "AccountManagementUrl", NULL);
++
++  /* org.gnome.OnlineAccounts.Matrix */
++  matrix = goa_object_get_matrix (GOA_OBJECT (object));
++  if (matrix == NULL)
++    {
++      matrix = goa_matrix_skeleton_new ();
++      goa_object_skeleton_set_matrix (object, matrix);
++    }
++  g_object_set (matrix,
++                "user-id", goa_account_get_identity (account),
++                "homeserver-url", homeserver_url != NULL ? homeserver_url : "",
++                "device-id", device_id != NULL ? device_id : "",
++                "account-management-url", management != NULL ? management : "",
++                NULL);
++
++  /* org.gnome.OnlineAccounts.OAuth2Based: GetAccessToken refreshes. */
++  oauth2_based = goa_object_get_oauth2_based (GOA_OBJECT (object));
++  if (oauth2_based == NULL)
++    {
++      oauth2_based = goa_oauth2_based_skeleton_new ();
++      g_dbus_interface_skeleton_set_flags (G_DBUS_INTERFACE_SKELETON (oauth2_based),
++                                           G_DBUS_INTERFACE_SKELETON_FLAGS_HANDLE_METHOD_INVOCATIONS_IN_THREAD);
++      g_signal_connect (oauth2_based, "handle-get-access-token",
++                        G_CALLBACK (on_handle_get_access_token), NULL);
++      goa_object_skeleton_set_oauth2_based (object, oauth2_based);
++    }
++  goa_oauth2_based_set_client_id (oauth2_based, client_id != NULL ? client_id : "");
++  goa_oauth2_based_set_client_secret (oauth2_based, "");
++
++  /* Chat */
++  goa_conf = goa_util_open_goa_conf ();
++  chat_enabled = goa_util_provider_feature_is_enabled (goa_conf, GOA_MATRIX_NAME, GOA_PROVIDER_FEATURE_CHAT)
++                 && g_key_file_get_boolean (key_file, group, "ChatEnabled", NULL);
++  chat = goa_object_get_chat (GOA_OBJECT (object));
++  if (chat_enabled && chat == NULL)
++    {
++      chat = goa_chat_skeleton_new ();
++      goa_object_skeleton_set_chat (object, chat);
++    }
++  else if (!chat_enabled && chat != NULL)
++    goa_object_skeleton_set_chat (object, NULL);
++
++  if (just_added)
++    {
++      goa_account_set_chat_disabled (account, !chat_enabled);
++      g_signal_connect (account, "notify::chat-disabled",
++                        G_CALLBACK (goa_util_account_notify_property_cb),
++                        (gpointer) "ChatEnabled");
++    }
++
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Sign-in, in a worker thread */
++
++typedef struct
++{
++  char *input;            /* what the person typed */
++  char *device_id;        /* reused on re-authentication, else NULL */
++  char *expected_user;    /* on re-authentication, else NULL */
++
++  /* results */
++  GoaMatrixServer *server;
++  GoaMatrixTokens *tokens;
++  char *client_id;
++  char *device;
++  char *user_id;
++} SignIn;
++
++static void
++sign_in_free (gpointer data)
++{
++  SignIn *self = data;
++
++  g_free (self->input);
++  g_free (self->device_id);
++  g_free (self->expected_user);
++  goa_matrix_server_free (self->server);
++  goa_matrix_tokens_free (self->tokens);
++  g_free (self->client_id);
++  g_free (self->device);
++  g_free (self->user_id);
++  g_free (self);
++}
++
++static gboolean
++launch_uri_in_main (gpointer data)
++{
++  g_autofree char *uri = data;
++
++  g_app_info_launch_default_for_uri_async (uri, NULL, NULL, NULL, NULL);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++sign_in_thread (GTask        *task,
++                gpointer      source_object,
++                gpointer      task_data,
++                GCancellable *cancellable)
++{
++  SignIn *data = task_data;
++  g_autoptr(SoupSession) session = goa_matrix_session_new ();
++  g_autoptr(GoaMatrixLoopback) loopback = NULL;
++  g_autofree char *state = goa_matrix_generate_state ();
++  g_autofree char *verifier = NULL;
++  g_autofree char *challenge = NULL;
++  g_autofree char *code = NULL;
++  g_autofree char *whoami_device = NULL;
++  GError *error = NULL;
++
++  data->server = goa_matrix_discover (session, data->input, cancellable, &error);
++  if (data->server == NULL)
++    goto fail;
++
++  /* Register the loopback redirect without a port, as the spec requires,
++   * and sign in on the port the listener got (RFC 8252 §7.3).
++   */
++  loopback = goa_matrix_loopback_new (&error);
++  if (loopback == NULL)
++    goto fail;
++
++  data->client_id = goa_matrix_register_client (session, data->server,
++                                                goa_matrix_loopback_get_registered_uri (loopback),
++                                                cancellable, &error);
++  if (data->client_id == NULL)
++    goto fail;
++
++  data->device = data->device_id != NULL ? g_strdup (data->device_id) : goa_matrix_generate_device_id ();
++  goa_matrix_generate_pkce (&verifier, &challenge);
++  g_main_context_invoke (NULL, launch_uri_in_main,
++                         goa_matrix_build_authorization_uri (data->server, data->client_id,
++                                                             goa_matrix_loopback_get_redirect_uri (loopback),
++                                                             data->device, state, challenge,
++                                                             data->expected_user != NULL ? data->expected_user : data->input));
++
++  code = goa_matrix_loopback_wait (loopback, state, SIGN_IN_TIMEOUT_SECONDS, cancellable, &error);
++  if (code == NULL)
++    goto fail;
++
++  data->tokens = goa_matrix_exchange_code (session, data->server, data->client_id,
++                                           goa_matrix_loopback_get_redirect_uri (loopback),
++                                           code, verifier, cancellable, &error);
++  if (data->tokens == NULL)
++    goto fail;
++
++  if (!goa_matrix_whoami (session, data->server->homeserver_url, data->tokens->access_token,
++                          &data->user_id, &whoami_device, cancellable, &error))
++    goto fail;
++
++  if (g_strcmp0 (whoami_device, data->device) != 0)
++    {
++      g_set_error (&error, GOA_ERROR, GOA_ERROR_FAILED,
++                   _("The server signed in device %s, not the requested %s"),
++                   whoami_device, data->device);
++      goto fail;
++    }
++
++  if (data->expected_user != NULL && g_strcmp0 (data->user_id, data->expected_user) != 0)
++    {
++      g_set_error (&error, GOA_ERROR, GOA_ERROR_FAILED,
++                   _("Was asked to sign in as %s, but signed in as %s"),
++                   data->expected_user, data->user_id);
++      goto fail;
++    }
++
++  g_task_return_boolean (task, TRUE);
++  return;
++
++ fail:
++  g_task_return_error (task, error);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The dialog */
++
++typedef struct
++{
++  GoaProviderDialog *dialog;
++  GoaClient *client;
++  GoaObject *object;        /* re-authentication only */
++  GCancellable *cancellable;
++  GtkWidget *entry;
++} AccountData;
++
++static void
++account_data_free (gpointer user_data)
++{
++  AccountData *data = user_data;
++
++  g_cancellable_cancel (data->cancellable);
++  g_clear_object (&data->cancellable);
++  g_clear_object (&data->client);
++  g_clear_object (&data->object);
++  g_free (data);
++}
++
++static void
++on_entry_changed (GtkEditable *editable,
++                  AccountData *data)
++{
++  g_autofree char *name = goa_matrix_server_name_from_input (gtk_editable_get_text (editable), NULL);
++
++  goa_provider_dialog_set_state (data->dialog, name != NULL ? GOA_DIALOG_READY : GOA_DIALOG_IDLE);
++}
++
++static void
++create_account_details_ui (AccountData *data,
++                           gboolean     new_account)
++{
++  GoaProviderDialog *dialog = data->dialog;
++  GtkWidget *group;
++
++  goa_provider_dialog_add_page (dialog,
++                                _("Matrix"),
++                                _("Sign in with your Matrix ID. Your homeserver’s sign-in page opens in "
++                                  "your web browser."));
++
++  group = goa_provider_dialog_add_group (dialog, NULL);
++  data->entry = goa_provider_dialog_add_entry (dialog, group, _("_Matrix ID"));
++  goa_provider_dialog_add_description (dialog, data->entry,
++                                       _("For example @alice:example.org, or just the server name"));
++  g_signal_connect (data->entry, "changed", G_CALLBACK (on_entry_changed), data);
++
++  if (!new_account)
++    {
++      gtk_editable_set_text (GTK_EDITABLE (data->entry),
++                             goa_account_get_identity (goa_object_peek_account (data->object)));
++      gtk_editable_set_editable (GTK_EDITABLE (data->entry), FALSE);
++    }
++}
++
++static GVariant *
++build_details (SignIn *sign_in)
++{
++  GVariantBuilder details;
++
++  g_variant_builder_init (&details, G_VARIANT_TYPE ("a{ss}"));
++  g_variant_builder_add (&details, "{ss}", "HomeserverUrl", sign_in->server->homeserver_url);
++  g_variant_builder_add (&details, "{ss}", "Issuer", sign_in->server->issuer ? sign_in->server->issuer : "");
++  g_variant_builder_add (&details, "{ss}", "TokenEndpoint", sign_in->server->token_endpoint);
++  g_variant_builder_add (&details, "{ss}", "RevocationEndpoint",
++                         sign_in->server->revocation_endpoint ? sign_in->server->revocation_endpoint : "");
++  g_variant_builder_add (&details, "{ss}", "AccountManagementUrl",
++                         sign_in->server->account_management_uri ? sign_in->server->account_management_uri : "");
++  g_variant_builder_add (&details, "{ss}", "ClientId", sign_in->client_id);
++  g_variant_builder_add (&details, "{ss}", "DeviceId", sign_in->device);
++  g_variant_builder_add (&details, "{ss}", "ChatEnabled", "true");
++  return g_variant_builder_end (&details);
++}
++
++static void
++add_account_credentials_cb (GoaManager   *manager,
++                            GAsyncResult *res,
++                            gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *object_path = NULL;
++  GDBusObject *object;
++  GError *error = NULL;
++
++  if (!goa_manager_call_add_account_finish (manager, &object_path, res, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  object = g_dbus_object_manager_get_object (goa_client_get_object_manager (data->client), object_path);
++  goa_provider_task_return_account (task, GOA_OBJECT (object));
++}
++
++static void
++add_account_sign_in_cb (GObject      *source,
++                        GAsyncResult *result,
++                        gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GoaProvider *provider = g_task_get_source_object (task);
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in = g_task_get_task_data (G_TASK (result));
++  g_autoptr(GError) error = NULL;
++
++  if (!g_task_propagate_boolean (G_TASK (result), &error))
++    {
++      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++        goa_provider_dialog_report_error (data->dialog, error);
++      return;
++    }
++
++  goa_manager_call_add_account (goa_client_get_manager (data->client),
++                                goa_provider_get_provider_type (provider),
++                                sign_in->user_id,
++                                sign_in->user_id,
++                                build_credentials (sign_in->tokens),
++                                build_details (sign_in),
++                                data->cancellable,
++                                (GAsyncReadyCallback) add_account_credentials_cb,
++                                g_object_ref (task));
++}
++
++static void
++start_sign_in (GTask               *task,
++               const char          *device_id,
++               const char          *expected_user,
++               GAsyncReadyCallback  callback)
++{
++  AccountData *data = g_task_get_task_data (task);
++  g_autoptr(GTask) worker = NULL;
++  SignIn *sign_in = g_new0 (SignIn, 1);
++
++  sign_in->input = g_strdup (gtk_editable_get_text (GTK_EDITABLE (data->entry)));
++  sign_in->device_id = g_strdup (device_id);
++  sign_in->expected_user = g_strdup (expected_user);
++
++  worker = g_task_new (g_task_get_source_object (task), data->cancellable, callback, g_object_ref (task));
++  g_task_set_task_data (worker, sign_in, sign_in_free);
++  g_task_run_in_thread (worker, sign_in_thread);
++}
++
++static void
++add_account_action_cb (GoaProviderDialog *dialog,
++                       GParamSpec        *pspec,
++                       GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++
++  if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_DONE)
++    g_cancellable_cancel (data->cancellable);
++  else if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_BUSY)
++    start_sign_in (task, NULL, NULL, add_account_sign_in_cb);
++}
++
++static void
++add_account (GoaProvider         *provider,
++             GoaClient           *client,
++             GtkWidget           *parent,
++             GCancellable        *cancellable,
++             GAsyncReadyCallback  callback,
++             gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->client = g_object_ref (client);
++  data->cancellable = g_cancellable_new ();
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, add_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data, TRUE);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Re-authentication: the same person and the same device id, new tokens. */
++
++static void
++refresh_account_ensure_cb (GoaAccount   *account,
++                           GAsyncResult *result,
++                           gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GError *error = NULL;
++
++  if (!goa_account_call_ensure_credentials_finish (account, NULL, result, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  g_task_return_boolean (task, TRUE);
++}
++
++static void
++refresh_account_sign_in_cb (GObject      *source,
++                            GAsyncResult *result,
++                            gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GoaProvider *provider = g_task_get_source_object (task);
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in = g_task_get_task_data (G_TASK (result));
++  GoaAccount *account = goa_object_peek_account (data->object);
++  g_autoptr(GError) error = NULL;
++
++  if (!g_task_propagate_boolean (G_TASK (result), &error))
++    {
++      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++        goa_provider_dialog_report_error (data->dialog, error);
++      return;
++    }
++
++  /* Every sign-in registers afresh, so the client id changes. */
++  goa_utils_keyfile_set_string (account, "ClientId", sign_in->client_id);
++  goa_utils_keyfile_set_string (account, "TokenEndpoint", sign_in->server->token_endpoint);
++  goa_utils_keyfile_set_string (account, "RevocationEndpoint",
++                                sign_in->server->revocation_endpoint ? sign_in->server->revocation_endpoint : "");
++
++  if (!goa_utils_store_credentials_for_object_sync (provider, data->object, build_credentials (sign_in->tokens),
++                                                    data->cancellable, &error))
++    {
++      goa_provider_task_return_error (task, g_steal_pointer (&error));
++      return;
++    }
++
++  goa_account_call_ensure_credentials (account, data->cancellable,
++                                       (GAsyncReadyCallback) refresh_account_ensure_cb,
++                                       g_steal_pointer (&task));
++}
++
++static void
++refresh_account_action_cb (GoaProviderDialog *dialog,
++                           GParamSpec        *pspec,
++                           GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *device_id = NULL;
++
++  if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_DONE)
++    {
++      g_cancellable_cancel (data->cancellable);
++      return;
++    }
++
++  if (goa_provider_dialog_get_state (dialog) != GOA_DIALOG_BUSY)
++    return;
++
++  /* Reusing the device id ends the old session's tokens (MSC2967) and
++   * keeps the device and its keys in the person's device list.
++   */
++  device_id = goa_util_lookup_keyfile_string (data->object, "DeviceId");
++  start_sign_in (task, device_id,
++                 goa_account_get_identity (goa_object_peek_account (data->object)),
++                 refresh_account_sign_in_cb);
++}
++
++static void
++refresh_account (GoaProvider         *provider,
++                 GoaClient           *client,
++                 GoaObject           *object,
++                 GtkWidget           *parent,
++                 GCancellable        *cancellable,
++                 GAsyncReadyCallback  callback,
++                 gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->client = g_object_ref (client);
++  data->object = g_object_ref (object);
++  data->cancellable = g_cancellable_new ();
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, refresh_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data, FALSE);
++  goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_READY);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (refresh_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Removal revokes the device's tokens (MSC4254). It never fails: an
++ * unreachable server must not keep an account the person removed.
++ */
++
++static void
++remove_account_thread (GTask        *task,
++                       gpointer      source_object,
++                       gpointer      task_data,
++                       GCancellable *cancellable)
++{
++  GoaProvider *provider = source_object;
++  GoaObject *object = task_data;
++  g_autoptr(GVariant) credentials = NULL;
++  g_autoptr(SoupSession) session = goa_matrix_session_new ();
++  g_autofree char *endpoint = goa_util_lookup_keyfile_string (object, "RevocationEndpoint");
++  g_autofree char *client_id = goa_util_lookup_keyfile_string (object, "ClientId");
++  g_autoptr(GError) error = NULL;
++  const char *hints[] = { "refresh_token", "access_token" };
++
++  credentials = goa_utils_lookup_credentials_sync (provider, object, cancellable, &error);
++  if (credentials == NULL || endpoint == NULL || endpoint[0] == '\0')
++    {
++      g_debug ("Matrix account removed without revoking: %s",
++               error != NULL ? error->message : "no revocation endpoint");
++      g_task_return_boolean (task, TRUE);
++      return;
++    }
++
++  for (gsize i = 0; i < G_N_ELEMENTS (hints); i++)
++    {
++      g_autofree char *token = NULL;
++
++      if (!g_variant_lookup (credentials, hints[i], "s", &token))
++        continue;
++      if (!goa_matrix_revoke (session, endpoint, client_id, token, hints[i], cancellable, &error))
++        {
++          g_warning ("Revoking the Matrix %s failed: %s", hints[i], error->message);
++          g_clear_error (&error);
++        }
++    }
++
++  g_task_return_boolean (task, TRUE);
++}
++
++static void
++remove_account (GoaProvider          *provider,
++                GoaObject            *object,
++                GCancellable         *cancellable,
++                GAsyncReadyCallback   callback,
++                gpointer              user_data)
++{
++  g_autoptr(GTask) task = g_task_new (provider, cancellable, callback, user_data);
++
++  g_task_set_source_tag (task, remove_account);
++  g_task_set_task_data (task, g_object_ref (object), g_object_unref);
++  g_task_run_in_thread (task, remove_account_thread);
++}
++
++static gboolean
++remove_account_finish (GoaProvider   *provider,
++                       GAsyncResult  *result,
++                       GError       **error)
++{
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++goa_matrix_provider_init (GoaMatrixProvider *self)
++{
++}
++
++static void
++goa_matrix_provider_class_init (GoaMatrixProviderClass *klass)
++{
++  GoaProviderClass *provider_class = GOA_PROVIDER_CLASS (klass);
++
++  provider_class->get_provider_type       = get_provider_type;
++  provider_class->get_provider_name       = get_provider_name;
++  provider_class->get_provider_group      = get_provider_group;
++  provider_class->get_provider_features   = get_provider_features;
++  provider_class->get_provider_icon       = get_provider_icon;
++  provider_class->build_object            = build_object;
++  provider_class->ensure_credentials_sync = ensure_credentials_sync;
++  provider_class->add_account             = add_account;
++  provider_class->refresh_account         = refresh_account;
++  provider_class->remove_account          = remove_account;
++  provider_class->remove_account_finish   = remove_account_finish;
++}
+diff --git a/src/goabackend/goamatrixprovider.h b/src/goabackend/goamatrixprovider.h
+new file mode 100644
+index 00000000..85421b46
+--- /dev/null
++++ b/src/goabackend/goamatrixprovider.h
+@@ -0,0 +1,26 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#if !defined (__GOA_BACKEND_INSIDE_GOA_BACKEND_H__) && !defined (GOA_BACKEND_COMPILATION)
++#error "Only <goabackend/goabackend.h> can be included directly."
++#endif
++
++#ifndef __GOA_MATRIX_PROVIDER_H__
++#define __GOA_MATRIX_PROVIDER_H__
++
++#include <glib-object.h>
++
++#include "goaprovider-priv.h"
++
++G_BEGIN_DECLS
++
++#define GOA_TYPE_MATRIX_PROVIDER (goa_matrix_provider_get_type ())
++G_DECLARE_FINAL_TYPE (GoaMatrixProvider, goa_matrix_provider, GOA, MATRIX_PROVIDER, GoaProvider);
++
++G_END_DECLS
++
++#endif /* __GOA_MATRIX_PROVIDER_H__ */
+diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
+index 833ad331..79ed7c4d 100644
+--- a/src/goabackend/goaprovider.c
++++ b/src/goabackend/goaprovider.c
+@@ -29,6 +29,7 @@
+ #include "goaowncloudprovider.h"
+ #include "goawebdavprovider.h"
+ #include "goamsgraphprovider.h"
++#include "goamatrixprovider.h"
+ 
+ #ifdef GOA_FEDORA_ENABLED
+ #include "goafedoraprovider.h"
+@@ -1198,6 +1199,9 @@ static struct
+ #endif
+ #ifdef GOA_MS_GRAPH_ENABLED
+   { GOA_MS_GRAPH_NAME, goa_ms_graph_provider_get_type },
++#endif
++#ifdef GOA_MATRIX_ENABLED
++  { GOA_MATRIX_NAME, goa_matrix_provider_get_type },
+ #endif
+   { NULL, NULL }
+ };
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index 4cdf75c1..4da21601 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -11,6 +11,8 @@ libgoa_backend_sources = files(
+   'goagoogleprovider.c',
+   'goaimapauthlogin.c',
+   'goaimapsmtpprovider.c',
++  'goamatrixauth.c',
++  'goamatrixprovider.c',
+   'goamailauth.c',
+   'goamailclient.c',
+   'goamailconfig.c',
+@@ -116,6 +118,18 @@ libgoa_backend_dep = declare_dependency(
+ 
+ meson.override_dependency(goa_backend_api_name, libgoa_backend_dep)
+ 
++# The Matrix provider's protocol half, tested on its own: offline cases
++# always, and a live homeserver when GOA_MATRIX_TEST_SERVER is set.
++test_matrix_auth = executable(
++  'test-matrix-auth',
++  files('test-matrix-auth.c', 'goamatrixauth.c'),
++  include_directories: incs,
++  dependencies: [gio_dep, json_glib_dep, libsoup_dep],
++  c_args: cflags,
++  install: false,
++)
++test('matrix-auth', test_matrix_auth, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
++
+ pkg.generate(
+   libraries: libgoa_backend,
+   version: goa_version,
+diff --git a/src/goabackend/test-matrix-auth.c b/src/goabackend/test-matrix-auth.c
+new file mode 100644
+index 00000000..810d68cd
+--- /dev/null
++++ b/src/goabackend/test-matrix-auth.c
+@@ -0,0 +1,407 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * The Matrix provider's protocol half (goamatrixauth.c) against a real
++ * homeserver: discovery, dynamic registration, the authorization-code grant
++ * with PKCE through the real loopback listener, whoami, refresh and
++ * revocation. The test plays the browser by posting the sign-in form of
++ * Spindle's built-in provider (tuna-os/spindle, crates/spindle-server/src/
++ * oidc.rs); everything else is what the provider does.
++ *
++ * Without GOA_MATRIX_TEST_SERVER only the offline cases run.
++ *
++ *   GOA_MATRIX_TEST_SERVER=http://127.0.0.1:18008 \
++ *   GOA_MATRIX_TEST_USER=alice GOA_MATRIX_TEST_PASSWORD=... \
++ *   ./test-matrix-auth
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include "goamatrixauth.h"
++
++typedef struct
++{
++  const char *server;
++  const char *user;
++  const char *password;
++} Live;
++
++static Live live;
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Offline */
++
++static void
++test_input_parsing (void)
++{
++  struct { const char *input; const char *expected; } cases[] = {
++    { "@alice:example.org", "example.org" },
++    { "  @alice:example.org:8448 ", "example.org:8448" },
++    { "example.org", "example.org" },
++    { "https://matrix.example.org/", "https://matrix.example.org" },
++    { "http://127.0.0.1:8008", "http://127.0.0.1:8008" },
++  };
++  const char *invalid[] = { "", "@alice", "@:example.org", "alice@example.org", "example.org/path" };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(GError) error = NULL;
++      g_autofree char *name = goa_matrix_server_name_from_input (cases[i].input, &error);
++
++      g_assert_no_error (error);
++      g_assert_cmpstr (name, ==, cases[i].expected);
++    }
++
++  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
++    {
++      g_autoptr(GError) error = NULL;
++      g_autofree char *name = goa_matrix_server_name_from_input (invalid[i], &error);
++
++      g_assert_null (name);
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++    }
++}
++
++static void
++test_randomness (void)
++{
++  g_autofree char *verifier = NULL;
++  g_autofree char *challenge = NULL;
++  g_autofree char *verifier2 = NULL;
++  g_autofree char *challenge2 = NULL;
++  g_autofree char *device = goa_matrix_generate_device_id ();
++  g_autofree char *device2 = goa_matrix_generate_device_id ();
++  g_autofree char *state = goa_matrix_generate_state ();
++  g_autofree char *state2 = goa_matrix_generate_state ();
++
++  goa_matrix_generate_pkce (&verifier, &challenge);
++  goa_matrix_generate_pkce (&verifier2, &challenge2);
++
++  /* RFC 7636 §4.1: 43 to 128 characters of [A-Za-z0-9-._~]. */
++  g_assert_cmpuint (strlen (verifier), ==, 43);
++  g_assert_cmpuint (strlen (challenge), ==, 43);
++  for (const char *p = verifier; *p; p++)
++    g_assert_true (g_ascii_isalnum (*p) || *p == '-' || *p == '_');
++  g_assert_cmpstr (verifier, !=, verifier2);
++  g_assert_cmpstr (challenge, !=, challenge2);
++
++  /* Two calls in the same second differ: the defect of GOA #468, where
++   * the verifier was a PRNG seeded with time(NULL), cannot recur here.
++   */
++  g_assert_cmpstr (state, !=, state2);
++  g_assert_true (g_str_has_prefix (device, "TUNA"));
++  g_assert_cmpuint (strlen (device), ==, 16);
++  g_assert_cmpstr (device, !=, device2);
++}
++
++static void
++test_rfc7636_appendix_b (void)
++{
++  /* The challenge is BASE64URL(SHA256(verifier)); check the encoding with
++   * RFC 7636 Appendix B's vector by hashing it the way the module does.
++   */
++  const char *verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
++  guint8 digest[32];
++  gsize len = sizeof digest;
++  g_autoptr(GChecksum) checksum = g_checksum_new (G_CHECKSUM_SHA256);
++  g_autofree char *b64 = NULL;
++  GString *url = g_string_new (NULL);
++  g_autofree char *challenge = NULL;
++
++  g_checksum_update (checksum, (const guchar *) verifier, -1);
++  g_checksum_get_digest (checksum, digest, &len);
++  b64 = g_base64_encode (digest, len);
++  for (const char *p = b64; *p; p++)
++    if (*p != '=')
++      g_string_append_c (url, *p == '+' ? '-' : *p == '/' ? '_' : *p);
++  challenge = g_string_free (url, FALSE);
++  g_assert_cmpstr (challenge, ==, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
++}
++
++static void
++test_loopback_refuses_a_foreign_state (void)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GoaMatrixLoopback) loopback = goa_matrix_loopback_new (&error);
++  g_autoptr(SoupSession) session = goa_matrix_session_new ();
++  g_autofree char *uri = NULL;
++  g_autoptr(SoupMessage) msg = NULL;
++  g_autoptr(GBytes) body = NULL;
++  g_autofree char *code = NULL;
++
++  g_assert_no_error (error);
++  g_assert_true (g_str_has_prefix (goa_matrix_loopback_get_redirect_uri (loopback), "http://127.0.0.1:"));
++
++  uri = g_strconcat (goa_matrix_loopback_get_redirect_uri (loopback), "?code=c0de&state=forged", NULL);
++  msg = soup_message_new (SOUP_METHOD_GET, uri);
++  body = soup_session_send_and_read (session, msg, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpuint (soup_message_get_status (msg), ==, 200);
++
++  code = goa_matrix_loopback_wait (loopback, "expected", 5, NULL, &error);
++  g_assert_null (code);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++}
++
++static void
++test_loopback_times_out_and_cancels (void)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GoaMatrixLoopback) loopback = goa_matrix_loopback_new (&error);
++  g_autoptr(GCancellable) cancellable = g_cancellable_new ();
++  g_autofree char *code = NULL;
++
++  g_assert_no_error (error);
++  code = goa_matrix_loopback_wait (loopback, "s", 1, NULL, &error);
++  g_assert_null (code);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT);
++  g_clear_error (&error);
++
++  g_cancellable_cancel (cancellable);
++  code = goa_matrix_loopback_wait (loopback, "s", 30, cancellable, &error);
++  g_assert_null (code);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Live, against a homeserver */
++
++/* The browser's part: the sign-in page, the form post, then following the
++ * redirect to the loopback listener exactly as a browser would.
++ */
++static void
++play_browser (SoupSession *session,
++              const char  *authorize_uri,
++              const char  *authorization_endpoint)
++{
++  g_autoptr(SoupMessage) page = soup_message_new (SOUP_METHOD_GET, authorize_uri);
++  g_autoptr(GBytes) html = NULL;
++  g_autoptr(GUri) parsed = g_uri_parse (authorize_uri, G_URI_FLAGS_ENCODED_QUERY, NULL);
++  g_autoptr(GHashTable) params = soup_form_decode (g_uri_get_query (parsed));
++  g_autoptr(SoupMessage) post = NULL;
++  g_autoptr(GBytes) post_body = NULL;
++  g_autoptr(SoupMessage) back = NULL;
++  g_autoptr(GBytes) back_body = NULL;
++  g_autoptr(GError) error = NULL;
++  const char *location;
++  char *form;
++
++  html = soup_session_send_and_read (session, page, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpuint (soup_message_get_status (page), ==, 200);
++  /* The page names the client the person is authorizing. */
++  g_assert_nonnull (g_strstr_len (g_bytes_get_data (html, NULL), g_bytes_get_size (html),
++                                  GOA_MATRIX_CLIENT_NAME));
++
++  g_hash_table_insert (params, g_strdup ("username"), g_strdup (live.user));
++  g_hash_table_insert (params, g_strdup ("password"), g_strdup (live.password));
++  form = soup_form_encode_hash (params);
++  post = soup_message_new_from_encoded_form (SOUP_METHOD_POST, authorization_endpoint, form);
++  soup_message_add_flags (post, SOUP_MESSAGE_NO_REDIRECT);
++  post_body = soup_session_send_and_read (session, post, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_true (SOUP_STATUS_IS_REDIRECTION (soup_message_get_status (post)));
++
++  location = soup_message_headers_get_one (soup_message_get_response_headers (post), "Location");
++  g_assert_nonnull (location);
++  g_test_message ("redirected to %s", location);
++  g_assert_true (g_str_has_prefix (location, "http://127.0.0.1:"));
++
++  back = soup_message_new (SOUP_METHOD_GET, location);
++  back_body = soup_session_send_and_read (session, back, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpuint (soup_message_get_status (back), ==, 200);
++}
++
++static void
++test_live_sign_in_refresh_revoke (void)
++{
++  g_autoptr(SoupSession) session = goa_matrix_session_new ();
++  g_autoptr(SoupSession) browser = goa_matrix_session_new ();
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GoaMatrixServer) server = NULL;
++  g_autoptr(GoaMatrixLoopback) loopback = NULL;
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++  g_autoptr(GoaMatrixTokens) refreshed = NULL;
++  g_autoptr(GoaMatrixTokens) replayed = NULL;
++  g_autoptr(GoaMatrixTokens) again = NULL;
++  g_autofree char *client_id = NULL;
++  g_autofree char *device_id = goa_matrix_generate_device_id ();
++  g_autofree char *state = goa_matrix_generate_state ();
++  g_autofree char *verifier = NULL;
++  g_autofree char *challenge = NULL;
++  g_autofree char *authorize = NULL;
++  g_autofree char *code = NULL;
++  g_autofree char *user_id = NULL;
++  g_autofree char *whoami_device = NULL;
++  g_autofree char *expected_user = NULL;
++  g_autofree char *server_name = NULL;
++
++  if (live.server == NULL)
++    {
++      g_test_skip ("GOA_MATRIX_TEST_SERVER is not set");
++      return;
++    }
++
++  /* Discovery from the URL the person would type. */
++  server = goa_matrix_discover (session, live.server, NULL, &error);
++  g_assert_no_error (error);
++  g_test_message ("issuer %s, token %s, revocation %s, account %s",
++                  server->issuer, server->token_endpoint,
++                  server->revocation_endpoint, server->account_management_uri);
++  g_assert_nonnull (server->revocation_endpoint);
++
++  /* Registration with the port-less loopback URI the spec requires. */
++  loopback = goa_matrix_loopback_new (&error);
++  g_assert_no_error (error);
++  client_id = goa_matrix_register_client (session, server,
++                                          goa_matrix_loopback_get_registered_uri (loopback),
++                                          NULL, &error);
++  g_assert_no_error (error);
++  g_assert_nonnull (client_id);
++
++  goa_matrix_generate_pkce (&verifier, &challenge);
++  authorize = goa_matrix_build_authorization_uri (server, client_id,
++                                                  goa_matrix_loopback_get_redirect_uri (loopback),
++                                                  device_id, state, challenge, NULL);
++  play_browser (browser, authorize, server->authorization_endpoint);
++
++  code = goa_matrix_loopback_wait (loopback, state, 10, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_nonnull (code);
++
++  /* A wrong verifier is refused; PKCE is enforced, not decorative. */
++  {
++    g_autoptr(GError) wrong = NULL;
++    g_autoptr(GoaMatrixTokens) none = goa_matrix_exchange_code (session, server, client_id,
++                                                                goa_matrix_loopback_get_redirect_uri (loopback),
++                                                                code, "A-verifier-that-is-not-the-one-that-was-hashed",
++                                                                NULL, &wrong);
++    g_assert_null (none);
++    g_assert_nonnull (wrong);
++    g_test_message ("wrong verifier: %s", wrong->message);
++  }
++
++  tokens = goa_matrix_exchange_code (session, server, client_id,
++                                     goa_matrix_loopback_get_redirect_uri (loopback),
++                                     code, verifier, NULL, &error);
++  /* Spindle burns a code on any redemption attempt, as RFC 6749 §4.1.2
++   * allows; if it did, sign in again for the real exchange.
++   */
++  if (tokens == NULL)
++    {
++      g_test_message ("code burnt by the wrong-verifier attempt (%s); signing in again", error->message);
++      g_clear_error (&error);
++      g_clear_pointer (&loopback, goa_matrix_loopback_free);
++      g_clear_pointer (&code, g_free);
++      g_clear_pointer (&authorize, g_free);
++      g_clear_pointer (&verifier, g_free);
++      g_clear_pointer (&challenge, g_free);
++      g_clear_pointer (&client_id, g_free);
++      g_clear_pointer (&state, g_free);
++
++      loopback = goa_matrix_loopback_new (&error);
++      g_assert_no_error (error);
++      client_id = goa_matrix_register_client (session, server,
++                                              goa_matrix_loopback_get_registered_uri (loopback),
++                                              NULL, &error);
++      g_assert_no_error (error);
++      state = goa_matrix_generate_state ();
++      goa_matrix_generate_pkce (&verifier, &challenge);
++      authorize = goa_matrix_build_authorization_uri (server, client_id,
++                                                      goa_matrix_loopback_get_redirect_uri (loopback),
++                                                      device_id, state, challenge, NULL);
++      play_browser (browser, authorize, server->authorization_endpoint);
++      code = goa_matrix_loopback_wait (loopback, state, 10, NULL, &error);
++      g_assert_no_error (error);
++      tokens = goa_matrix_exchange_code (session, server, client_id,
++                                         goa_matrix_loopback_get_redirect_uri (loopback),
++                                         code, verifier, NULL, &error);
++    }
++  g_assert_no_error (error);
++  g_assert_nonnull (tokens->refresh_token);
++  g_test_message ("access token expires in %" G_GINT64_FORMAT " s", tokens->expires_in);
++
++  /* A code is single use. */
++  again = goa_matrix_exchange_code (session, server, client_id,
++                                    goa_matrix_loopback_get_redirect_uri (loopback),
++                                    code, verifier, NULL, &error);
++  g_assert_null (again);
++  g_assert_nonnull (error);
++  g_clear_error (&error);
++
++  /* The token is for the device the client chose, and the person who signed in. */
++  g_assert_true (goa_matrix_whoami (session, server->homeserver_url, tokens->access_token,
++                                    &user_id, &whoami_device, NULL, &error));
++  g_assert_no_error (error);
++  server_name = g_strdup (strstr (server->homeserver_url, "://") + 3);
++  expected_user = g_strdup_printf ("@%s:%s", live.user, server_name);
++  g_assert_cmpstr (whoami_device, ==, device_id);
++  g_assert_cmpstr (user_id, ==, expected_user);
++
++  /* Refresh. */
++  refreshed = goa_matrix_refresh (session, server->token_endpoint, client_id,
++                                  tokens->refresh_token, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (refreshed->access_token, !=, tokens->access_token);
++  g_clear_pointer (&user_id, g_free);
++  g_clear_pointer (&whoami_device, g_free);
++  g_assert_true (goa_matrix_whoami (session, server->homeserver_url, refreshed->access_token,
++                                    &user_id, &whoami_device, NULL, &error));
++  g_assert_no_error (error);
++  g_assert_cmpstr (whoami_device, ==, device_id);
++
++  /* Rotation: whether the old refresh token still works is the server's
++   * policy (the spec says SHOULD rotate); record it.
++   */
++  if (refreshed->refresh_token != NULL
++      && g_strcmp0 (refreshed->refresh_token, tokens->refresh_token) != 0)
++    {
++      replayed = goa_matrix_refresh (session, server->token_endpoint, client_id,
++                                     tokens->refresh_token, NULL, &error);
++      g_test_message ("replaying the rotated-out refresh token: %s",
++                      replayed == NULL ? error->message : "accepted");
++      g_clear_error (&error);
++      if (replayed != NULL)
++        {
++          /* Keep the newest pair if the server allowed the replay. */
++          g_clear_pointer (&refreshed, goa_matrix_tokens_free);
++          refreshed = g_steal_pointer (&replayed);
++        }
++    }
++
++  /* Removing the account revokes; afterwards the token is dead. */
++  g_assert_true (goa_matrix_revoke (session, server->revocation_endpoint, client_id,
++                                    refreshed->access_token, "access_token", NULL, &error));
++  g_assert_no_error (error);
++  g_assert_false (goa_matrix_whoami (session, server->homeserver_url, refreshed->access_token,
++                                     NULL, NULL, NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++}
++
++int
++main (int    argc,
++      char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  live.server = g_getenv ("GOA_MATRIX_TEST_SERVER");
++  live.user = g_getenv ("GOA_MATRIX_TEST_USER");
++  live.password = g_getenv ("GOA_MATRIX_TEST_PASSWORD");
++  if (live.server != NULL && (live.user == NULL || live.password == NULL))
++    g_error ("GOA_MATRIX_TEST_SERVER needs GOA_MATRIX_TEST_USER and GOA_MATRIX_TEST_PASSWORD");
++
++  g_test_add_func ("/matrix/input-parsing", test_input_parsing);
++  g_test_add_func ("/matrix/randomness", test_randomness);
++  g_test_add_func ("/matrix/rfc7636-appendix-b", test_rfc7636_appendix_b);
++  g_test_add_func ("/matrix/loopback/foreign-state", test_loopback_refuses_a_foreign_state);
++  g_test_add_func ("/matrix/loopback/timeout-and-cancel", test_loopback_times_out_and_cancels);
++  g_test_add_func ("/matrix/live/sign-in-refresh-revoke", test_live_sign_in_refresh_revoke);
++
++  return g_test_run ();
++}
+-- 
+2.43.0
+

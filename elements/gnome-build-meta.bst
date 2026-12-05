@@ -29,6 +29,10 @@ config:
     # Ohio: Orca built with its Spiel backend (default stays Speech Dispatcher)
     core/orca.bst: tuna/orca.bst
 
+    # Ohio: GNOME Online Accounts with the Matrix provider and the PKCE fix
+    # carried from tuna-os/gnome-online-accounts (see the element)
+    core-deps/gnome-online-accounts.bst: tuna/gnome-online-accounts.bst
+
     # Override to track bootc ahead of gnome-build-meta upstream (gnome-50 is at v1.12.1)
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical
     gnomeos-deps/bootc.bst: gnomeos-deps/bootc.bst

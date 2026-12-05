@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""GNOME Online Accounts with the patches Ohio carries (tuna/gnome-online-accounts.bst)."""
+
+from pathlib import Path
+import re
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ELEMENT = ROOT / "elements/tuna/gnome-online-accounts.bst"
+PATCHES = ROOT / "patches/gnome-online-accounts"
+
+
+class GoaOverrideTests(unittest.TestCase):
+    def test_the_junction_replaces_gnome_build_metas_element(self) -> None:
+        junction = (ROOT / "elements/gnome-build-meta.bst").read_text()
+        self.assertIn(
+            "    core-deps/gnome-online-accounts.bst: tuna/gnome-online-accounts.bst\n", junction
+        )
+
+    def test_the_element_builds_the_release_with_the_patch_queue(self) -> None:
+        element = ELEMENT.read_text()
+        self.assertRegex(element, r"url: gnome_downloads:gnome-online-accounts/3\.\d+/gnome-online-accounts-3\.\d+\.\d+\.tar\.xz")
+        self.assertIn("- kind: patch_queue\n  path: patches/gnome-online-accounts\n", element)
+
+    def test_every_patch_says_where_it_stands_upstream(self) -> None:
+        patches = sorted(PATCHES.glob("*.patch"))
+        self.assertTrue(patches)
+        for number, patch in enumerate(patches, 1):
+            self.assertTrue(patch.name.startswith(f"{number:04d}-"), patch.name)
+            self.assertRegex(
+                patch.read_text(),
+                r"\nUpstream-Status: (Submitted|Pending|Inappropriate|Accepted|Backport)",
+                patch.name,
+            )
+
+    def test_the_matrix_provider_is_carried(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("src/goabackend/goamatrixprovider.c", text)
+        self.assertIn('<interface name="org.gnome.OnlineAccounts.Matrix">', text)
+        # The PKCE verifier no longer comes from a time-seeded PRNG (GOA#468).
+        self.assertTrue(re.search(r"^-  rand = g_rand_new_with_seed \(time \(NULL\)\);$", text, re.M))
+
+
+if __name__ == "__main__":
+    unittest.main()
