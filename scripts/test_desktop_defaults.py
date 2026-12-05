@@ -120,6 +120,30 @@ class DesktopDefaultsTests(unittest.TestCase):
         self.assertNotIn("switch-input-source=", keybindings)
         self.assertIn("command='/usr/bin/xdg-terminal-exec'", keybindings)
 
+    def test_tuna_gets_gnome_shell_and_mutter_schemas_and_shortcut_lists(self) -> None:
+        """Tuna honours these keys only when their schemas are installed,
+        and GNOME Settings lists a shortcut only when its schema is."""
+        element = (ROOT / "elements/tuna/gnome-keybinding-schemas.bst").read_text()
+        for name in (
+            "org.gnome.shell.gschema.xml",
+            "org.gnome.mutter.gschema.xml",
+            "org.gnome.mutter.wayland.gschema.xml",
+            "00_org.gnome.shell.gschema.override",
+            "50-gnome-shell-launchers.xml",
+            "50-gnome-shell-screenshots.xml",
+            "50-gnome-shell-system.xml",
+            "50-mutter-navigation.xml",
+            "50-mutter-system.xml",
+            "50-mutter-windows.xml",
+        ):
+            self.assertIn(name, element)
+        # Tuna keeps Super+Escape fixed: Settings must not offer it.
+        self.assertNotIn("50-mutter-wayland.xml", element.split("config:")[1])
+        # Only the files: GNOME Shell and Mutter stay out of the image.
+        self.assertIn("gnome-build-meta.bst:core/gnome-shell.bst", element.split("depends:")[1].split("variables:")[0])
+        self.assertNotIn("\ndepends:", element)
+        self.assertIn("tuna/gnome-keybinding-schemas.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
 class TilingCompatibilityTests(unittest.TestCase):
