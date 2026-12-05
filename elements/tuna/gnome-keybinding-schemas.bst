@@ -1,5 +1,7 @@
-# GNOME Shell's and Mutter's settings schemas, and GNOME Settings' keyboard
-# shortcut lists for them, without GNOME Shell or Mutter themselves.
+# Mutter's settings schemas, GNOME's session defaults for them, and GNOME
+# Settings' keyboard shortcut lists for GNOME Shell and Mutter, without
+# GNOME Shell or Mutter themselves. tuna/gnome-shell-schemas.bst installs
+# org.gnome.shell (with org.gnome.shell.keybindings).
 #
 # Tuna Desktop reads org.gnome.shell.keybindings, org.gnome.mutter.keybindings
 # and org.gnome.mutter (edge-tiling, dynamic workspaces, center-new-windows,
@@ -13,8 +15,12 @@
 # 00_org.gnome.shell.gschema.override carries GNOME's session defaults for
 # org.gnome.mutter ([org.gnome.mutter:GNOME]: edge-tiling, dynamic
 # workspaces, attach-modal-dialogs, workspaces-only-on-primary and
-# focus-change-on-pointer-rest on). Tuna's session sets
-# XDG_CURRENT_DESKTOP=Tuna:GNOME, so they apply, as they do in GNOME.
+# focus-change-on-pointer-rest on). Those are the values Tuna Desktop uses
+# while Mutter's schema is missing and the ones Dakota runs with; without
+# the override, installing Mutter's schema would switch Tuna to Mutter's
+# bare defaults (no edge tiling, fixed workspaces). Tuna's session sets
+# XDG_CURRENT_DESKTOP=Tuna:GNOME, so the override applies, as in GNOME, and
+# Bluefin's zz0 override (center-new-windows) applies on top.
 #
 # 50-mutter-wayland.xml (restore-shortcuts) is left out: Tuna Desktop keeps
 # Super+Escape fixed, so Settings must not offer to rebind it.
@@ -31,8 +37,8 @@ variables:
 config:
   install-commands:
   - |
-    for schema in org.gnome.shell.gschema.xml org.gnome.mutter.gschema.xml \
-        org.gnome.mutter.wayland.gschema.xml 00_org.gnome.shell.gschema.override; do
+    for schema in org.gnome.mutter.gschema.xml org.gnome.mutter.wayland.gschema.xml \
+        00_org.gnome.shell.gschema.override; do
       install -Dm0644 "%{datadir}/glib-2.0/schemas/${schema}" \
         "%{install-root}%{datadir}/glib-2.0/schemas/${schema}"
     done
@@ -48,5 +54,7 @@ config:
     for key in toggle-tiled-left switch-monitor; do
       grep -q "name=\"${key}\"" "%{install-root}%{datadir}/glib-2.0/schemas/org.gnome.mutter.gschema.xml"
     done
-    grep -q 'id="org.gnome.shell.keybindings"' "%{install-root}%{datadir}/glib-2.0/schemas/org.gnome.shell.gschema.xml"
+    # The override must hold only Mutter's section: org.gnome.shell's
+    # defaults are tuna/gnome-shell-schemas.bst's and tuna/branding.bst's.
+    test "$(grep -c '^\[' "%{install-root}%{datadir}/glib-2.0/schemas/00_org.gnome.shell.gschema.override")" = 1
     grep -q '^\[org.gnome.mutter:GNOME\]' "%{install-root}%{datadir}/glib-2.0/schemas/00_org.gnome.shell.gschema.override"

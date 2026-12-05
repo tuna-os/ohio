@@ -13,7 +13,10 @@
 #   - pam_oo7 logs nothing about the password when gdm-password
 #     authenticates (scripts/pam-auth-check.py runs that stack);
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
-#     fonts.
+#     fonts;
+#   - Dakota's keyboard shortcuts are the effective ones (Super+D shows the
+#     desktop, Alt+Tab switches windows, Ctrl+Alt+T opens Blueshell), Tuna's
+#     shell grabbed them, and Mutter's schema and Settings' lists are there.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -47,7 +50,7 @@ for helper in initramfs-list.py pam-auth-check.py; do
 done
 
 # shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -141,6 +144,44 @@ for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwait
     got=$(fc-match -f '%{family[0]}' "$generic")
     if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
 done
+
+echo "Keyboard shortcuts (Dakota's effective bindings, honoured by Tuna)"
+setting() { gsettings get "$1" "$2" 2>/dev/null; }
+expect() {
+    got=$(setting "$1" "$2")
+    if [ "$got" = "$3" ]; then ok "$1 $2 = $got"; else fail "$1 $2 = ${got:-unreadable}, not $3"; fi
+}
+# Bluefin's zz0 override and Dakota's 02/06 keyfiles, as Dakota runs them.
+expect org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
+expect org.gnome.desktop.wm.keybindings switch-windows "['<Alt>Tab']"
+expect org.gnome.desktop.wm.keybindings switch-input-source "['<Shift><Super>space', 'XF86Keyboard']"
+custom=org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/
+expect "$custom" binding "'<Control><Alt>t'"
+expect "$custom" command "'/usr/bin/xdg-terminal-exec'"
+terminal=$(xdg-terminal-exec --print-id 2>/dev/null || true)
+case "$terminal" in
+    org.tunaos.blueshell.desktop*) ok "Ctrl+Alt+T's xdg-terminal-exec opens $terminal" ;;
+    *) fail "xdg-terminal-exec picks ${terminal:-nothing}, not Blueshell" ;;
+esac
+# Tuna grabbed the bindings it reads (tuna-desktop docs/keybinding-parity.md).
+grabs=$(journal | grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs, maximize on .*' | tail -1)
+case "$grabs" in
+    *'maximize on ["<Super>Up"]') ok "$grabs" ;;
+    *) fail "Tuna's shell did not grab maximize on Super+Up: ${grabs:-no grabs logged}" ;;
+esac
+# Mutter's schema and Settings' shortcut lists (tuna/gnome-keybinding-schemas.bst).
+if gsettings list-schemas | grep -qx org.gnome.mutter.keybindings; then
+    expect org.gnome.mutter.keybindings toggle-tiled-left "['<Super>Left']"
+    expect org.gnome.mutter edge-tiling true
+    expect org.gnome.mutter center-new-windows true
+    for list in 50-mutter-windows.xml 50-mutter-navigation.xml 50-gnome-shell-system.xml; do
+        if [ -f "/usr/share/gnome-control-center/keybindings/$list" ]; then ok "Settings lists $list"; else fail "no $list for Settings"; fi
+    done
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skip: the installed payload predates Mutter's schema"
+else
+    fail "org.gnome.mutter.keybindings is not installed"
+fi
 
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]

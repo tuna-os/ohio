@@ -126,7 +126,6 @@ class DesktopDefaultsTests(unittest.TestCase):
         and GNOME Settings lists a shortcut only when its schema is."""
         element = (ROOT / "elements/tuna/gnome-keybinding-schemas.bst").read_text()
         for name in (
-            "org.gnome.shell.gschema.xml",
             "org.gnome.mutter.gschema.xml",
             "org.gnome.mutter.wayland.gschema.xml",
             "00_org.gnome.shell.gschema.override",
@@ -140,6 +139,8 @@ class DesktopDefaultsTests(unittest.TestCase):
             self.assertIn(name, element)
         # Tuna keeps Super+Escape fixed: Settings must not offer it.
         self.assertNotIn("50-mutter-wayland.xml", element.split("config:")[1])
+        # org.gnome.shell itself is tuna/gnome-shell-schemas.bst's: no overlap.
+        self.assertNotIn("org.gnome.shell.gschema.xml", element.split("config:")[1])
         # Only the files: GNOME Shell and Mutter stay out of the image.
         self.assertIn("gnome-build-meta.bst:core/gnome-shell.bst", element.split("depends:")[1].split("variables:")[0])
         self.assertNotIn("\ndepends:", element)

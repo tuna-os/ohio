@@ -6,8 +6,9 @@
 # release gnome-build-meta's core/gnome-shell.bst builds (51.1, GPL-2.0-or-
 # later), filled in the way its data/meson.build does: GNOME's default dash
 # and app grid. tuna/branding.bst sets Ohio's own favourites as an override.
-# The 00_org.gnome.shell override is not installed: its [org.gnome.mutter:GNOME]
-# section would change Tuna's workspace and focus defaults.
+# The 00_org.gnome.shell override, which holds only [org.gnome.mutter:GNOME],
+# ships with Mutter's schema in tuna/gnome-keybinding-schemas.bst: it keeps
+# Tuna's workspace and focus defaults GNOME's once that schema is installed.
 kind: manual
 
 sources:
