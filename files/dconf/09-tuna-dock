@@ -1,0 +1,32 @@
+# Tuna Desktop's built-in Dash to Dock (tuna-desktop docs/dock-and-blur.md).
+#
+# Dakota enables the dash-to-dock extension by default, so its users have a
+# dock on every login. Tuna's dock reads the extension's own keys at the
+# extension's dconf path, but it turns on only from its own `enabled` key or
+# an enabled-extensions list the user set: an image default does not count.
+# Ohio ships it on, as Dakota does.
+#
+# The rest is the dock Dakota users actually get. dash-to-dock's schema is
+# compiled into the extension's own directory there, so the values in
+# common's zz0-bluefin-modifications.gschema.override (dock-fixed, DOTS)
+# never reach it (see 08-dakota-extension-defaults); what applies is the
+# extension's defaults and disable-overview-on-startup, written out here so
+# the carried-over dock does not depend on Tuna's schema defaults.
+[org/gnome/shell/extensions/dash-to-dock]
+enabled=true
+dock-position='BOTTOM'
+dock-fixed=false
+autohide=true
+intellihide=true
+intellihide-mode='FOCUS_APPLICATION_WINDOWS'
+dash-max-icon-size=48
+icon-size-fixed=false
+extend-height=false
+show-favorites=true
+show-running=true
+show-show-apps-button=true
+show-trash=true
+show-mounts=true
+running-indicator-style='DEFAULT'
+click-action='cycle-windows'
+scroll-action='do-nothing'

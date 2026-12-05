@@ -17,6 +17,7 @@ DEPS = ROOT / "elements/bluefin/deps.bst"
 VALIDATOR = ROOT / "elements/bluefin/shell-extensions/disable-ext-validator.bst"
 OVERRIDE = ROOT / "files/tuna-extensions/zz3-tuna-extensions.gschema.override"
 DEFAULTS = ROOT / "elements/tuna/extension-defaults.bst"
+DOCK = ROOT / "files/dconf/09-tuna-dock"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
@@ -88,6 +89,41 @@ class TunaExtensionPorts(unittest.TestCase):
         self.assertIn("/libexec/tuna-extensions/", element)
         self.assertIn("%{datadir}/tuna/extensions/", element)
         self.assertIn("glib-compile-schemas --strict %{datadir}/tuna/extensions/schemas", element)
+
+
+class TunaDock(unittest.TestCase):
+    """Dakota ships Dash to Dock on; Ohio ships Tuna's dock on (#1507:
+    an image's enabled-extensions default no longer turns it on)."""
+
+    def section(self) -> dict[str, str]:
+        keys, inside = {}, False
+        for line in DOCK.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                inside = line == "[org/gnome/shell/extensions/dash-to-dock]"
+            elif inside and "=" in line and not line.startswith("#"):
+                key, value = line.split("=", 1)
+                keys[key] = value
+        return keys
+
+    def test_the_dock_is_on_with_dakotas_dock(self) -> None:
+        keys = self.section()
+        self.assertEqual(keys.get("enabled"), "true")
+        # Dakota's effective dock: the extension's defaults.
+        for key, value in {
+            "dock-position": "'BOTTOM'",
+            "intellihide": "true",
+            "autohide": "true",
+            "dash-max-icon-size": "48",
+            "show-trash": "true",
+        }.items():
+            self.assertEqual(keys.get(key), value, key)
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            '"%{install-root}%{sysconfdir}/dconf/db/distro.d/09-tuna-dock"',
+            DEFAULTS.read_text(),
+        )
 
 
 if __name__ == "__main__":
