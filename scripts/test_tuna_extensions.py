@@ -96,6 +96,9 @@ class TunaExtensionPorts(unittest.TestCase):
         # Valent's Flatpak in place of GSConnect's daemon.
         self.assertFalse((ROOT / "elements/tuna/gsconnect.bst").exists())
         self.assertNotIn("gsconnect", deps)
+        self.assertIn("tuna/valent-nautilus.bst", deps)
+        files_ext = (ROOT / "elements/tuna/valent-nautilus.bst").read_text()
+        self.assertIn("nautilus-python/extensions/valent-nautilus.py", files_ext)
         preinstall = ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall"
         self.assertIn("[Flatpak Preinstall ca.andyholmes.Valent]", preinstall.read_text())
         defaults = DEFAULTS.read_text()

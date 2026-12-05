@@ -14,6 +14,8 @@ PORT=${1:?}; USER_NAME=${2:?}; PASSWORD=${3:?}
 OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
 SSH=(sshpass -p "$PASSWORD" ssh "${OPTS[@]}" -p "$PORT" "${USER_NAME}@127.0.0.1")
 
+"${SSH[@]}" test -f /usr/share/nautilus-python/extensions/valent-nautilus.py ||
+    { echo "Files \"Send to Device\" (valent-nautilus.py) is missing"; exit 1; }
 "${SSH[@]}" test -f /usr/share/flatpak/preinstall.d/ca.andyholmes.Valent.preinstall ||
     { echo "Valent's preinstall declaration is missing"; exit 1; }
 if ! "${SSH[@]}" test -f /usr/share/tuna/extensions/org.tuna.extensions.Valent.toml; then
