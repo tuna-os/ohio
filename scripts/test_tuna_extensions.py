@@ -76,6 +76,7 @@ class TunaExtensionPorts(unittest.TestCase):
             "fuzzy-application-search@mkhl.codeberg.page": ("[org.tuna.shell.search]", "fuzzy-app-search=true"),
             "bazaar-integration@kolunmi.github.io": ("[org.tuna.shell.app-menu]", "flatpak-store-pages=true"),
             "gradia-integration@alexandervanhee.github.io": ("[org.tuna.shell.screenshot]", "gradia-integration=true"),
+            "appindicatorsupport@rgcjonas.gmail.com": ("[org.tuna.shell.tray]", "enabled=true"),
         }
         for uuid, (group, line) in switches.items():
             self.assertIn(uuid, dakota)

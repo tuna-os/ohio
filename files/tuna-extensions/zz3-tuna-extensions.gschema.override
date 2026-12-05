@@ -29,8 +29,12 @@ flatpak-store-pages=true
 [org.tuna.shell.screenshot]
 gradia-integration=true
 
-# AppIndicator (appindicatorsupport@rgcjonas.gmail.com) is Tuna's tray,
-# always present. Dash to Dock, Blur my Shell and Tiling Shell are native
+# AppIndicator (appindicatorsupport@rgcjonas.gmail.com): Tuna's tray, off
+# by default as in GNOME.
+[org.tuna.shell.tray]
+enabled=true
+
+# Dash to Dock, Blur my Shell and Tiling Shell are native
 # Tuna features with their own switches (their streams set Ohio's
 # defaults). Per-extension settings Dakota sets in
 # files/dconf/08-dakota-extension-defaults stay at the upstream dconf
