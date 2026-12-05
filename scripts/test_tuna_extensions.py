@@ -99,8 +99,16 @@ class TunaExtensionPorts(unittest.TestCase):
         self.assertIn("tuna/valent-nautilus.bst", deps)
         files_ext = (ROOT / "elements/tuna/valent-nautilus.bst").read_text()
         self.assertIn("nautilus-python/extensions/valent-nautilus.py", files_ext)
-        preinstall = ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall"
-        self.assertIn("[Flatpak Preinstall ca.andyholmes.Valent]", preinstall.read_text())
+        preinstall = ROOT / "files/oci/bluefin-flatpak/preinstall.d/org.tunaos.valent.preinstall"
+        self.assertIn("[Flatpak Preinstall org.tunaos.valent]", preinstall.read_text())
+        # Tuna's build from FlatPark (signed, from bluefin/common.bst), not
+        # Flathub's ca.andyholmes.Valent and not a remote of Ohio's own.
+        self.assertIn("Branch=stable", preinstall.read_text())
+        self.assertFalse(
+            (ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall").exists()
+        )
+        self.assertFalse(list(ROOT.joinpath("files").rglob("*.flatpakrepo")))
+        self.assertIn("bluefin/common.bst", deps)
         defaults = DEFAULTS.read_text()
         for keyfile in ("06-dakota-keybindings", "08-dakota-extension-defaults"):
             self.assertIn(f"distro.d/{keyfile}", defaults)
