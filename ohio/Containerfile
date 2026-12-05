@@ -9,7 +9,8 @@
 #   2. initramfs-builder — Debian: builds a dmsquash-live initramfs against
 #                          Ohio's kernel modules
 #   3. final             — Ohio: receives that initramfs, the installer
-#                          Flatpak and the live-session configuration
+#                          Flatpak (stage 2c) and the live-session
+#                          configuration
 #
 # Ohio is GNOME OS (gnome-build-meta) based: it has no package manager and its
 # own initramfs is the composefs one, which cannot boot a squashfs. Only the
@@ -73,6 +74,30 @@ RUN apt-get update && \
     echo "${FISHERMAN_SHA256}  /fisherman.tar.gz" | sha256sum -c - && \
     rm -rf /var/lib/apt/lists/*
 
+# ── Stage 2c: installer Flatpak ──────────────────────────────────────────────
+# The GNOME frontend (org.bootcinstaller.Installer, tuna-os/installer) is
+# built into the ISO from the Flatpak OCI bundle its publish-oci.yml pushes
+# to ghcr.io/tuna-os/bootc-installer:gnome-x86_64, fetched by manifest digest
+# and imported into a local ostree repo. No Flatpak remote is involved: the
+# tuna-os remote is not used. This is the same artifact and method as
+# tuna-os/tunaos installer-medium/frontends/*/pin.env. Bump the digest on
+# purpose, with `skopeo inspect docker://ghcr.io/tuna-os/bootc-installer:gnome-x86_64`.
+FROM debian:sid@sha256:46e441d513e81eb6c04119061b4abe68a5bae6fa55fd42bf39147e7d2a548bf5 AS installer-flatpak
+ARG INSTALLER_OCI_REPO=ghcr.io/tuna-os/bootc-installer
+ARG INSTALLER_OCI_DIGEST=sha256:a035c6b80be0192e523d6102148d4d46cb9115b5a4e80441c7a4f62bd69a113f
+COPY src/installer-app-id /installer-app-id
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates flatpak ostree skopeo && \
+    rm -rf /var/lib/apt/lists/* && \
+    app_id=$(tr -d '[:space:]' < /installer-app-id) && \
+    ref="app/${app_id}/x86_64/master" && \
+    skopeo copy --retry-times 5 "docker://${INSTALLER_OCI_REPO}@${INSTALLER_OCI_DIGEST}" "oci:/installer-oci:${ref}" && \
+    grep -q "\"${INSTALLER_OCI_DIGEST}\"" /installer-oci/index.json && \
+    ostree init --repo=/installer-repo --mode=archive-z2 && \
+    flatpak build-import-bundle --oci /installer-repo /installer-oci && \
+    ostree --repo=/installer-repo rev-parse "${ref}"
+
 # ── Stage 3: Final Ohio live image ───────────────────────────────────────────
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
@@ -92,6 +117,7 @@ RUN kernel=$(ls /usr/lib/modules | sort -V | tail -1) && \
 # ── Flatpak install layer ─────────────────────────────────────────────────────
 COPY src/flatpaks /tmp/flatpaks-list
 RUN --mount=type=bind,source=src,target=/src \
+    --mount=type=bind,from=installer-flatpak,source=/installer-repo,target=/installer-repo,rw \
     --mount=type=cache,target=/var/cache/flatpak-dl,id=ohio-flatpak \
     /src/install-flatpaks.sh
 

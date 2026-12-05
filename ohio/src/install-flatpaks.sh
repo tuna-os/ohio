@@ -4,8 +4,10 @@
 # Uses --mount=type=cache,target=/var/cache/flatpak-dl to persist the flatpak
 # ostree repo across builds. On each run the script:
 #   1. Seeds /var/lib/flatpak/repo from the build cache (warm start)
-#   2. Installs the installer frontend from the tuna-os remote and reconciles
-#      the Flathub apps to /tmp/flatpaks-list (only deltas downloaded)
+#   2. Installs the installer frontend from /installer-repo (the ostree repo
+#      the Containerfile's installer-flatpak stage imported from the pinned
+#      OCI bundle) and reconciles the Flathub apps to /tmp/flatpaks-list
+#      (only deltas downloaded)
 #   3. Saves the repo back to the cache for next build
 #
 # The installer goes into the ISO only: Ohio's OS image never ships it.
@@ -35,11 +37,6 @@ if [ ! -s /etc/machine-id ]; then
 fi
 
 dbus-daemon --system --fork --nopidfile
-# The tuna-os remote declares AuthenticatorName=org.flatpak.Authenticator.Oci,
-# which flatpak activates on the session bus. A build container has none, so
-# installing from it fails with "Cannot autolaunch D-Bus without X11 $DISPLAY".
-DBUS_SESSION_BUS_ADDRESS=$(dbus-daemon --session --fork --print-address)
-export DBUS_SESSION_BUS_ADDRESS
 sleep 1
 
 if [ -d "${FLATPAK_CACHE}/repo/refs" ]; then
@@ -53,14 +50,19 @@ fi
 flatpak remote-add --system --if-not-exists flathub \
     https://dl.flathub.org/repo/flathub.flatpakrepo
 
-# The GNOME frontend (tuna-os/installer, fisherman bundled at
-# /app/bin/fisherman), from the tuna-os OCI remote. INSTALLER_CHANNEL is
-# accepted for CLI compatibility; the remote publishes one branch, master.
-flatpak remote-add --system --if-not-exists tuna-os \
-    https://tunaos.org/flatpak/tuna-os.flatpakrepo
-
-flatpak install --system --noninteractive tuna-os "${INSTALLER_APP_ID}" || \
-    flatpak update --system --noninteractive "${INSTALLER_APP_ID}"
+# The GNOME frontend (tuna-os/installer), built into the ISO from the
+# digest-pinned OCI bundle (Containerfile, stage installer-flatpak). The
+# tuna-os Flatpak remote is not used; a build cache seeded before this change
+# may still name it, so it is deleted. The local remote exists only for this
+# install and is deleted after it, so the live system and the target carry no
+# remote pointing at the build.
+# INSTALLER_CHANNEL is accepted for CLI compatibility; the pin is the channel.
+flatpak remote-delete --system --force tuna-os 2>/dev/null || true
+flatpak remote-add --system --if-not-exists --no-gpg-verify ohio-installer-local \
+    file:///installer-repo
+flatpak install --system --noninteractive --reinstall --no-related \
+    ohio-installer-local "${INSTALLER_APP_ID}"
+flatpak remote-delete --system --force ohio-installer-local
 flatpak info --system "${INSTALLER_APP_ID}" >/dev/null
 
 flatpak override --system --filesystem=/etc:ro "${INSTALLER_APP_ID}"
