@@ -1,0 +1,60 @@
+name: "Experiment: pull speed from public caches"
+
+# tuna-os/bst-ci#152 step 2: how long a fresh GitHub-hosted runner takes to
+# pull what the final job needs straight from the public caches, compared
+# with build_final's 61 min "Restore the core and chunk CAS". Not for merge.
+
+on:
+  push:
+    branches: [exp/pull-speed]
+
+permissions:
+  contents: read
+
+env:
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d
+
+jobs:
+  pull:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Pull build dependencies of the image
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/buildstream" logs
+          bst() {
+            podman run --rm --privileged --device /dev/fuse \
+              --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+              -v "$GITHUB_WORKSPACE:/src:rw" \
+              -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
+              -w /src "$BST2_IMAGE" bst --no-interactive --config /src/buildstream-ci.conf "$@"
+          }
+          for scope in build; do
+            start=$(date +%s)
+            bst --log-file "/src/logs/pull-$scope.log" artifact pull --deps "$scope" oci/bluefin.bst || echo "pull exited $?"
+            end=$(date +%s)
+            size=$(du -sh "$HOME/.cache/buildstream/cas" | cut -f1)
+            pulled=$(grep -c "SUCCESS Pulling" "logs/pull-$scope.log" || true)
+            echo "| --deps $scope | $(( (end - start) / 60 )) min $(( (end - start) % 60 )) s | $pulled artifacts | CAS $size |" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          df -h / | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pull-logs
+          path: logs/
+          retention-days: 7
