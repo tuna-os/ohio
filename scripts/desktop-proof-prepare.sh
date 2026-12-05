@@ -5,8 +5,9 @@
 #   desktop-proof-prepare.sh <root-partition> <user>
 #
 # In each deployment's /etc it turns on GDM automatic login for <user>, so the
-# first boot lands on the Tuna desktop, and enables sshd with password logins,
-# so scripts/desktop-fastfetch-proof.sh can open a terminal in that session.
+# first boot lands on the Tuna desktop, enables sshd with password logins,
+# so scripts/desktop-fastfetch-proof.sh can open a terminal in that session,
+# and gives <user> passwordless sudo for scripts/system-proof.sh.
 # Only the E2E harness calls this; an installed system never gets it.
 set -euo pipefail
 
@@ -32,5 +33,9 @@ for etc in "${etcs[@]}"; do
     mkdir -p "$etc/systemd/system/multi-user.target.wants" "$etc/ssh/sshd_config.d"
     ln -sf /usr/lib/systemd/system/sshd.service "$etc/systemd/system/multi-user.target.wants/sshd.service"
     printf 'PasswordAuthentication yes\n' > "$etc/ssh/sshd_config.d/90-ohio-e2e.conf"
+    # scripts/system-proof.sh reads the system journal and runs PAM as root.
+    mkdir -p "$etc/sudoers.d"
+    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER_NAME" > "$etc/sudoers.d/90-ohio-e2e"
+    chmod 0440 "$etc/sudoers.d/90-ohio-e2e"
     echo "desktop proof: autologin ${USER_NAME} and sshd in ${etc#"$ROOT"}"
 done

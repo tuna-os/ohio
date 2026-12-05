@@ -1,0 +1,159 @@
+Upstream-Status: Pending
+Exit: Drop when oo7 releases the pam change (draft upstream: "pam: Don't log the authentication token's length") and gnome-build-meta's oo7 includes it.
+Subject: core-deps/oo7-pam: don't log the authentication token's length
+
+pam_oo7 logs the length of the user's password to the journal at info
+priority on every login and unlock, from gdm-password:
+
+  Captured authentication token of length N bytes, stashing for session
+
+and at debug priority in other places; its journald subscriber has no
+level filter, so those reach the journal too. Carry the oo7 change that
+drops the lengths and filters the module's log at info.
+
+diff --git a/elements/core-deps/oo7-pam.bst b/elements/core-deps/oo7-pam.bst
+index a8d86bc1..aba7c456 100644
+--- a/elements/core-deps/oo7-pam.bst
++++ b/elements/core-deps/oo7-pam.bst
+@@ -2,6 +2,11 @@ kind: meson
+ 
+ (@): elements/core-deps/oo7.inc
+ 
++sources:
++  (>):
++  - kind: patch_queue
++    path: patches/oo7-pam
++
+ build-depends:
+ - (@): include/gcc-for-recc.yml
+ - buildsystems/meson.bst
+diff --git a/patches/oo7-pam/0001-pam-Don-t-log-the-authentication-token-s-length.patch b/patches/oo7-pam/0001-pam-Don-t-log-the-authentication-token-s-length.patch
+new file mode 100644
+index 00000000..9e468d29
+--- /dev/null
++++ b/patches/oo7-pam/0001-pam-Don-t-log-the-authentication-token-s-length.patch
+@@ -0,0 +1,124 @@
++From 01473828cb189d540f1ad2464acd7a4426cfc8a4 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Fri, 4 Dec 2026 17:06:18 +0000
++Subject: [PATCH] pam: Don't log the authentication token's length
++
++pam_oo7 logged the length of the user's password at info priority on
++every login and unlock ("Captured authentication token of length N
++bytes, stashing for session"), and at debug priority in several other
++places, including both lengths on a password change. The tracing
++subscriber has no level filter, so the debug messages reach the journal
++too. A password's length narrows a guess and does not belong in a log.
++
++Drop the lengths from every message, log the token's handling at debug
++priority, and filter the journald layer at info so the debug messages
++stay out of the journal.
++
++Signed-off-by: James Reilly <jreilly1821@gmail.com>
++---
++ pam/src/lib.rs | 40 +++++++++++++++++-----------------------
++ 1 file changed, 17 insertions(+), 23 deletions(-)
++
++diff --git a/pam/src/lib.rs b/pam/src/lib.rs
++index 4e693b9..e1bdef7 100644
++--- a/pam/src/lib.rs
+++++ b/pam/src/lib.rs
++@@ -76,11 +76,7 @@ unsafe fn get_auth_token_internal(
++     let password_cstr = unsafe { CStr::from_ptr(authtok_ptr as *const c_char) };
++     let password_bytes = password_cstr.to_bytes().to_vec();
++ 
++-    tracing::debug!(
++-        "Captured {} of length {} bytes",
++-        item_name,
++-        password_bytes.len()
++-    );
+++    tracing::debug!("Captured {}", item_name);
++ 
++     Ok(Zeroizing::new(password_bytes))
++ }
++@@ -124,7 +120,10 @@ pub unsafe extern "C" fn pam_sm_authenticate(
++     // Initialize journald logging for PAM module
++     // PAM modules should log to journald/syslog, not stdout/stderr
++     if let Ok(layer) = tracing_journald::layer() {
++-        use tracing_subscriber::layer::SubscriberExt;
+++        use tracing_subscriber::layer::{Layer, SubscriberExt};
+++        // Debug messages trace the authentication token's handling: keep
+++        // them out of the journal.
+++        let layer = layer.with_filter(tracing_subscriber::filter::LevelFilter::INFO);
++         let subscriber = tracing_subscriber::registry().with(layer);
++         let _ = tracing::subscriber::set_global_default(subscriber);
++     }
++@@ -152,10 +151,7 @@ pub unsafe extern "C" fn pam_sm_authenticate(
++         return PAM_SUCCESS;
++     }
++ 
++-    tracing::info!(
++-        "Captured authentication token of length {} bytes, stashing for session",
++-        password.len()
++-    );
+++    tracing::debug!("Captured the authentication token, stashing it for the session");
++ 
++     // Stash the password for later use in pam_sm_open_session
++     let boxed_password = Box::new(password.clone());
++@@ -179,7 +175,7 @@ pub unsafe extern "C" fn pam_sm_authenticate(
++         return PAM_AUTHTOK_RECOVER_ERR;
++     }
++ 
++-    tracing::info!("Stashed password to try later in open session");
+++    tracing::debug!("Stashed the authentication token for the session");
++     PAM_SUCCESS
++ }
++ 
++@@ -217,7 +213,10 @@ pub unsafe extern "C" fn pam_sm_open_session(
++     // Initialize journald logging for PAM module
++     // PAM modules should log to journald/syslog, not stdout/stderr
++     if let Ok(layer) = tracing_journald::layer() {
++-        use tracing_subscriber::layer::SubscriberExt;
+++        use tracing_subscriber::layer::{Layer, SubscriberExt};
+++        // Debug messages trace the authentication token's handling: keep
+++        // them out of the journal.
+++        let layer = layer.with_filter(tracing_subscriber::filter::LevelFilter::INFO);
++         let subscriber = tracing_subscriber::registry().with(layer);
++         let _ = tracing::subscriber::set_global_default(subscriber);
++     }
++@@ -246,10 +245,7 @@ pub unsafe extern "C" fn pam_sm_open_session(
++     }
++ 
++     let password = unsafe { &*(password_ptr as *const Zeroizing<Vec<u8>>) };
++-    tracing::debug!(
++-        "Retrieved stashed password of length {} bytes",
++-        password.len()
++-    );
+++    tracing::debug!("Retrieved the stashed authentication token");
++ 
++     // Get username and UID
++     let username = match unsafe { get_user(pamh) } {
++@@ -309,7 +305,10 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
++     _argv: *mut *const c_char,
++ ) -> c_int {
++     if let Ok(layer) = tracing_journald::layer() {
++-        use tracing_subscriber::layer::SubscriberExt;
+++        use tracing_subscriber::layer::{Layer, SubscriberExt};
+++        // Debug messages trace the authentication token's handling: keep
+++        // them out of the journal.
+++        let layer = layer.with_filter(tracing_subscriber::filter::LevelFilter::INFO);
++         let subscriber = tracing_subscriber::registry().with(layer);
++         let _ = tracing::subscriber::set_global_default(subscriber);
++     }
++@@ -365,12 +364,7 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
++             return PAM_SUCCESS;
++         }
++ 
++-        tracing::info!(
++-            "Password change for user {}: old={} bytes, new={} bytes",
++-            username,
++-            old_password.len(),
++-            new_password.len()
++-        );
+++        tracing::info!("Password change for user {}", username);
++ 
++         let message = PamMessage::change_password(
++             username.clone(),
++-- 
++2.43.0
++

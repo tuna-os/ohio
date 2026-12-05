@@ -16,6 +16,8 @@ depends:
 
   - bluefin/brew.bst
   - bluefin/brew-tarball.bst
+  # GeoClue's agent, LocalSearch and default fonts in Tuna's session.
+  - tuna/session-integration.bst
 
   - bluefin/tailscale.bst
   - bluefin/uupd.bst

@@ -227,6 +227,32 @@ jobs:
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "- \`${IMAGE_REGISTRY}/${PUBLISH_NAME}@${digest}\` (${TAGS})" >> "$GITHUB_STEP_SUMMARY"
 
+      # A dispatch from any other branch pushes only a branch tag, so a PR's
+      # image can go through the install e2e (test-plain-install.yml with
+      # payload_ref) before it merges. It is not signed and never moves
+      # testing, latest or stable.
+      - name: Push the branch image to GHCR
+        id: push_branch
+        if: ${{ github.ref != 'refs/heads/testing' && github.event_name == 'workflow_dispatch' && inputs.push_image }}
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          slug=$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-100)
+          tag="branch-${slug}"
+          ref="${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}"
+          echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          sudo podman tag "localhost/${PUBLISH_NAME}:latest" "$ref"
+          digestfile="${RUNNER_TEMP}/push-branch-digest"
+          for i in 1 2 3; do
+            sudo podman push --compression-format=zstd --digestfile "$digestfile" "$ref" && break
+            [ "$i" = 3 ] && { echo "::error::push of ${ref} failed three times"; exit 1; }
+            echo "Retry $i..."; sleep 5
+          done
+          digest=$(sudo cat "$digestfile")
+          echo "- \`${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}@${digest}\` (branch image, unsigned)" >> "$GITHUB_STEP_SUMMARY"
+
   sign_final:
     needs: build_final
     if: ${{ !cancelled() && needs.build_final.result == 'success' && needs.build_final.outputs.digest != '' }}
