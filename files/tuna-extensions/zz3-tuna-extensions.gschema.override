@@ -1,9 +1,37 @@
-# Dakota's default GNOME Shell extensions, as their Tuna ports
-# (tuna-desktop docs/extension-ports.md). Caffeine, AppIndicator, fuzzy
-# search, Bazaar and Gradia are built into Tuna's shell; dash-to-dock,
-# blur-my-shell and tilingshell are native Tuna features. Tailscale, Sync
-# Folder Toggle and Power Status Color stay opt-in, as in Dakota.
-# A user who had changed GNOME's enabled-extensions keeps that choice: the
-# shell imports it once on first start.
+# Ohio follows Dakota's defaults (tuna-desktop docs/extension-ports.md).
+# Tuna Desktop itself enables none of these, as GNOME enables no
+# extension; Ohio turns on the Tuna equivalent of each GNOME Shell
+# extension Dakota enables by default.
+#
+# Tuna extensions (out-of-process ports). Tailscale, Sync Folder Toggle
+# and Power Status Color stay opt-in, as in Dakota. Only a GNOME
+# enabled-extensions list the user set carries over; this image default
+# never counts as the user's choice.
 [org.tuna.shell.extensions]
 enabled-extensions=['org.tuna.extensions.GSConnect', 'org.tuna.extensions.CommandMenu', 'org.tuna.extensions.BudsLink']
+
+# Built into Tuna's shell, off unless an image or the user turns them on.
+# Caffeine (caffeine@patapon.info): the Quick Settings toggle.
+[org.tuna.shell.caffeine]
+show-toggle=true
+
+# Fuzzy Application Search (fuzzy-application-search@mkhl.codeberg.page).
+[org.tuna.shell.search]
+fuzzy-app-search=true
+
+# Bazaar Companion (bazaar-integration@kolunmi.github.io): Flatpak apps'
+# App Details and Uninstall open their Bazaar page.
+[org.tuna.shell.app-menu]
+flatpak-store-pages=true
+
+# Gradia (gradia-integration@alexandervanhee.github.io): the screenshot
+# notification's Open in Gradia and Extract Text.
+[org.tuna.shell.screenshot]
+gradia-integration=true
+
+# AppIndicator (appindicatorsupport@rgcjonas.gmail.com) is Tuna's tray,
+# always present. Dash to Dock, Blur my Shell and Tiling Shell are native
+# Tuna features with their own switches (their streams set Ohio's
+# defaults). Per-extension settings Dakota sets in
+# files/dconf/08-dakota-extension-defaults stay at the upstream dconf
+# paths, which the ports and the native dock read in place.

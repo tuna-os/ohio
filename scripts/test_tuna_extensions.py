@@ -66,6 +66,23 @@ class TunaExtensionPorts(unittest.TestCase):
         self.assertEqual(sorted(enabled), expected)
         self.assertIn("[org.tuna.shell.extensions]", OVERRIDE.read_text())
 
+    def test_built_ins_follow_dakota(self) -> None:
+        # Tuna enables these built-ins for no one; Ohio turns on each one
+        # whose GNOME extension Dakota enables by default.
+        text = OVERRIDE.read_text()
+        dakota = set(listed(VALIDATOR.read_text(), "      enabled-extensions"))
+        switches = {
+            "caffeine@patapon.info": ("[org.tuna.shell.caffeine]", "show-toggle=true"),
+            "fuzzy-application-search@mkhl.codeberg.page": ("[org.tuna.shell.search]", "fuzzy-app-search=true"),
+            "bazaar-integration@kolunmi.github.io": ("[org.tuna.shell.app-menu]", "flatpak-store-pages=true"),
+            "gradia-integration@alexandervanhee.github.io": ("[org.tuna.shell.screenshot]", "gradia-integration=true"),
+        }
+        for uuid, (group, line) in switches.items():
+            self.assertIn(uuid, dakota)
+            self.assertIn(group, text)
+            section = text.split(group, 1)[1].split("\n[", 1)[0]
+            self.assertIn(line, section, f"{uuid} is on as in Dakota")
+
     def test_backends_and_defaults_ship(self) -> None:
         deps = DEPS.read_text()
         for element in (
