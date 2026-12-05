@@ -36,7 +36,7 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 - **Tuna extensions in place of GNOME Shell extensions.** There is no GNOME Shell to run Dakota's extensions in, so they stay out of the image. Their behaviour comes from Tuna Desktop instead ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)):
   - Caffeine, AppIndicator, fuzzy app search, Bazaar, Gradia and the audio device hider and renamer are built into Tuna's shell.
   - Dash to Dock, Blur my Shell and Tiling Shell are native Tuna features.
-  - Valent (in place of GSConnect, owner decision; its Flatpak is preinstalled), Custom Command Menu and BudsLink run as Tuna extensions and are on by default, as in Dakota.
+  - Valent (in place of GSConnect, owner decision; Tuna's build, `org.tunaos.valent`, is preinstalled from FlatPark), Custom Command Menu and BudsLink run as Tuna extensions and are on by default, as in Dakota.
   - Tailscale, Sync Folder Toggle and Power Status Color are Tuna extensions too. Turn them on in Extensions.
 
   `elements/tuna/extension-defaults.bst` sets these defaults and keeps Dakota's dconf keyfiles.

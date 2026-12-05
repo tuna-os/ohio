@@ -1,0 +1,13 @@
+# Valent, in place of GSConnect (tuna-desktop docs/extension-ports.md):
+# Tuna's build, tuna-os/valent, installed once on first boot by
+# flatpak-preinstall.service from FlatPark, the GPG-signed remote the image
+# already carries (flatpark.flatpakrepo, from projectbluefin/common). It
+# has its own app id, as Blueshell has: ca.andyholmes.Valent is upstream's
+# own nightly Flatpak, and is not on Flathub (so the Flathub preinstall
+# this replaces could never install). No other configured remote has this
+# id.
+# Tuna's Valent tile drives this build first, and upstream's if a person
+# installs that instead.
+[Flatpak Preinstall org.tunaos.valent]
+Branch=stable
+IsRuntime=false
