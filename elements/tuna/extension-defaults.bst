@@ -1,0 +1,32 @@
+# Tuna extension defaults for Ohio (tuna-desktop docs/extension-ports.md).
+#
+# - Which Tuna extensions run by default: Dakota's default GNOME Shell
+#   extension set, mapped to the Tuna ports.
+# - Dakota's dconf keyfiles. bluefin/shell-extensions/custom-command-menu.bst
+#   installed them; that element left the image with GNOME Shell, which
+#   lost the Ctrl+Alt+T terminal binding and the extension defaults the
+#   ports read in place (BudsLink, Sync Folder Toggle).
+kind: manual
+
+sources:
+- kind: local
+  path: files/dconf
+  directory: dconf
+- kind: local
+  path: files/tuna-extensions
+  directory: tuna-extensions
+
+build-depends:
+- core/sandbox-tools.bst
+
+depends:
+- tuna/tuna-desktop.bst
+
+variables:
+  strip-binaries: ""
+
+config:
+  install-commands:
+  - install -Dm644 dconf/06-dakota-keybindings "%{install-root}%{sysconfdir}/dconf/db/distro.d/06-dakota-keybindings"
+  - install -Dm644 dconf/08-dakota-extension-defaults "%{install-root}%{sysconfdir}/dconf/db/distro.d/08-dakota-extension-defaults"
+  - install -Dm644 tuna-extensions/zz3-tuna-extensions.gschema.override "%{install-root}%{datadir}/glib-2.0/schemas/zz3-tuna-extensions.gschema.override"

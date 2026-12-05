@@ -14,8 +14,10 @@ name: Build Ohio (Multi-Runner)
 
 on:
   schedule:
-    # Daily, after Dakota's nightly and outside brussels' and tromso's slots.
-    - cron: '30 2 * * *'
+    # Daily at 08:00 UTC, after Dakota's nightly. Tromso (00:30, about
+    # 6 hours) and brussels (16:00) use other slots, so the three
+    # nightlies do not share the org's runners (tuna-os/bst-ci#142).
+    - cron: '0 8 * * *'
   workflow_dispatch:
     inputs:
       push_image:
@@ -148,11 +150,21 @@ jobs:
           OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
           OCI_IMAGE_REVISION: ${{ github.sha }}
           OCI_IMAGE_VERSION: testing
-        run: just export default
+          # Drop the BuildStream cache once the image is checked out: the
+          # podman load and squash do not fit beside it on the runner's disk.
+          EXPORT_DROP_BST_CACHE: '1'
+        run: |
+          df -h /
+          just export default
+          df -h /
 
-      # Export is done; the BuildStream cache does not fit beside chunkify.
+      # The export already dropped the cache; this keeps chunkify safe if it
+      # ever does not.
       - name: Free the BuildStream cache
-        run: sudo rm -rf "${HOME}/.cache/buildstream"
+        run: |
+          sudo rm -rf "${HOME}/.cache/buildstream"
+          sudo podman image prune -f >/dev/null || true
+          df -h /
 
       - name: Chunkify and lint
         env:

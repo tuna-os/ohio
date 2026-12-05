@@ -60,6 +60,8 @@ class Fake:
             jobs = self.s["jobs"].get(int(args[3]), {})
             return json.dumps({"jobs": [{"name": n, "conclusion": c, "completedAt": t}
                                         for n, (c, t) in jobs.items()]})
+        if args[:2] == ["gh", "api"] and args[2].endswith("/commits/testing"):
+            return self.s.get("testing_head", NEW) + "\n"
         if args[:2] == ["gh", "api"]:
             return self.s["compare"].get(args[2].split("/compare/", 1)[1], "diverged") + "\n"
         if args[0] == "skopeo":
@@ -120,8 +122,27 @@ class DecideTests(unittest.TestCase):
         s["jobs"][70] = {ap.MOVE_JOB: ("skipped", ago(20))}
         self.assertEqual(decide(s)[0].action, "promote")
 
+    def test_a_failed_candidate_waits_for_a_newer_soaking_build(self):
+        s = base()
+        s["promote-stable.yml"] = [{"databaseId": 81, "status": "completed", "conclusion": "failure",
+                                    "createdAt": ago(3), "headSha": STABLE,
+                                    "displayTitle": f"Promote {OLD} to stable (dry run)"}] + s["promote-stable.yml"]
+        self.assertEqual(decide(s)[0].action, "wait")
+
+    def test_a_failed_candidate_waits_while_testing_has_moved_on(self):
+        s = base()
+        del s["build-ohio.yml"][0]  # no newer build soaking, but testing is at NEW
+        s["promote-stable.yml"] = [{"databaseId": 81, "status": "completed", "conclusion": "failure",
+                                    "createdAt": ago(3), "headSha": STABLE,
+                                    "displayTitle": f"Promote {OLD} to stable"}] + s["promote-stable.yml"]
+        self.assertEqual(decide(s)[0].action, "wait")
+        s["testing_head"] = OLD  # the candidate is still testing's head: retry once
+        self.assertEqual(decide(s)[0].action, "promote")
+
     def test_stops_after_two_failed_promotions_of_the_candidate(self):
         s = base()
+        del s["build-ohio.yml"][0]  # no newer build soaking
+        s["testing_head"] = OLD
         fail = {"status": "completed", "conclusion": "failure", "createdAt": ago(3), "headSha": STABLE,
                 "displayTitle": f"Promote {OLD} to stable"}
         s["promote-stable.yml"] = [dict(fail, databaseId=81)] + s["promote-stable.yml"]

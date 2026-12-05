@@ -1,0 +1,6 @@
+# GNOME Text Editor, from Flathub, so that plain text has a graphical editor
+# and a default that is not the pre-alpha Letters (which also claims
+# text/plain). tuna-mimeapps.list makes it the text/plain default.
+[Flatpak Preinstall org.gnome.TextEditor]
+Branch=stable
+IsRuntime=false

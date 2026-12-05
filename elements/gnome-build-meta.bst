@@ -26,6 +26,9 @@ config:
     # Ohio: GNOME core without GNOME Shell and Mutter; Tuna Desktop replaces them
     core/meta-gnome-core-shell.bst: tuna/meta-gnome-core-shell.bst
 
+    # Ohio: Orca built with its Spiel backend (default stays Speech Dispatcher)
+    core/orca.bst: tuna/orca.bst
+
     # Override to track bootc ahead of gnome-build-meta upstream (gnome-50 is at v1.12.1)
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical
     gnomeos-deps/bootc.bst: gnomeos-deps/bootc.bst

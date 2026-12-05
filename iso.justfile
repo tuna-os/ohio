@@ -462,6 +462,7 @@ luks-boot-qemu-installed target:
         -monitor "unix:{{luks-qemu-monitor-installed}},server,nowait" \
         -serial "file:{{luks-qemu-serial-installed}}" \
         -device virtio-vga \
+        -audiodev none,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0 \
         -display none \
         -daemonize
     echo "Installed QEMU started (monitor: {{luks-qemu-monitor-installed}})"
@@ -477,11 +478,19 @@ luks-unlock-qemu target:
     #!/usr/bin/bash
     set -euo pipefail
     PASSPHRASE="{{luks-passphrase}}"
+    # Ohio's boot logo flattened onto black: what Plymouth's bgrt theme draws
+    # as its watermark, for luks-unlock.py to find the graphical splash.
+    WATERMARK=$(mktemp --suffix=.ppm)
+    convert files/plymouth/ohio-boot-logo.png -background black -alpha remove -alpha off -depth 8 "ppm:$WATERMARK"
     echo "Unlocking LUKS on installed QEMU VM..."
-    sudo python3 "{{target}}/src/luks-unlock.py" qemu \
+    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" python3 "{{target}}/src/luks-unlock.py" qemu \
         "{{luks-qemu-monitor-installed}}" \
         "$PASSPHRASE" \
         "{{luks-qemu-serial-installed}}"
+    # The installed system booted with `splash`, and the passphrase prompt was
+    # Plymouth's graphical splash with Ohio's watermark (docs/branding.md).
+    sudo python3 "{{target}}/src/luks-unlock.py" splash-check \
+        /tmp/luks-screenshot-plymouth.ppm "{{luks-qemu-serial-installed}}" "$WATERMARK"
 
     # Show key screenshots inline for terminals that support it (Kitty, iTerm2)
     bash "{{target}}/src/show-screenshot.sh" /tmp/luks-screenshot-plymouth.ppm "Plymouth prompt" || true
@@ -530,6 +539,14 @@ plain-test-qemu target installer_channel="stable":
             "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
             "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}"
     fi
+
+# Speech proof on the installed system that plain-test-qemu left running
+# with DESKTOP_PROOF=1 (scripts/spiel-tts-proof.sh): Spiel and both
+# providers, Orca on Spiel (key echo, Say All by marks), and Speech
+# Dispatcher through Spiel. The installed VM has a sound card with a null
+# backend, so the session has a real sink to capture.
+plain-speech-proof target:
+    ./scripts/spiel-tts-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/speech"
 
 # Run fisherman plain (no-encryption) install via SSH into the live QEMU VM.
 plain-install-qemu target:

@@ -34,6 +34,7 @@ concurrency:
 jobs:
   dispatch:
     name: Trigger next branch build
+    if: github.repository != 'tuna-os/ohio'
     runs-on: ubuntu-latest
     permissions:
       actions: write

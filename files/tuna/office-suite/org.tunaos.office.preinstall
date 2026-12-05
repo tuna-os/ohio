@@ -1,0 +1,23 @@
+# The TunaOS office suite (tuna-os/gtk-office-suite), installed once on
+# first boot by flatpak-preinstall.service from FlatPark, the GPG-signed
+# remote the image already carries (/usr/share/flatpak/remotes.d/
+# flatpark.flatpakrepo, from projectbluefin/common). FlatPark publishes the
+# suite on its stable branch; no other configured remote has these ids.
+# A person who uninstalls one keeps it uninstalled: flatpak preinstall
+# never puts back an app that was removed.
+#
+# The suite is pre-alpha (its README), so Ohio adds no mimeapps.list
+# default for it: the desktop files' MimeType lines are its only claim.
+# Plain text, which Letters also claims, defaults to GNOME Text Editor
+# (tuna-mimeapps.list).
+[Flatpak Preinstall org.tunaos.letters]
+Branch=stable
+IsRuntime=false
+
+[Flatpak Preinstall org.tunaos.tables]
+Branch=stable
+IsRuntime=false
+
+[Flatpak Preinstall org.tunaos.decks]
+Branch=stable
+IsRuntime=false

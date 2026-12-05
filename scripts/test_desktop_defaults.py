@@ -2,6 +2,7 @@
 """Regression coverage for shipped desktop defaults and the preinstall probe."""
 
 import ast
+import configparser
 import json
 import os
 from pathlib import Path
@@ -146,6 +147,64 @@ class DesktopDefaultsTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
+class OfficeSuitePreinstallTests(unittest.TestCase):
+    """The TunaOS office suite ships as preinstalled Flatpaks (tuna/office-suite.bst)."""
+
+    SOURCE = ROOT / "files/tuna/office-suite"
+    APPS = ("org.tunaos.letters", "org.tunaos.tables", "org.tunaos.decks")
+
+    def parse(self, path: Path) -> configparser.ConfigParser:
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string(path.read_text())
+        return parser
+
+    def test_preinstall_names_the_three_apps_from_flatpark_stable(self) -> None:
+        parser = self.parse(self.SOURCE / "org.tunaos.office.preinstall")
+        self.assertEqual(
+            parser.sections(), [f"Flatpak Preinstall {app}" for app in self.APPS]
+        )
+        for section in parser.sections():
+            # FlatPark publishes the suite on its stable branch.
+            self.assertEqual(parser[section]["Branch"], "stable")
+            self.assertEqual(parser[section]["IsRuntime"], "false")
+
+    def test_the_suite_comes_from_a_signed_remote_the_image_already_has(self) -> None:
+        # No remote of our own: FlatPark arrives with projectbluefin/common
+        # (bluefin/common.bst), signed, and nothing here may add an
+        # unsigned one.
+        self.assertFalse(list(self.SOURCE.glob("*.flatpakrepo")))
+        self.assertIn("bluefin/common.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+        for repo in ROOT.joinpath("files").rglob("*.flatpakrepo"):
+            self.assertIn("GPGKey=", repo.read_text(), repo)
+
+    def test_text_editor_is_preinstalled_and_the_plain_text_default(self) -> None:
+        editor = self.parse(self.SOURCE / "org.gnome.TextEditor.preinstall")
+        self.assertEqual(editor.sections(), ["Flatpak Preinstall org.gnome.TextEditor"])
+        self.assertEqual(editor["Flatpak Preinstall org.gnome.TextEditor"]["Branch"], "stable")
+        defaults = self.parse(self.SOURCE / "tuna-mimeapps.list")["Default Applications"]
+        self.assertEqual(defaults["text/plain"], "org.gnome.TextEditor.desktop")
+
+    def test_element_installs_the_files_and_is_in_the_image(self) -> None:
+        element = (ROOT / "elements/tuna/office-suite.bst").read_text()
+        for target in (
+            '%{datadir}/flatpak/preinstall.d/org.tunaos.office.preinstall"',
+            '%{datadir}/flatpak/preinstall.d/org.gnome.TextEditor.preinstall"',
+            # Tuna's session is XDG_CURRENT_DESKTOP=Tuna:GNOME, so GIO reads
+            # tuna-mimeapps.list before the generic lists.
+            '%{datadir}/applications/tuna-mimeapps.list"',
+        ):
+            self.assertIn(target, element)
+        deps = (ROOT / "elements/bluefin/deps.bst").read_text()
+        self.assertIn("  - tuna/office-suite.bst\n", deps)
+
+    def test_no_file_type_default_points_at_the_pre_alpha_suite(self) -> None:
+        for path in ROOT.joinpath("files").rglob("*mimeapps.list"):
+            text = path.read_text()
+            for app in self.APPS:
+                self.assertNotIn(app, text, path)
+
+
 class TilingCompatibilityTests(unittest.TestCase):
     def check_metadata(
         self, versions: list[str], uuid: str = "tilingshell@ferrarodomenico.com"

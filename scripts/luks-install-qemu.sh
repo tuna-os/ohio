@@ -39,6 +39,9 @@ COMPOSEFS_JSON=$(jq -n \
 install_qemu_run_fisherman "${RECIPE_TMP}" "luks-recipe.json" "${COMPOSEFS_JSON}"
 
 echo "Patching BLS entries to enable dual serial+VT console..."
+# plymouth.ignore-serial-consoles: with a serial console Plymouth otherwise
+# falls back to text mode, and this test proves the graphical splash and its
+# passphrase prompt. Boot messages still reach the serial log.
 # Expanded by the guest shell, not here.
 # shellcheck disable=SC2016
 $SSH 'sudo bash -c "
@@ -55,7 +58,7 @@ $SSH 'sudo bash -c "
     for entry in \$TMP/loader/entries/*.conf \$TMP/EFI/loader/entries/*.conf; do
         [[ -f \"\$entry\" ]] || continue
         if grep -q \"^options \" \"\$entry\" && ! grep -q \"console=tty0\" \"\$entry\"; then
-            sed -i \"s|^options .*|& console=tty0 console=ttyS0|\" \"\$entry\"
+            sed -i \"s|^options .*|& console=tty0 console=ttyS0 plymouth.ignore-serial-consoles|\" \"\$entry\"
             COUNT=\$((COUNT+1))
             echo \"  patched: \$(basename \$entry)\"
         fi

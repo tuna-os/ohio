@@ -1,0 +1,31 @@
+# Ohio's TunaOS defaults (tuna/branding.bst). Sorted after common's
+# zz0-bluefin-modifications and zz1-bluefin-gdm, so these keys win. Defaults
+# only, no locks: a user's own choice persists.
+
+# TunaOS ships one wallpaper per image and no Bluefin art; Tuna Desktop reads
+# both picture keys (dark under the dark style) and the screensaver key for
+# the lock screen.
+[org.gnome.desktop.background]
+picture-uri='file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'
+picture-options='zoom'
+primary-color='#0069DA'
+secondary-color='#000000'
+
+[org.gnome.desktop.screensaver]
+picture-uri='file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'
+picture-options='zoom'
+
+# Ohio's accent: TunaOS blue (#0069DA, GNOME's 'blue').
+[org.gnome.desktop.interface]
+accent-color='blue'
+
+# Run a Command's Ctrl+Return runs the line in the default terminal, through
+# xdg-terminal-exec (Blueshell).
+[org.gnome.desktop.default-applications.terminal]
+exec='xdg-terminal-exec'
+exec-arg=''
+
+# The dock: common's favourites with Blueshell after Files.
+[org.gnome.shell]
+favorite-apps=['org.mozilla.firefox.desktop', 'org.mozilla.thunderbird.desktop', 'org.gnome.Nautilus.desktop', 'org.tunaos.blueshell.desktop', 'io.github.kolunmi.Bazaar.desktop', 'org.gnome.Software.desktop', 'code.desktop']

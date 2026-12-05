@@ -9,7 +9,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-0-g30197b98dbfe49c2f6b776fe0bd860ae1c173304
+  ref: v1.0.0-beta.4-13-g440418124b8da7baff702511fcd23291fb67c169
 - kind: cargo2
   url: crates:crates
   ref:
@@ -2060,9 +2060,15 @@ environment:
 config:
   build-commands:
   - |
+    # Tuna extension ports (docs/extension-ports.md), once the tracked
+    # source has them.
+    ports=""
+    if grep -q '"crates/extension-ports"' Cargo.toml; then
+      ports="-p tuna-extension-ports"
+    fi
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-      -p tuna-x11-frames -p tuna-greeter
+      -p tuna-x11-frames -p tuna-greeter $ports
 
   install-commands:
   - |
@@ -2086,8 +2092,35 @@ config:
   - install -Dm0644 share/pam.d/tuna-lock "%{install-root}%{sysconfdir}/pam.d/tuna-lock"
   - install -Dm0644 share/pam.d/tuna-lock-fingerprint "%{install-root}%{sysconfdir}/pam.d/tuna-lock-fingerprint"
   - install -Dm0644 LICENSE "%{install-root}%{datadir}/licenses/tuna-desktop/LICENSE"
+  # Extensions (docs/extensions.md): the Extensions window, and the ports
+  # of Dakota's GNOME Shell extensions (docs/extension-ports.md) with the
+  # upstream schemas they read in place, as packaging/arch/PKGBUILD
+  # installs them. Each step is skipped while the tracked source predates it.
+  - |
+    if [ -x target/release/tuna-extensions ]; then
+      install -Dm0755 target/release/tuna-extensions "%{install-root}%{bindir}/tuna-extensions"
+      install -Dm0644 share/applications/org.tuna.Extensions.desktop \
+        "%{install-root}%{datadir}/applications/org.tuna.Extensions.desktop"
+    fi
+    for port in target/release/tuna-ext-*; do
+      [ -x "$port" ] && [ -f "$port" ] || continue
+      install -Dm0755 "$port" "%{install-root}%{prefix}/libexec/tuna-extensions/$(basename "$port")"
+    done
+    for manifest in share/tuna/extensions/*.toml; do
+      [ -e "$manifest" ] || continue
+      install -Dm0644 "$manifest" "%{install-root}%{datadir}/tuna/extensions/$(basename "$manifest")"
+    done
+    for schema in share/tuna/extensions/schemas/*.gschema.xml; do
+      [ -e "$schema" ] || continue
+      install -Dm0644 "$schema" "%{install-root}%{datadir}/tuna/extensions/schemas/$(basename "$schema")"
+    done
 
 public:
   bst:
     integration-commands:
     - glib-compile-schemas %{datadir}/glib-2.0/schemas
+    # The ports' private schema directory (docs/extension-ports.md).
+    - |
+      if [ -d %{datadir}/tuna/extensions/schemas ]; then
+        glib-compile-schemas --strict %{datadir}/tuna/extensions/schemas
+      fi

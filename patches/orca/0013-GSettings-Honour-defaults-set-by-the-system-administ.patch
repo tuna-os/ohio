@@ -1,0 +1,62 @@
+From 9c8b136dbabf3f789645ba25798e3081f1c905ad Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Sat, 5 Dec 2026 02:30:00 +0000
+Subject: [PATCH] GSettings: Honour defaults set by the system administrator
+
+Orca reads a setting only if it is a user value, at the app, profile, or
+default profile layer, and otherwise uses the default in its own code.
+GSettings reports a value from a dconf system database, or from a schema
+override, as the key's default value instead, so a distribution or an
+administrator could not change any of Orca's defaults, such as the speech
+system.
+
+So add a last layer: if the default profile's key has a default value
+that differs from the schema's own, use it. With no administrator
+default, lookups behave as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/orca/gsettings_registry.py | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/orca/gsettings_registry.py b/src/orca/gsettings_registry.py
+index 710a0ff..767aa40 100644
+--- a/src/orca/gsettings_registry.py
++++ b/src/orca/gsettings_registry.py
+@@ -945,6 +945,16 @@ class GSettingsSchemaHandle:
+         path = self._build_app_path(app_name, profile, sub_path)
+         return self._get_for_path(path)
+ 
++    @staticmethod
++    def _has_administrator_default(gs: Gio.Settings, key: str) -> bool:
++        """Returns True if the default value of key differs from the schema's own."""
++
++        default = gs.get_default_value(key)
++        if default is None:
++            return False
++        schema = gs.props.settings_schema
++        return not default.equal(schema.get_key(key).get_default_value())
++
+     def _layered_get(
+         self,
+         key: str,
+@@ -991,6 +1001,16 @@ class GSettingsSchemaHandle:
+                 return value
+             checked.append("profile:default")
+ 
++        # Layer 4: A default the system administrator set for the default
++        # profile, in a dconf system database or a schema override. GSettings
++        # reports it as the key's default value, not as a user value.
++        gs = self.get_for_profile("default", sub_path)
++        if gs is not None and self._has_administrator_default(gs, key):
++            value = extractor(gs, key)
++            _log_schema_handle(suffix, key, value, "", "administrator default", tuple(checked))
++            return value
++        checked.append("administrator default")
++
+         tokens = [
+             "GSETTINGS SCHEMA HANDLE:",
+             suffix,
+-- 
+2.47.3
+
