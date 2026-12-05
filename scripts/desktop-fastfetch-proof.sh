@@ -85,9 +85,14 @@ for attempt in $(seq 1 24); do
     # In CI QEMU runs under sudo, so the dump belongs to root.
     [ -r "${WORK}/shot.ppm" ] || sudo chown "$(id -u):$(id -g)" "${WORK}/shot.ppm"
     convert "${WORK}/shot.ppm" "$OUT"
+    # Blueshell follows the light style: small grey text on white that
+    # tesseract misses at screen size (it never read the sentinel in run
+    # 47462331202). Read a greyscale copy at 3x as well; the dark VTE window
+    # reads either way.
+    convert "$OUT" -colorspace gray -resize 300% -sharpen 0x1 "${WORK}/ocr.png"
     # tesseract reads identical pixels differently between runs: re-read first.
     for _ in 1 2 3; do
-        tesseract "$OUT" stdout 2>/dev/null > "${WORK}/ocr.txt" || true
+        { tesseract "$OUT" stdout; tesseract "${WORK}/ocr.png" stdout; } 2>/dev/null > "${WORK}/ocr.txt" || true
         if bash "$HERE/fastfetch-ocr-match.sh" "${WORK}/ocr.txt"; then
             echo "fastfetch read back from the desktop (attempt ${attempt})"
             if [ "$BLUESHELL" = 1 ]; then
