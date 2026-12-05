@@ -17,6 +17,7 @@ on:
     # hour), so a paths filter cannot block a merge.
     paths:
       - 'ohio/**'
+      - 'scripts/branding-proof.sh'
       - 'iso.justfile'
       - 'scripts/lib-install-qemu.sh'
       - 'scripts/plain-install-qemu.sh'
@@ -65,6 +66,10 @@ concurrency:
 
 env:
   TARGET: ohio
+  # scripts/branding-proof.sh: a pull request installs the committed
+  # payload_ref (:testing), which carries Ohio's branding only once the PR
+  # that adds it has merged; every other run requires it.
+  OHIO_BRANDING_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}
 
 jobs:
   plain-e2e:
@@ -199,6 +204,20 @@ jobs:
 
           rm -f "$B64_FILE"
           echo "final_url=https://raw.githubusercontent.com/${REPO}/ci-screenshots/${PATH_IN_REPO}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload desktop and branding proof
+        # The bare desktop with its wallpaper, Blueshell running fastfetch,
+        # and the branding proof's log (scripts/branding-proof.sh).
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-desktop-${{ matrix.installer_channel }}
+          path: |
+            output/desktop-wallpaper.png
+            output/desktop-fastfetch.png
+            output/branding-proof.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Publish the verified desktop for README.md
         # Only a passing run off a pull request updates the README's evidence.

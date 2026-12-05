@@ -30,6 +30,7 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 - **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` builds GNOME's core without them, and `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch. [track-tuna-desktop](.github/workflows/track-tuna-desktop.yml) bumps it.
 - **The login screen is Tuna's greeter on GDM's daemon** (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.
 - **First-boot setup is GNOME Initial Setup, hosted by Tuna.** A fresh install with no account starts it in Tuna's restricted `--initial-setup` mode.
+- **TunaOS wallpaper, fastfetch and accent, and Blueshell as the terminal.** No Bluefin art or fastfetch; Blueshell replaces Ghostty everywhere a terminal opens ([docs/branding.md](docs/branding.md)).
 - **TunaOS branding.** The mark is the Noto Emoji fish with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
 - **Kernel fix.** Ohio's kernel carries the mainline btrfs fs-verity fix that 7.3.7 lacks (`patches/linux/`).
 - **No GNOME Shell extensions.** There is no shell to run them in.
