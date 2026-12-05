@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-96-gb8a7f67728817db0044772ea979896f10f545e2e
+  ref: v2026.11-104-g53ad3e9974593d32829000f798d4e55a318a6ede
 # Dakota uses Ghostty as primary terminal: enable dual-theme to track GNOME Dark/Light style.
 # Drop this patch once common ships dual-theme by default.
 - kind: patch
@@ -21,8 +21,6 @@ sources:
   url: github:projectbluefin/branding/
   path: bluefin-branding
   ref: f5213ca61615bb79a8315fc4c5378a80ca93922e
-- kind: local
-  path: files/wallpaper-month
 # Ohio's TunaOS branding replaces Bluefin's logos (files/tuna/branding/README.md).
 - kind: local
   path: files/tuna/branding
@@ -63,8 +61,6 @@ config:
     #   - install -Dm644 -t "%{install-root}%{sysconfdir}/" etc/*
     #   - install -Dm644 -t "%{install-root}%{sysconfdir}/" etc/*
   - |
-    sed -i "s#file:///usr/share/backgrounds/bluefin/12-bluefin.xml#file:///var/lib/ublue-os/current-bluefin.xml#g" "system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override"
-
     # The /var/home/linuxbrew spelling breaks Homebrew's bottle-prefix
     # detection on Dakota's real /home; common respelled everything to
     # /home/linuxbrew in projectbluefin/common#997. Guard against the bad
@@ -129,10 +125,6 @@ config:
     install -Dm644 ohio-branding/ohio-gdm-wordmark.svg "%{install-root}%{datadir}/pixmaps/ohio-gdm-wordmark.svg"
     # GNOME OS boot logo
     install -Dm644 ohio-branding/ohio-boot-logo.png "%{install-root}%{datadir}/pixmaps/gnome-boot-logo.png"
-    install -Dm755 bluefin-wallpaper-month-sync "%{install-root}%{prefix}/libexec/bluefin-wallpaper-month-sync"
-    install -Dm644 bluefin-wallpaper-month.service "%{install-root}%{prefix}/lib/systemd/system/bluefin-wallpaper-month.service"
-    mkdir -p "%{install-root}%{prefix}/lib/systemd/system/multi-user.target.wants"
-    ln -sfn ../bluefin-wallpaper-month.service "%{install-root}%{prefix}/lib/systemd/system/multi-user.target.wants/bluefin-wallpaper-month.service"
 
     # Create dconf profile so the distro system database is read
     mkdir -p "%{install-root}%{sysconfdir}/dconf/profile"
@@ -140,6 +132,20 @@ config:
 
     # Match Bluefin/Fedora's login-screen schema default; GDM positions it bottom-center.
     printf "[org.gnome.login-screen]\nlogo='%{datadir}/pixmaps/ohio-gdm-wordmark.svg'\n" > "%{install-root}%{datadir}/glib-2.0/schemas/zz1-bluefin-gdm.gschema.override"
+
+    # Ohio's fastfetch is TunaOS's (tuna/branding.bst): plain fastfetch reads
+    # /etc/xdg/fastfetch after the user's own config. common's aliases run
+    # Bluefin's config and logos with --config, which hides both, so drop
+    # them, their wrapper and Bluefin's fastfetch configs.
+    rm -f "%{install-root}%{sysconfdir}/profile.d/ublue-fastfetch.sh" \
+      "%{install-root}%{datadir}/fish/vendor_conf.d/ublue-fastfetch.fish" \
+      "%{install-root}%{bindir}/ublue-fastfetch" \
+      "%{install-root}%{bindir}/ublue-bling-fastfetch" \
+      "%{install-root}%{sysconfdir}/ublue-os/fastfetch.json" \
+      "%{install-root}%{datadir}/ublue-os/fastfetch.jsonc"
+    # Ohio has one terminal, Blueshell; tuna/branding.bst lists it for the
+    # GNOME desktop name in place of common's Ptyxis and Ghostty.
+    rm -f "%{install-root}%{datadir}/xdg-terminal-exec/gnome-xdg-terminals.list"
 
     # Dakota is a fresh BuildStream image — users never migrate from legacy-rechunk.
     # Remove the rechunker-group-fix migration aid that common ships for Bluefin/LTS.

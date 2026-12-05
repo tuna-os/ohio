@@ -66,8 +66,15 @@ class LiveIsoInvariants(unittest.TestCase):
         body = text(SRC / "configure-live.sh")
         self.assertIn('<action id="org.tunaos.Installer.install">', body)
         self.assertIn("/usr/local/bin/fisherman</annotate>", body)
-        self.assertIn('ln -sf "${FISHERMAN_BIN}" /usr/local/bin/fisherman', body)
-        self.assertIn("/current/active/files/bin/fisherman", body)
+        # fisherman is the checksum-pinned release the Containerfile stages,
+        # not the GNOME installer Flatpak's bundled copy, which cannot install
+        # from media-input.json.
+        self.assertIn('tar -xzf /tmp/fisherman.tar.gz -C "$(readlink -m /usr/local/bin)" fisherman', body)
+        self.assertIn("/usr/local/bin/fisherman --version", body)
+        self.assertNotIn("/current/active/files/bin/fisherman", body)
+        containerfile = text(ROOT / "ohio/Containerfile")
+        self.assertIn('sha256sum -c -', containerfile)
+        self.assertIn("COPY --from=fisherman-release /fisherman.tar.gz /tmp/fisherman.tar.gz", containerfile)
 
     def test_installer_starts_with_the_tuna_session(self):
         body = text(SRC / "configure-live.sh")
@@ -112,8 +119,26 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertLess(body.index("- name: Sign ISO"), body.index("- name: Publish dated ISO objects"))
         self.assertLess(body.index("- name: Boot verification"), body.index("- name: Publish dated ISO objects"))
 
+    def test_iso_signer_requirements_are_hash_pinned(self):
+        # build-iso.yml installs the signer in the job that holds the OIDC
+        # token and the R2 keys. A --hash on every requirement makes pip refuse
+        # any file, and any dependency, that this file does not list.
+        body = text(ROOT / ".github/requirements-sigstore.txt").replace("\\\n", " ")
+        reqs = [line for line in body.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertTrue(reqs)
+        for req in reqs:
+            self.assertRegex(req, r"^[A-Za-z0-9_.-]+==\S+( +--hash=sha256:[0-9a-f]{64})+$")
+        self.assertIn("-r .github/requirements-sigstore.txt", text(WORKFLOWS / "build-iso.yml"))
+
     def test_workflow_actions_are_pinned(self):
-        for name in ("build-iso.yml", "test-plain-install.yml", "test-luks-install.yml"):
+        # Every workflow Ohio runs. The Dakota workflows it keeps disabled use
+        # projectbluefin's managed @v1 tags and are left to upstream merges.
+        for name in ("build-iso.yml", "build-ohio.yml", "nightly-next-build.yml",
+                     "promote-stable.yml", "rollback-stable.yml",
+                     "test-luks-install.yml", "test-plain-install.yml",
+                     "track-bst-sources.yml", "track-next-junctions.yml",
+                     "track-tuna-desktop.yml", "validate-renovate.yml",
+                     "vulnerability-scan.yml"):
             for match in re.finditer(r"uses:\s*([^\s#]+)", text(WORKFLOWS / name)):
                 ref = match.group(1)
                 if ref.startswith("./"):

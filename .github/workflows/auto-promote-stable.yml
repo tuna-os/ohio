@@ -1,0 +1,85 @@
+name: Auto-promote testing to stable
+
+# Promotes a soaked, green testing build to ghcr.io/tuna-os/ohio:stable with
+# no person in the loop. The owner gave standing approval for this.
+#
+#   build-ohio.yml on testing completes ──┐
+#   every 4 hours ────────────────────────┼─► scripts/auto_promote.py ─► promote-stable.yml (dry_run=false)
+#   manual dispatch (dry_run) ────────────┘
+#
+# scripts/auto_promote.py only selects the candidate: the newest signed
+# testing build whose sign_final finished at least 12 h ago, whose digest is
+# not :stable and that is ahead of :stable. It waits while a promotion or a
+# rollback runs, pauses after a rollback until a person promotes by hand, and
+# stops after two failed promotions of one commit.
+#
+# promote-stable.yml then does all of the checking, unchanged: the cosign
+# signature, no move backwards, and the three gates (live ISO, plain install,
+# LUKS install) on the exact digest, before skopeo moves :stable and the
+# stable ISO is published. A failed gate moves nothing. rollback-stable.yml
+# is untouched and still moves :stable back by hand.
+#
+# GITHUB_TOKEN may dispatch a workflow, so no other token is needed. The
+# schedule only re-runs the decision (seconds): a build that finishes late
+# still gets promoted within 4 h of its 12 h soak ending. Kill switch:
+# repository variable OHIO_AUTO_PROMOTE=off.
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] only a trigger: reads nothing from the triggering run and checks out testing
+    workflows: ["Build Ohio (Multi-Runner)"]
+    types: [completed]
+    branches: [testing]
+  schedule:
+    - cron: '20 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Decide, then dispatch promote-stable.yml as a dry run (gates only, no tag moves)'
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ohio-auto-promote
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Decide and dispatch
+    if: github.repository == 'tuna-os/ohio' && vars.OHIO_AUTO_PROMOTE != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write # dispatch promote-stable.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: testing
+          persist-credentials: false
+          sparse-checkout: scripts/auto_promote.py
+          sparse-checkout-cone-mode: false
+
+      - name: Install skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/auto_promote.py
+
+      - name: Dispatch promote-stable.yml
+        if: steps.decide.outputs.action == 'promote'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.decide.outputs.sha }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad candidate '${SHA}'"; exit 1; }
+          gh workflow run promote-stable.yml --repo "$GITHUB_REPOSITORY" --ref testing \
+            -f target_sha="$SHA" -f dry_run="$DRY_RUN"
+          echo "- dispatched promote-stable.yml for \`${SHA}\` (dry_run=${DRY_RUN}): $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/promote-stable.yml" >> "$GITHUB_STEP_SUMMARY"

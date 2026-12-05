@@ -478,11 +478,19 @@ luks-unlock-qemu target:
     #!/usr/bin/bash
     set -euo pipefail
     PASSPHRASE="{{luks-passphrase}}"
+    # Ohio's boot logo flattened onto black: what Plymouth's bgrt theme draws
+    # as its watermark, for luks-unlock.py to find the graphical splash.
+    WATERMARK=$(mktemp --suffix=.ppm)
+    convert files/plymouth/ohio-boot-logo.png -background black -alpha remove -alpha off -depth 8 "ppm:$WATERMARK"
     echo "Unlocking LUKS on installed QEMU VM..."
-    sudo python3 "{{target}}/src/luks-unlock.py" qemu \
+    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" python3 "{{target}}/src/luks-unlock.py" qemu \
         "{{luks-qemu-monitor-installed}}" \
         "$PASSPHRASE" \
         "{{luks-qemu-serial-installed}}"
+    # The installed system booted with `splash`, and the passphrase prompt was
+    # Plymouth's graphical splash with Ohio's watermark (docs/branding.md).
+    sudo python3 "{{target}}/src/luks-unlock.py" splash-check \
+        /tmp/luks-screenshot-plymouth.ppm "{{luks-qemu-serial-installed}}" "$WATERMARK"
 
     # Show key screenshots inline for terminals that support it (Kitty, iTerm2)
     bash "{{target}}/src/show-screenshot.sh" /tmp/luks-screenshot-plymouth.ppm "Plymouth prompt" || true
@@ -552,3 +560,10 @@ plain-wait-boot target:
         "{{plain-qemu-monitor-installed}}" "/tmp/plain-screenshot-final.ppm" \
         "{{plain-qemu-serial-installed}}"
     bash "{{target}}/src/show-screenshot.sh" /tmp/plain-screenshot-final.ppm "Installed boot (plain)" || true
+
+# System proof on the installed system that plain-test-qemu left running
+# with DESKTOP_PROOF=1 (scripts/system-proof.sh): LocalSearch activation,
+# GeoClue's Tuna agent, NetworkManager's plugins, the initramfs's microcode,
+# mei_gsc_proxy and regulatory.db, pam_oo7's logging and the default fonts.
+plain-system-proof target:
+    ./scripts/system-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/system-proof.log"

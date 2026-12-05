@@ -27,11 +27,19 @@ environment:
   VENDOR_NAME: "TunaOS"
   VENDOR_URL: "https://tunaos.org"
   HOME_URL: "https://github.com/tuna-os/ohio"
-  DOCUMENTATION_URL: "https://docs.projectbluefin.io"
+  DOCUMENTATION_URL: "https://tunaos.org/docs"
   SUPPORT_URL: "https://github.com/tuna-os/ohio/issues"
   BUG_SUPPORT_URL: "https://github.com/tuna-os/ohio/issues"
   CODE_NAME: "Ohio"
   ID: "ohio"
+  # TunaOS's identity contract (tuna-os/tunaOS docs/BRANDING.md): LOGO is
+  # the project id (tuna/branding.bst installs Ohio's mark under it),
+  # ANSI_COLOR is Ohio's accent #0069DA, and CPE_NAME is
+  # cpe:/o:<cpe_vendor>:<image name>-<project id>.
+  LOGO: "tunaos"
+  ANSI_COLOR: "38;2;0;105;218"
+  CPE_VENDOR: "jamesreilly"
+  PROJECT_ID: "tunaos"
 
 config:
   build-commands:
@@ -49,7 +57,9 @@ config:
       HOME_URL="${HOME_URL}"
       DOCUMENTATION_URL="${DOCUMENTATION_URL}"
       SUPPORT_URL="${SUPPORT_URL}"
-      LOGO=img-logo-icon
+      LOGO=${LOGO}
+      ANSI_COLOR="${ANSI_COLOR}"
+      CPE_NAME="cpe:/o:${CPE_VENDOR}:${IMAGE_NAME}-${PROJECT_ID}"
       DEFAULT_HOSTNAME="ohio"
       IMAGE_ID="${IMAGE_NAME}"
       IMAGE_NAME="${IMAGE_NAME}"
@@ -64,9 +74,9 @@ config:
 
     - |
       case "${IMAGE_NAME}" in
-        *-nvidia-gaming) variant="Bluefin NVIDIA gaming" ;;
-        *-nvidia) variant="Bluefin NVIDIA" ;;
-        *-gaming) variant="Bluefin gaming" ;;
+        *-nvidia-gaming) variant="NVIDIA gaming" ;;
+        *-nvidia) variant="NVIDIA" ;;
+        *-gaming) variant="gaming" ;;
         *) variant="" ;;
       esac
       if [ -n "${variant}" ]; then

@@ -79,7 +79,6 @@ class SelectionTests(unittest.TestCase):
         for kernel, _, _ in updater.KERNELS:
             self.assertIn("NVIDIA build", items[kernel]["note"])
         self.assertIn("bluefin/brew-tarball.bst", items)
-        self.assertIn("bluefin/wallpapers.bst", items)
         self.assertEqual(items["bluefin/shell-extensions/gradia-capture.bst"]["note"],
                          "review: unreleased branch head")
         for element in items:

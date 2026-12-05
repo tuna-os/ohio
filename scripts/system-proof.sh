@@ -1,0 +1,141 @@
+#!/usr/bin/bash
+# System proof on the installed system that plain-test-qemu left running
+# with DESKTOP_PROOF=1, logged in to Tuna automatically. It covers fixes
+# found on real hardware (an Intel Meteor Lake laptop) that a VM can still
+# show:
+#
+#   - LocalSearch: D-Bus activation of org.freedesktop.Tracker3.Miner.Files
+#     answers, rather than timing out after 120 s;
+#   - GeoClue admits Tuna's shell as its location agent;
+#   - NetworkManager loads every device plugin (no "undefined symbol");
+#   - the initramfs carries early CPU microcode, mei_gsc_proxy and the
+#     wireless regulatory database, and the kernel loaded regulatory.db;
+#   - pam_oo7 logs nothing about the password when gdm-password
+#     authenticates (scripts/pam-auth-check.py runs that stack);
+#   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
+#     fonts.
+#
+#   system-proof.sh <ssh_port> <user> <password> <log>
+#
+# OHIO_SYSTEM_PROOF=optional skips it, with a warning, when the installed
+# payload predates these fixes (a pull request installs :testing).
+# Needs sshpass on the host; the user has passwordless sudo
+# (desktop-proof-prepare.sh).
+set -euo pipefail
+
+PORT=${1:?}; USER_NAME=${2:?}; PASSWORD=${3:?}; LOG=${4:?}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+      -o ConnectTimeout=5 -o PreferredAuthentications=password)
+SSH=(sshpass -p "$PASSWORD" ssh "${OPTS[@]}" -p "$PORT" "${USER_NAME}@127.0.0.1")
+mkdir -p "$(dirname "$LOG")"
+
+for _ in $(seq 1 60); do
+    "${SSH[@]}" true 2>/dev/null && break
+    sleep 5
+done
+
+if ! "${SSH[@]}" test -e /usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "::warning::the installed payload predates the system fixes; system proof skipped" | tee "$LOG"
+        exit 0
+    fi
+fi
+
+for helper in initramfs-list.py pam-auth-check.py; do
+    sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
+done
+
+# shellcheck disable=SC2016 # expanded by the guest shell
+"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+set -uo pipefail
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+fails=0
+ok() { echo "  ok: $*"; }
+fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
+journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }
+
+echo "LocalSearch"
+start=$(date +%s)
+if timeout 60 gdbus call --session --dest org.freedesktop.Tracker3.Miner.Files \
+        --object-path /org/freedesktop/Tracker3/Miner/Files \
+        --method org.freedesktop.DBus.Peer.Ping >/dev/null; then
+    ok "org.freedesktop.Tracker3.Miner.Files answered in $(( $(date +%s) - start )) s"
+else
+    fail "org.freedesktop.Tracker3.Miner.Files did not answer within 60 s"
+    systemctl --user status localsearch-3.service --no-pager 2>&1 | sed 's/^/    | /'
+fi
+state=$(systemctl --user is-active localsearch-3.service)
+if [ "$state" = active ]; then ok "localsearch-3.service is active"; else fail "localsearch-3.service is $state"; fi
+
+echo "GeoClue"
+for _ in $(seq 1 12); do
+    journal | grep -q 'location agent \(not \)\?registered' && break
+    sleep 5
+done
+agent=$(journal | grep 'tuna-shell-gtk: location agent' | tail -1)
+case "$agent" in
+    *"location agent registered: tuna-shell"*) ok "$agent" ;;
+    *) fail "tuna-shell is not GeoClue's agent: ${agent:-no registration logged}"
+       grep -rh '^whitelist' /etc/geoclue/geoclue.conf /etc/geoclue/conf.d/ 2>&1 | sed 's/^/    | /' ;;
+esac
+
+echo "NetworkManager"
+plugins=$(journal -u NetworkManager.service | grep -E 'Loaded device plugin|failed to load plugin')
+printf '%s\n' "$plugins" | sed 's/^/    | /'
+if printf '%s\n' "$plugins" | grep -q 'failed to load plugin'; then fail "a NetworkManager plugin failed to load"; fi
+if journal -u NetworkManager.service | grep -q 'undefined symbol'; then fail "NetworkManager logged an undefined symbol"; fi
+for factory in NMWwanFactory NMBluezManager; do
+    if printf '%s\n' "$plugins" | grep -q "Loaded device plugin: $factory"; then ok "loaded $factory"; else fail "$factory did not load"; fi
+done
+
+echo "Initramfs"
+kver=$(uname -r)
+listing=$(python3 -I /var/tmp/initramfs-list.py "/usr/lib/modules/$kver/initramfs.img")
+first=$(printf '%s\n' "$listing" | sed -n '/^# segment 1 /,/^# segment 2 /p')
+for f in kernel/x86/microcode/GenuineIntel.bin kernel/x86/microcode/AuthenticAMD.bin; do
+    if printf '%s\n' "$first" | grep -qx "$f"; then ok "early microcode: $f"; else fail "no $f in the initramfs's uncompressed first archive"; fi
+done
+for pattern in '/mei_gsc_proxy\.ko' 'usr/lib/firmware/regulatory\.db' 'usr/lib/firmware/regulatory\.db\.p7s'; do
+    hit=$(printf '%s\n' "$listing" | grep -E "$pattern" | head -1)
+    if [ -n "$hit" ]; then ok "initramfs has $hit"; else fail "initramfs has no ${pattern//\\/}"; fi
+done
+if sudo -n journalctl -k -b --no-pager -o cat | grep -q 'failed to load regulatory.db'; then
+    fail "the kernel could not load regulatory.db"
+else
+    ok "the kernel loaded regulatory.db"
+fi
+
+echo "pam_oo7"
+grep -q 'pam_oo7.so' /etc/pam.d/gdm-password && ok "gdm-password runs pam_oo7" || fail "gdm-password has no pam_oo7"
+since=$(date '+%Y-%m-%d %H:%M:%S')
+sleep 1
+sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-password "$USER_NAME" "$PASSWORD" | sed 's/^/    | /'
+[ "${PIPESTATUS[0]}" = 0 ] && ok "gdm-password authenticated $USER_NAME" || fail "gdm-password did not authenticate $USER_NAME"
+sleep 2
+leak=$(journal | grep -E 'PAM_AUTHTOK|authentication token of length|password of length|old=[0-9]+ bytes' || true)
+if [ -n "$leak" ]; then
+    fail "the journal mentions the password:"
+    printf '%s\n' "$leak" | sed 's/^/    | /'
+else
+    ok "no PAM_AUTHTOK or password length in this boot's journal"
+fi
+sudo -n journalctl --since "$since" --no-pager -o cat | grep -i oo7 | sed 's/^/    | /' || true
+
+echo "Fonts"
+for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwaita Mono"; do
+    generic=${pair%%:*}; want=${pair#*:}
+    got=$(fc-match -f '%{family[0]}' "$generic")
+    if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
+done
+
+echo "${fails} failure(s)"
+[ "$fails" = 0 ]
+GUEST
+cat "$LOG"
+if [ "$status" != 0 ]; then
+    echo "OHIO_SYSTEM_PROOF_FAIL" >&2
+    exit 1
+fi
+echo "OHIO_SYSTEM_PROOF_PASS"

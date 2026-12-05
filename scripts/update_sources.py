@@ -30,6 +30,8 @@ TRACKED = [
     ("bluefin/shell-extensions/blur-my-shell.bst", "blur-my-shell extension", ""),
     ("bluefin/shell-extensions/dash-to-dock.bst", "dash-to-dock extension", ""),
     ("bluefin/shell-extensions/gsconnect.bst", "gsconnect extension", ""),
+    # Ohio: the same GSConnect source, built without GNOME Shell for its daemon.
+    ("tuna/gsconnect.bst", "gsconnect daemon", ""),
     ("bluefin/shell-extensions/custom-command-menu.bst", "custom-command-menu extension", ""),
     ("bluefin/efibootmgr.bst", "efibootmgr", ""),
     ("bluefin/shell-extensions/caffeine.bst", "caffeine extension", ""),
@@ -65,7 +67,6 @@ TRACKED = [
      "review: unreleased branch head; bluefin-bling layout changes break the install"),
     # Despite its name this is a docker source, not a release tarball.
     ("bluefin/brew-tarball.bst", "brew-tarball", ""),
-    ("bluefin/wallpapers.bst", "wallpapers", ""),
     # Same git source and track pattern as core/linux-fdsdk.bst, so both move
     # to the same stable tag on the same run.
     ("bluefin/hyperv-daemons.bst", "Hyper-V daemons",
@@ -173,6 +174,19 @@ PINNED = {
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
+    # Override of gnome-build-meta's element, kept until the junction moves
+    # past commit 8a89846d (see the element's header).
+    "gnomeos-deps/thermald.bst": "fixes a renamed upstream tag; drop it, not update it, once the junction moves",
+    # Ohio's TunaOS branding and terminal (docs/branding.md).
+    "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
+                         "a new wallpaper is a branding decision",
+    "tuna/blueshell.bst": "Blueshell's last release predates its app id: a bump picks a "
+                          "ptyxis-port commit whose CI passed, then "
+                          "files/scripts/generate_blueshell_sources.py re-pins its Zig graph",
+    "tuna/blueshell-zig.bst": "moves only with tuna/blueshell.bst, through "
+                              "files/scripts/generate_blueshell_sources.py",
+    "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
+                                    "core/gnome-shell.bst builds: move it with each junction bump",
     "tuna/spiel/piper-voice-en-us-ljspeech-high.bst": "a new voice revision changes what users hear, "
     "and its MODEL_CARD licence chain has to be checked again (piper1-gpl docs/COMMERCIAL_USE.md)",
 }

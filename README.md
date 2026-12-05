@@ -30,9 +30,16 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 - **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` builds GNOME's core without them, and `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch. [track-tuna-desktop](.github/workflows/track-tuna-desktop.yml) bumps it.
 - **The login screen is Tuna's greeter on GDM's daemon** (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.
 - **First-boot setup is GNOME Initial Setup, hosted by Tuna.** A fresh install with no account starts it in Tuna's restricted `--initial-setup` mode.
+- **TunaOS wallpaper, fastfetch and accent, and Blueshell as the terminal.** No Bluefin art or fastfetch; Blueshell replaces Ghostty everywhere a terminal opens ([docs/branding.md](docs/branding.md)).
 - **TunaOS branding.** The mark is the Noto Emoji fish with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
 - **Kernel fix.** Ohio's kernel carries the mainline btrfs fs-verity fix that 7.3.7 lacks (`patches/linux/`).
-- **No GNOME Shell extensions.** There is no shell to run them in.
+- **Tuna extensions in place of GNOME Shell extensions.** There is no GNOME Shell to run Dakota's extensions in, so they stay out of the image. Their behaviour comes from Tuna Desktop instead ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)):
+  - Caffeine, AppIndicator, fuzzy app search, Bazaar, Gradia and the audio device hider and renamer are built into Tuna's shell.
+  - Dash to Dock, Blur my Shell and Tiling Shell are native Tuna features.
+  - GSConnect, Custom Command Menu and BudsLink run as Tuna extensions and are on by default, as in Dakota.
+  - Tailscale, Sync Folder Toggle and Power Status Color are Tuna extensions too. Turn them on in Extensions.
+
+  `elements/tuna/extension-defaults.bst` sets these defaults and keeps Dakota's dconf keyfiles. `elements/tuna/gsconnect.bst` ships GSConnect's daemon without GNOME Shell.
 - **Speech through Spiel, with a Piper voice.** [Spiel](https://project-spiel.org/) and its eSpeak NG and Piper (libpiper) providers ship as system D-Bus services, from Tuna's forks, with one high-quality English Piper voice, `en_US-ljspeech-high` (public domain, pinned with its `MODEL_CARD`). Orca, with tuna-os/orca-spiel's Spiel-parity patches, speaks through Spiel with eSpeak NG by default; Speech Dispatcher's default module is Spiel too (speechd-spiel), so `spd-say` and read-aloud apps get Piper. Switch Orca back to Speech Dispatcher in its Preferences. [docs/speech.md](docs/speech.md) covers the defaults, adding voices and the licences.
 
 ## Status

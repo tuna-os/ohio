@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<!-- Ohio's TunaOS wallpaper in GNOME Settings' Appearance page
+     (tuna/branding.bst). One image for both styles, as TunaOS ships it. -->
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>Ohio</name>
+    <filename>/usr/share/backgrounds/tunaos/tunaos-default.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/tunaos/tunaos-default.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#0069DA</pcolor>
+    <scolor>#000000</scolor>
+  </wallpaper>
+</wallpapers>
