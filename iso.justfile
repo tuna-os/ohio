@@ -462,6 +462,7 @@ luks-boot-qemu-installed target:
         -monitor "unix:{{luks-qemu-monitor-installed}},server,nowait" \
         -serial "file:{{luks-qemu-serial-installed}}" \
         -device virtio-vga \
+        -audiodev none,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0 \
         -display none \
         -daemonize
     echo "Installed QEMU started (monitor: {{luks-qemu-monitor-installed}})"
@@ -538,6 +539,14 @@ plain-test-qemu target installer_channel="stable":
             "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
             "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}"
     fi
+
+# Speech proof on the installed system that plain-test-qemu left running
+# with DESKTOP_PROOF=1 (scripts/spiel-tts-proof.sh): Spiel and both
+# providers, Orca on Spiel (key echo, Say All by marks), and Speech
+# Dispatcher through Spiel. The installed VM has a sound card with a null
+# backend, so the session has a real sink to capture.
+plain-speech-proof target:
+    ./scripts/spiel-tts-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/speech"
 
 # Run fisherman plain (no-encryption) install via SSH into the live QEMU VM.
 plain-install-qemu target:

@@ -44,6 +44,22 @@ TRACKED = [
     ("bluefin/uutils-coreutils.bst", "uutils-coreutils", "review: core system component"),
     # Ohio: Tuna Desktop follows its main branch (cargo2 crates re-tracked).
     ("tuna/tuna-desktop.bst", "tuna-desktop", "review: unreleased branch head"),
+    # Spiel speech stack (docs/speech.md).
+    ("tuna/orca.bst", "Orca (Spiel-parity patches)",
+     "review: gnome-51 branch head; patches/orca comes from tuna-os/orca-spiel"),
+    # Spiel's tuna-os forks move together, on their +tunaN tags.
+    ("tuna/spiel/libspiel.bst", "libspiel (tuna-os fork)",
+     "review: move with libspeechprovider and speech-provider-espeak"),
+    ("tuna/spiel/libspeechprovider.bst", "libspeechprovider (tuna-os fork)",
+     "review: move with libspiel and speech-provider-espeak"),
+    ("tuna/spiel/speech-provider-espeak.bst", "speech-provider-espeak (tuna-os fork)",
+     "review: move with libspiel and libspeechprovider; cargo2 crates re-tracked"),
+    ("tuna/spiel/libpiper.bst", "libpiper (piper1-gpl)",
+     "review: the eSpeak NG and open_jtalk commits and the ONNX Runtime package "
+     "must match the new libpiper/CMakeLists.txt"),
+    ("tuna/spiel/speech-provider-piper.bst", "speech-provider-piper (tuna-os libpiper port)",
+     "review: unreleased branch head; cargo2 crates re-tracked"),
+    ("tuna/spiel/speechd-spiel.bst", "speechd-spiel", "review: unreleased branch head"),
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
      "review: unreleased branch head"),
@@ -171,6 +187,8 @@ PINNED = {
                               "files/scripts/generate_blueshell_sources.py",
     "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
                                     "core/gnome-shell.bst builds: move it with each junction bump",
+    "tuna/spiel/piper-voice-en-us-ljspeech-high.bst": "a new voice revision changes what users hear, "
+    "and its MODEL_CARD licence chain has to be checked again (piper1-gpl docs/COMMERCIAL_USE.md)",
 }
 
 

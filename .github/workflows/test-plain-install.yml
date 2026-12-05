@@ -25,6 +25,9 @@ on:
       - 'scripts/desktop-fastfetch-proof.sh'
       - 'scripts/fastfetch-ocr-match.sh'
       - 'scripts/vte_term.py'
+      - 'scripts/spiel-proof.py'
+      - 'scripts/orca-spiel-proof.py'
+      - 'scripts/spiel-tts-proof.sh'
       - 'scripts/prepare-payload.sh'
       - 'scripts/embed-oci-payload.sh'
       - 'scripts/system-proof.sh'
@@ -168,6 +171,28 @@ jobs:
             just output_dir=output plain-test-qemu "$TARGET" ${{ matrix.installer_channel }}
           echo "duration=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
         continue-on-error: true
+
+      - name: Speech proof (Spiel, Piper, Orca and Speech Dispatcher)
+        # On the installed system the previous step left running: Spiel finds
+        # both providers' voices and speaks English with the default Piper
+        # voice; Orca, on Spiel by default, echoes a key through eSpeak NG and
+        # follows Say All by SSML marks, and starts without errors; Speech
+        # Dispatcher's default module is spiel, lists Piper voices and is
+        # audible. Every audio check fails on silence.
+        id: speech
+        if: steps.plain_test.outcome == 'success'
+        continue-on-error: true
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
+          # A pull request installs the committed payload_ref (:testing), which
+          # has Spiel only once the PR that adds it has merged.
+          if [ "$EVENT" = pull_request ] && ! sshpass -p ohiotest ssh "${SSH_OPTS[@]}" -p 2223 ohiotest@127.0.0.1 test -x /usr/bin/spiel; then
+            echo "::warning::the installed payload has no Spiel yet; speech proof skipped for this pull request"
+            exit 0
+          fi
+          just output_dir=output plain-speech-proof "$TARGET"
 
       - name: Convert and publish screenshot
         if: always()
@@ -347,6 +372,7 @@ jobs:
             echo "| ISO size | $(numfmt --to=iec ${{ steps.build.outputs.iso_size }} 2>/dev/null || echo N/A) |"
             echo "| Build time | ${{ steps.build.outputs.duration }}s |"
             echo "| Plain test time | ${{ steps.plain_test.outputs.duration }}s |"
+            echo "| Speech proof | ${{ steps.speech.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect serial logs
@@ -364,8 +390,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Upload speech proof artifact
+        if: always() && steps.speech.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-speech-${{ matrix.installer_channel }}
+          path: output/speech/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Fail if plain test failed
         if: steps.plain_test.outcome == 'failure'
         run: |
           echo "::error::Plain install end-to-end test failed — see serial logs and screenshot above"
+          exit 1
+
+      - name: Fail if the speech proof failed
+        if: steps.speech.outcome == 'failure'
+        run: |
+          echo "::error::Speech proof failed — see the speech step and the plain-e2e-speech artifact"
           exit 1
