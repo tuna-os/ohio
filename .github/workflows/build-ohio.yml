@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@a3face86dff4d4c82260b5bc59b4fa8fb8cfdd1d  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@df6f194796b757b5f49676c9ca426d7dac82f16b  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
