@@ -198,15 +198,18 @@ jobs:
   # ── Atomic co-tracking of core junctions ──────────────────────────────────
   # freedesktop-sdk.bst overrides reference gnome-build-meta.bst elements directly.
   # Both must land in one commit. No auto-merge — requires human review.
+  #
+  # Manual only. follow-dakota.yml keeps these junctions on Dakota's pins,
+  # which is what keeps their elements in Dakota's cache
+  # (tuna-os/bst-ci#142). Tracking upstream on a schedule would move them
+  # off Dakota's and open a pull request that conflicts with that one.
   track-core-junctions:
     runs-on: ubuntu-26.04
     permissions:
       contents: write
       pull-requests: write
     if: >-
-      github.event.inputs.group == 'all' ||
-      github.event.inputs.group == 'core-junctions' ||
-      github.event_name == 'schedule'
+      github.event.inputs.group == 'core-junctions'
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
