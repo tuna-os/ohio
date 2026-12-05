@@ -78,6 +78,14 @@ Copilot. Load only the skill matching the task; do not read every skill.
 - `main` is the stable-release bookmark. Do not add an e2e gate to stable
   promotion; preserve freshness locking, cosign verification, and digest checks.
 
+## Stable promotion (Ohio)
+
+The owner gave standing approval for promoting `testing` to `:stable`.
+`auto-promote-stable.yml` does it through `promote-stable.yml` with the full
+gates (live ISO, plain install, LUKS install); see `docs/ci.md` "Automatic
+stable promotion". Never weaken those gates or the soak, and keep
+`rollback-stable.yml` working.
+
 ## Human decision gates
 
 Stop and ask before:
