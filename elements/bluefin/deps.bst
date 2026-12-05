@@ -31,7 +31,6 @@ depends:
   # The GNOME Shell extension elements stay out: Ohio has no GNOME session.
   - bluefin/tailscale-setup.bst
   - bluefin/syncthing.bst
-  - tuna/gsconnect.bst
   - tuna/extension-defaults.bst
   - bluefin/uupd.bst
   - bluefin/chairlift.bst

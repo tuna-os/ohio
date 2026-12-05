@@ -30,8 +30,6 @@ TRACKED = [
     ("bluefin/shell-extensions/blur-my-shell.bst", "blur-my-shell extension", ""),
     ("bluefin/shell-extensions/dash-to-dock.bst", "dash-to-dock extension", ""),
     ("bluefin/shell-extensions/gsconnect.bst", "gsconnect extension", ""),
-    # Ohio: the same GSConnect source, built without GNOME Shell for its daemon.
-    ("tuna/gsconnect.bst", "gsconnect daemon", ""),
     ("bluefin/shell-extensions/custom-command-menu.bst", "custom-command-menu extension", ""),
     ("bluefin/efibootmgr.bst", "efibootmgr", ""),
     ("bluefin/shell-extensions/caffeine.bst", "caffeine extension", ""),
