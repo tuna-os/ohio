@@ -151,8 +151,9 @@ revision, installed to `%{datadir}/piper/voices/<voice>/`.
   `libpiper/CMakeLists.txt`. The voice is pinned on purpose: a new revision
   changes what users hear, and its licence chain must be checked again.
 - `elements/tuna/orca.bst` overrides gnome-build-meta's `core/orca.bst` with
-  Orca's `gnome-51` branch and `patches/orca/`, a copy of tuna-os/orca-spiel's
-  `patches/gnome-51/`. The patches need the git tree, not the release
+  Orca's `gnome-51` branch and `patches/orca/`: 0001 to 0012 are a copy of
+  tuna-os/orca-spiel's `patches/gnome-51/`, and 0013 (administrator
+  defaults) is Ohio's own. The patches need the git tree, not the release
   tarball. Source tracking fails if a patch stops applying. When
   gnome-build-meta moves to a new GNOME series, move the element's `track`
   and take the matching series from orca-spiel.
