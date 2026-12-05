@@ -15,7 +15,9 @@
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
-#     (files/dconf/09-tuna-dock), as Dakota's extension does.
+#     (files/dconf/09-tuna-dock), as Dakota's extension does;
+#   - Tuna's built-in Blur my Shell is on and blurs behind the bar
+#     (files/dconf/10-tuna-blur).
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -155,6 +157,32 @@ else
         sleep 2
     done
     if [ -n "$shown" ]; then ok "the dock is shown in the logged-in session"; else fail "the session never showed the dock"; fi
+fi
+
+echo "Tuna blur"
+# Ohio ships Tuna's built-in Blur my Shell on (files/dconf/10-tuna-blur),
+# as Dakota ships the extension. GTK 4.24 sends the bar's backdrop-filter
+# as an ext-background-effect region and the compositor blurs behind it.
+if [ ! -e /etc/dconf/db/distro.d/10-tuna-blur ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates Tuna's blur default"
+    else
+        fail "files/dconf/10-tuna-blur is not installed"
+    fi
+else
+    got=$(gsettings get org.tuna.shell.blur enabled)
+    if [ "$got" = true ]; then ok "org.tuna.shell.blur enabled = true from the distro database"; else fail "org.tuna.shell.blur enabled = $got"; fi
+    blurred=""
+    for _ in $(seq 1 30); do
+        blurred=$(journal --grep 'tuna-shell-gtk: shell blur: panel true' | tail -1 || true)
+        [ -n "$blurred" ] && break
+        sleep 2
+    done
+    if [ -n "$blurred" ]; then
+        ok "the session blurs behind the bar ($blurred)"
+    else
+        fail "the session never blurred the bar: $(journal --grep 'tuna-shell-gtk: shell blur' | tail -2 | tr '\n' ' ')"
+    fi
 fi
 
 echo "${fails} failure(s)"

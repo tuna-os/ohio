@@ -6,8 +6,8 @@
 #   installed them; that element left the image with GNOME Shell, which
 #   lost the Ctrl+Alt+T terminal binding and the extension defaults the
 #   ports read in place (BudsLink, Sync Folder Toggle).
-# - Tuna's built-in Dash to Dock, on as Dakota's extension is
-#   (files/dconf/09-tuna-dock).
+# - Tuna's built-in Dash to Dock and Blur my Shell, on as Dakota's
+#   extensions are (files/dconf/09-tuna-dock, files/dconf/10-tuna-blur).
 kind: manual
 
 sources:
@@ -32,4 +32,5 @@ config:
   - install -Dm644 dconf/06-dakota-keybindings "%{install-root}%{sysconfdir}/dconf/db/distro.d/06-dakota-keybindings"
   - install -Dm644 dconf/08-dakota-extension-defaults "%{install-root}%{sysconfdir}/dconf/db/distro.d/08-dakota-extension-defaults"
   - install -Dm644 dconf/09-tuna-dock "%{install-root}%{sysconfdir}/dconf/db/distro.d/09-tuna-dock"
+  - install -Dm644 dconf/10-tuna-blur "%{install-root}%{sysconfdir}/dconf/db/distro.d/10-tuna-blur"
   - install -Dm644 tuna-extensions/zz3-tuna-extensions.gschema.override "%{install-root}%{datadir}/glib-2.0/schemas/zz3-tuna-extensions.gschema.override"

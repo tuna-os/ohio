@@ -1,0 +1,29 @@
+# Tuna Desktop's built-in Blur my Shell (tuna-desktop docs/dock-and-blur.md).
+#
+# Dakota enables the blur-my-shell extension by default. Tuna's shell blur
+# turns on only from its own `enabled` key or an enabled-extensions list
+# the user set (an image default does not count), so Ohio ships it on, as
+# Dakota does. It needs GTK 4.24 (backdrop-filter blur regions); Ohio's
+# gnome-build-meta 51 ships 4.24.
+#
+# Dakota's effective blur, mapped onto Tuna's keys. blur-my-shell's schema
+# is compiled into the extension's own directory there, so common's zz0
+# override never reaches it; what applies is the extension's defaults and
+# 08-dakota-extension-defaults (popups blurred):
+#   panel blur, no override-background-dynamically -> panel, the bar stays
+#     blurred next to windows
+#   dash-to-dock blur                               -> dash (the dock)
+#   popup blur (Quick Settings and the menus)       -> quick-settings
+#   sigma 30, brightness 0.6                        -> the same root keys
+# The applications component stays at Tuna's defaults (Blueshell and
+# Ghostty blurred behind), which Dakota's extension does not do.
+[org/tuna/shell/blur]
+enabled=true
+panel=true
+panel-opaque-near-windows=false
+dash=true
+quick-settings=true
+
+[org/gnome/shell/extensions/blur-my-shell]
+sigma=30
+brightness=0.6
