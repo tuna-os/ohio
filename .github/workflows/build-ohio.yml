@@ -313,11 +313,11 @@ jobs:
       - name: Sign the image (cosign key, checked by policy.json)
         env:
           IMAGE_DIGEST: ${{ needs.build_final.outputs.digest }}
-          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
-          COSIGN_PASSWORD: ${{ secrets.SIGNING_SECRET_PASSWORD }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
-          [ -n "$COSIGN_PRIVATE_KEY" ] || { echo "::error::SIGNING_SECRET is not set"; exit 1; }
+          [ -n "$COSIGN_PRIVATE_KEY" ] || { echo "::error::COSIGN_PRIVATE_KEY is not set"; exit 1; }
           ref="${IMAGE_REGISTRY}/${PUBLISH_NAME}@${IMAGE_DIGEST}"
           [[ "$ref" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
             || { echo "::error::not a digest reference: ${ref}"; exit 1; }

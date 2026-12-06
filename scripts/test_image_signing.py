@@ -80,7 +80,7 @@ class PolicyScopeTests(unittest.TestCase):
         self.assertIn('IMAGE_REF: "ostree-image-signed:docker://ghcr.io/tuna-os/%{os-release-repo}"',
                       OS_RELEASE.read_text())
         self.assertIn("os-release-repo: ohio\n", (ROOT / "elements/oci/os-release.bst").read_text())
-        self.assertIs(requirements({"": ACCEPT, **added_scope()}, UPDATE_REPO), added_scope()[SCOPE])
+        self.assertEqual(requirements({"": ACCEPT, **added_scope()}, UPDATE_REPO), added_scope()[SCOPE])
 
 
 class ShippedFilesTests(unittest.TestCase):
