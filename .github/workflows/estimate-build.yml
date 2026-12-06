@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   estimate:
-    uses: tuna-os/bst-ci/.github/workflows/estimate-build.yml@44150343979f0d6180bf8473bc7d33a02d5df540  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/estimate-build.yml@2a4619e91c829dcbb4505020dab0d74c1d5161ca  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       actions: read
@@ -42,3 +42,5 @@ jobs:
         gnome-build-meta.bst:sdk/glycin.bst
       history_workflow: build-ohio.yml
       overhead_minutes: '115'
+      # Estimate the same plan that build-ohio.yml runs (tuna-os/bst-ci#154).
+      plan_from_remotes: true
