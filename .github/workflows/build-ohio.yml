@@ -5,7 +5,8 @@ name: Build Ohio (Multi-Runner)
 # workflow (tuna-os/bst-ci), which passes their CAS between jobs as zstd
 # tarballs on GHCR. build_final restores that CAS, builds the image and then
 # follows Dakota's own export path (`just export`, `just chunkify`,
-# `just lint`). sign_final signs the pushed digest with keyless cosign.
+# `just lint`). sign_final signs the pushed digest twice: keyless cosign, and the
+# tuna-os cosign key that installed systems check through policy.json.
 #
 # Dakota's own build.yml and publish.yml need projectbluefin's remote
 # execution credentials and Secure Boot key, so Ohio disables them in the
@@ -347,4 +348,9 @@ jobs:
             sleep 20
           done
           # The key installed systems hold must verify what was just pushed.
-          cosign verify --key files/tuna/signing/tuna-os.pub "$ref" > /dev/null
+          # --new-bundle-format=false reads the legacy .sig attachment written
+          # above. Without it cosign 3 reads the keyless bundle from the step
+          # before and fails: "expected key signature, not certificate"
+          # (run 47675363937).
+          cosign verify --key files/tuna/signing/tuna-os.pub \
+            --new-bundle-format=false "$ref" > /dev/null
