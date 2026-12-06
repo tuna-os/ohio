@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@a3face86dff4d4c82260b5bc59b4fa8fb8cfdd1d  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@7dd5e3b08b1cdbca92342851cfe5fe11088f1c97  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -75,6 +75,12 @@ jobs:
       core_budget_minutes: "300"
       soft_core_budget: true
       soft_chunk_budget: true
+      # Leave core's CAS objects out of each chunk archive. build_final
+      # restores core first, then the chunks, so the cache is the same, but
+      # it no longer downloads core again inside every chunk tarball
+      # (run 47541377923: chunk0 alone wrote 782k objects in 6 minutes;
+      # the restore took 46 of the final job's 79 minutes). tuna-os/bst-ci#152.
+      delta_chunk_archives: true
 
   build_final:
     needs: multirunner
