@@ -1,6 +1,0 @@
-# Read Ohio's cosign signatures from the registry as sigstore attachments
-# (the sha256-<digest>.sig tag), so the sigstoreSigned scope for
-# ghcr.io/tuna-os/ohio in /etc/containers/policy.json can check them.
-docker:
-  ghcr.io/tuna-os/ohio:
-    use-sigstore-attachments: true
