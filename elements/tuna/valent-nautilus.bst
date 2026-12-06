@@ -9,7 +9,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/valent.git
   track: tuna/main
-  ref: 9d3be4239fd34821c08847d011112121006be40f
+  ref: 8b9dfdd52a8ca5d1482992b9b4de08b37818f6b2
 
 build-depends:
 - core/sandbox-tools.bst
