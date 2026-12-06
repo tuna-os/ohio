@@ -29,4 +29,4 @@ jobs:
         elements/plugins/buildstream-plugins.bst
         elements/plugins/buildstream-plugins-community.bst
     secrets:
-      token: ${{ secrets.BOT_TOKEN }}
+      token: ${{ secrets.BST_BOT_TOKEN || secrets.BOT_TOKEN }}
