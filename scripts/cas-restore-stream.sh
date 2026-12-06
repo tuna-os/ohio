@@ -27,9 +27,8 @@ REF="${1:?usage: $0 <oras-ref> [<cache-dir>]}"
 CACHE_DIR="${2:-${HOME}/.cache/buildstream}"
 
 # The fetch is by commit, so git checks the content. Keep this commit equal
-# to the multirunner-build.yml pin in build-multirunner.yml
-# (tests/pytest/test_cas_restore_stream.py checks it).
-BST_CI_COMMIT=a3face86dff4d4c82260b5bc59b4fa8fb8cfdd1d
+# to the multirunner-build.yml pin in .github/workflows/build-ohio.yml.
+BST_CI_COMMIT=7dd5e3b08b1cdbca92342851cfe5fe11088f1c97
 if [ -z "${CAS_TRANSPORT:-}" ]; then
     BST_CI="${HOME}/.cache/bst-ci/restore-${BST_CI_COMMIT}"
     CAS_TRANSPORT="${BST_CI}/scripts/cas_transport.py"
