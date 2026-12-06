@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@7dd5e3b08b1cdbca92342851cfe5fe11088f1c97  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@6c5c41f040cf2c0e0906376275115d7caa828e27  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -81,6 +81,19 @@ jobs:
       # (run 47541377923: chunk0 alone wrote 782k objects in 6 minutes;
       # the restore took 46 of the final job's 79 minutes). tuna-os/bst-ci#152.
       delta_chunk_archives: true
+      # Plan only the elements that no remote cache in buildstream-ci.conf
+      # has. Ohio's estimate (run 47568039440) found 1,136 of 1,206 on the
+      # public caches, so core gets the other 70 and no chunk runs, where
+      # before every job pulled and archived the cached elements again.
+      # Run 47595689777 shows the cost: build_final spent 1 h 42 min
+      # restoring ten chunk archives one by one and filled the disk.
+      # tuna-os/bst-ci#154, step 3 of tuna-os/bst-ci#152.
+      plan_from_remotes: true
+      # With few elements left, round_robin put all 86 in core, which built
+      # them on one runner for 167 min (run 47607752294). single_owner gives
+      # core only what two chunks share and spreads the rest out
+      # (tuna-os/bst-ci#155).
+      plan_strategy: single_owner
 
   build_final:
     needs: multirunner
