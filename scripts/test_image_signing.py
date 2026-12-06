@@ -110,7 +110,11 @@ class ShippedFilesTests(unittest.TestCase):
         self.assertIn("cosign sign --yes --key env://COSIGN_PRIVATE_KEY", sign_final)
         # containers/image reads the sha256-<digest>.sig attachment, not a bundle.
         self.assertIn("--new-bundle-format=false", sign_final)
-        self.assertIn('cosign verify --key files/tuna/signing/tuna-os.pub "$ref"', sign_final)
+        # The check reads that attachment too: a keyless bundle pushed by the
+        # step before must not hide it (run 47675363937).
+        self.assertIn(
+            'cosign verify --key files/tuna/signing/tuna-os.pub --new-bundle-format=false "$ref"', sign_final
+        )
 
 
 class UpdateTests(unittest.TestCase):
