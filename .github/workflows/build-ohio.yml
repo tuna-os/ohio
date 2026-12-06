@@ -352,5 +352,4 @@ jobs:
           # above. Without it cosign 3 reads the keyless bundle from the step
           # before and fails: "expected key signature, not certificate"
           # (run 47675363937).
-          cosign verify --key files/tuna/signing/tuna-os.pub \
-            --new-bundle-format=false "$ref" > /dev/null
+          cosign verify --key files/tuna/signing/tuna-os.pub --new-bundle-format=false "$ref" > /dev/null
