@@ -75,7 +75,7 @@ cosign verify ghcr.io/tuna-os/ohio:testing \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-**Live ISO.** [build-iso](.github/workflows/build-iso.yml) builds `ohio-live-<date>-<sha>.iso`, signs the ISO bytes with Sigstore (a `.bundle` beside each ISO) and boot-tests it before upload. Stable ISOs go to the `ohio/stable/` R2 prefix as `ohio-live-latest.iso` with its `-CHECKSUM`; daily ISOs from `:testing` go to `ohio/`. An installed system follows the stream of the ISO it came from.
+**Live ISO.** [build-iso](.github/workflows/build-iso.yml) builds `ohio-live-<date>-<sha>.iso`, signs the ISO bytes with Sigstore (a `.bundle` beside each ISO) and boot-tests it. The ISO is kept as a GitHub Actions artifact; nothing goes to R2. User media is moving to ghcr.io the TunaOS way ([tunaOS ADR 0018](https://github.com/tuna-os/tunaOS/blob/main/docs/adr/0018-image-installer-suite-and-fisherman-retirement.md)): a signed installer image that the browser builder and Escape Hatch fetch and write. An installed system follows the stream of the ISO it came from.
 
 ## Image streams
 

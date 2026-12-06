@@ -127,19 +127,21 @@ class LiveIsoInvariants(unittest.TestCase):
                                 cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(result.stdout.strip(), "", f"ignored: {result.stdout}")
 
-    def test_publication_needs_the_boot_gate(self):
+    def test_iso_workflows_never_use_r2(self):
+        # No R2 anywhere: the ISO stays in GitHub Actions, and user media comes
+        # from ghcr.io (browser builder, Escape Hatch, installer image).
+        for name in ("build-iso.yml", "promote-stable.yml"):
+            body = text(WORKFLOWS / name)
+            for word in ("rclone", "R2_", "secrets: inherit"):
+                self.assertNotIn(word, body, f"{name}: {word}")
         body = text(WORKFLOWS / "build-iso.yml")
-        for step in ("Publish dated ISO objects", "Promote latest ISO aliases"):
-            block = body.split(f"- name: {step}", 1)[1].split("- name:", 1)[0]
-            self.assertIn("steps.boot_verify.outcome == 'success'", block, step)
-            self.assertIn("steps.channel.outputs.publish == 'true'", block, step)
-        # The bundle is made from the ISO before any upload step.
-        self.assertLess(body.index("- name: Sign ISO"), body.index("- name: Publish dated ISO objects"))
-        self.assertLess(body.index("- name: Boot verification"), body.index("- name: Publish dated ISO objects"))
+        # The bundle is made from the ISO before it is kept as an artifact.
+        self.assertLess(body.index("- name: Sign ISO"), body.index("- name: Upload ISO as artifact"))
+        self.assertLess(body.index("- name: Boot verification"), body.index("- name: Upload ISO as artifact"))
 
     def test_iso_signer_requirements_are_hash_pinned(self):
         # build-iso.yml installs the signer in the job that holds the OIDC
-        # token and the R2 keys. A --hash on every requirement makes pip refuse
+        # token. A --hash on every requirement makes pip refuse
         # any file, and any dependency, that this file does not list.
         body = text(ROOT / ".github/requirements-sigstore.txt").replace("\\\n", " ")
         reqs = [line for line in body.splitlines() if line.strip() and not line.startswith("#")]
