@@ -1,6 +1,4 @@
-PLACEHOLDER: NOT A KEY. DO NOT MERGE OR SHIP.
-The owner replaces this file with the cosign public key (cosign.pub) from
-`cosign generate-key-pair github://tuna-os/ohio`, which also stores
-COSIGN_PRIVATE_KEY and COSIGN_PASSWORD for build-ohio.yml sign_final.
-bluefin/common.bst refuses to build while this placeholder is here, because
-a policy.json entry that points at a wrong key stops updates on every machine.
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvy1i6scV0gNiwv9pkpYIEm29QKho
+fmmn+Q5JSOF4dPfRi0URDmirt1obwfPKFyBjy+t2O6FxmFo720mG5TGXWA==
+-----END PUBLIC KEY-----
