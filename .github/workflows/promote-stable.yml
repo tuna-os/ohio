@@ -21,9 +21,10 @@ name: Promote testing to stable
 #   of the candidate digest (publishing nothing), and test-plain-install.yml
 #   and test-luks-install.yml install that digest from the live ISO and boot
 #   it. All three must pass.
-#   4. stable-iso: build-iso.yml builds the stable ISO from the same digest,
-#      with installed systems following :stable, and publishes it to R2 under
-#      ohio/stable/ (dated objects, then the ohio-live-latest.iso aliases).
+#   4. stable-iso: build-iso.yml builds, signs and boots the stable ISO from
+#      the same digest, with installed systems following :stable, and keeps
+#      it as an Actions artifact. Nothing goes to R2: user media comes from
+#      ghcr.io (the browser builder, Escape Hatch, the installer image).
 #
 # Dispatch only, and dry_run defaults to true; a dry run still runs the gates.
 # auto-promote-stable.yml dispatches it with dry_run=false for a soaked
@@ -241,14 +242,13 @@ jobs:
           done
 
   stable-iso:
-    name: Publish the stable ISO
+    name: Build the stable ISO
     needs: [candidate, promote]
     uses: ./.github/workflows/build-iso.yml
     permissions:
       contents: read
       packages: read
       id-token: write # Sigstore keyless signing of the ISO bytes
-    secrets: inherit # the R2 upload credentials
     with:
       candidate_sha: ${{ needs.candidate.outputs.sha }}
       payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}

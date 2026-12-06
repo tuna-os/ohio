@@ -254,7 +254,7 @@ checking to the unchanged `promote-stable.yml`.
 `:stable` backwards, and runs the full gates on the exact digest: live ISO
 build and boot, plain install, LUKS install. Only when all three pass does
 skopeo copy the digest to `:stable` and `:stable-YYYYMMDD`, followed by the
-stable ISO in R2 `ohio/stable/`. A failed gate moves nothing. The gates
+stable ISO build (kept as an Actions artifact; nothing goes to R2). A failed gate moves nothing. The gates
 are the install workflows as they are on `testing` now, so a candidate built
 before a new proof landed can fail that proof; the newer build that carries
 the fix becomes the candidate once it has soaked. Its run name

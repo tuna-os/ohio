@@ -15,7 +15,7 @@ Build Ohio (Multi-Runner) ──► ghcr.io/tuna-os/ohio:testing (cosign keyless
         ▼
 build-iso.yml: verify publisher signature → pin digest → build ISO
         → Sigstore bundle over the ISO bytes → UEFI boot gate
-        (OHIO_LIVE_READY + stable non-dark frame) → R2 dated objects → latest aliases
+        (OHIO_LIVE_READY + stable non-dark frame) → Actions artifacts (no R2)
 
 test-plain-install.yml / test-luks-install.yml (PR on ISO inputs, weekly, dispatch):
 debug ISO → fisherman install over SSH → reboot → (LUKS: Plymouth prompt, unlock)
@@ -73,16 +73,19 @@ The live session:
 
 ## Publication (`build-iso.yml`)
 
-Fails closed: R2 uploads run only on `testing`, never on pull requests or with
-`skip_upload`, and only after the signature check and the boot gate pass.
-Uploads use the organization secrets `R2_ACCESS_KEY_ID`,
-`R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT` and `R2_BUCKET` under the `ohio/`
-prefix: dated ISO, checksum and `.bundle` first (`rclone --immutable`), then
-the `ohio-live-latest.iso*` aliases. Verify a download with:
+Nothing is uploaded to R2 or anywhere outside GitHub. Every run keeps the
+ISO, its checksum and its Sigstore `.bundle` as Actions artifacts (the ISO
+for 7 days, the bundle for 14). A stable ISO (`release_channel: stable`, from
+`promote-stable.yml`) must be pinned to an `ohio@sha256:` digest. User media
+is moving to ghcr.io the TunaOS way (tunaOS ADR 0018): a signed installer
+image, `ghcr.io/tuna-os/ohio-installer`, that the browser builder
+(iso.tunaos.org) and Escape Hatch fetch and write.
+
+Verify an ISO you downloaded from a run's artifacts with its bundle:
 
 ```bash
-sha=$(sha256sum ohio-live-latest.iso | cut -d' ' -f1)
-cosign verify-blob --bundle ohio-live-latest.iso.bundle \
+sha=$(sha256sum ohio-live.iso | cut -d' ' -f1)
+cosign verify-blob --bundle ohio-live.iso.bundle \
   --certificate-identity https://github.com/tuna-os/ohio/.github/workflows/build-iso.yml@refs/heads/testing \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com "sha256:${sha}"
 ```
