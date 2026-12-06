@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/bluefin-bling.git
   track: main
-  ref: 26.12.0-13-g63317211092314c35105659d5ec879ac4ec91d32
+  ref: 26.12.0-28-gc33a53a9bb24f5c210fb425f5be93975cf1442a6
 
 build-depends:
 - core/sandbox-tools.bst
