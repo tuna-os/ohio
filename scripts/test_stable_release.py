@@ -51,12 +51,16 @@ STUB = textwrap.dedent('''\
         landed = s.get("copy_lands") or args[-2].rsplit("@", 1)[1]
         s["tags"][args[-1].rsplit(":", 1)[1]] = [landed, ""]
         state.write_text(json.dumps(s))
+    elif tool == "cosign" and "--key" in args:
+        sys.exit(0 if s.get("key_signed", True) else 1)
     elif tool == "cosign":
         sys.exit(0 if s.get("signed", True) else 1)
     elif tool == "gh" and args[:2] == ["run", "list"]:
         print("\\n".join(f"{r['id']} {r['sha']}" for r in s["runs"]))
     elif tool == "gh" and args[:2] == ["run", "view"]:
         print(1 if int(args[2]) in s["signed_runs"] else 0)
+    elif tool == "gh" and args[:1] == ["api"] and "/contents/" in args[-1]:
+        print(s.get("key", "-----BEGIN PUBLIC KEY-----\\nAAAA\\n-----END PUBLIC KEY-----"))
     elif tool == "gh" and args[:1] == ["api"]:
         print(s["compare"].get(args[1].split("/compare/", 1)[1], "diverged"))
     else:
@@ -141,6 +145,62 @@ class VerifyTests(StepTests):
         result, calls, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}}, SHA="main")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, [])
+
+
+class KeySignatureTests(StepTests):
+    """The signature installed systems check (policy.json), not only the keyless one."""
+
+    NAME = "Check the signature installed systems require"
+    KEY_PATH = "repos/tuna-os/ohio/contents/files/tuna/signing/tuna-os.pub?ref=testing"
+
+    def check(self, workflow, **scenario):
+        result, calls, _ = self.run_step(workflow, self.NAME, {"tags": {}, **scenario}, DIGEST=DIGEST,
+                                         ON_MISSING=self.mode(workflow))
+        return result, calls
+
+    @staticmethod
+    def mode(workflow):
+        step = workflow.read_text().split(f"      - name: {KeySignatureTests.NAME}\n", 1)[1]
+        return step.split("          ON_MISSING: ", 1)[1].split("\n", 1)[0]
+
+    def test_both_workflows_check_the_same_way_with_the_key_from_testing(self):
+        self.assertEqual(step_script(PROMOTE.read_text(), self.NAME),
+                         step_script(ROLLBACK.read_text(), self.NAME))
+        for workflow in (PROMOTE, ROLLBACK):
+            result, calls = self.check(workflow)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(calls[0], ["gh", "api", "-H", "Accept: application/vnd.github.raw", self.KEY_PATH])
+            self.assertEqual(calls[1][:3], ["cosign", "verify", "--key"])
+            # The legacy .sig attachment containers/image reads, not the keyless bundle.
+            self.assertEqual(calls[1][4:], ["--new-bundle-format=false", f"{IMAGE}@{DIGEST}"])
+
+    def test_promotion_refuses_a_digest_installed_systems_would_refuse(self):
+        self.assertEqual(self.mode(PROMOTE), "fail")
+        result, _ = self.check(PROMOTE, key_signed=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("::error::", result.stdout)
+
+    def test_rollback_says_so_and_still_moves_stable(self):
+        # AGENTS.md: keep rollback-stable.yml working. Systems without the
+        # policy and new installs still take the target.
+        self.assertEqual(self.mode(ROLLBACK), "warn")
+        result, _ = self.check(ROLLBACK, key_signed=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::warning::", result.stdout)
+        self.assertIn("installed systems that check it refuse this image", result.stdout)
+
+    def test_a_key_that_cannot_be_read_fails_either_way(self):
+        for workflow in (PROMOTE, ROLLBACK):
+            result, calls = self.check(workflow, key="Not Found")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(len(calls), 1)
+
+    def test_it_runs_after_the_keyless_check_and_before_any_tag_moves(self):
+        for workflow in (PROMOTE, ROLLBACK):
+            text = workflow.read_text()
+            self.assertLess(text.index("      - name: Resolve and verify the image digest\n"),
+                            text.index(f"      - name: {self.NAME}\n"))
+            self.assertLess(text.index(f"      - name: {self.NAME}\n"), text.index("      - name: Copy the verified digest to the stable tags\n"))
 
 
 class CopyTests(StepTests):
