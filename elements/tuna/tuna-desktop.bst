@@ -9,7 +9,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-222-g861d0389f8c08cf87f213d45b807138a73f4f552
+  ref: v1.0.0-beta.4-289-g0514525c86eeb5c390684a8fb2ca2606a8096fff
 - kind: cargo2
   url: crates:crates
   ref:
@@ -675,12 +675,12 @@ sources:
     sha: eb906c98f0b4cc9002594e337e83f40492aa6dca22c97242f13be5b046c5f338
   - kind: registry
     name: gtk4-session-lock
-    version: 0.4.1
-    sha: 26659c1334b67c91fc270ebb5ccfb6f20c92b169164b967bcf9f62d79d1f033f
+    version: 0.5.0
+    sha: 8558775b0be6d14d425556ad6b4d4228355f9e32ae7057c5f205a1bafaf7609d
   - kind: registry
     name: gtk4-session-lock-sys
-    version: 0.4.1
-    sha: 51b694670ce8c85cfdafeaec6faf1567bf6abe661be147ba9dab0059564522ba
+    version: 0.5.0
+    sha: b2849d3f27f0517d3562432ef022cc2172038e0f8b4f3ad1b823912922a7d5a9
   - kind: registry
     name: gtk4-sys
     version: 0.11.5
@@ -1573,10 +1573,6 @@ sources:
     name: system-deps
     version: 7.0.8
     sha: 396a35feb67335377e0251fcbc1092fc85c484bd4e3a7a54319399da127796e7
-  - kind: registry
-    name: system-deps
-    version: 8.0.0
-    sha: 83779a5c956bcb6ba627a4ecf0a9d7625db47d7537e0892d97f712ac995648a3
   - kind: registry
     name: system-deps
     version: 9.0.0
