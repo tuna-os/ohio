@@ -1,7 +1,8 @@
-# Dakota agent guide
+# Ohio agent guide
 
-Dakota is Project Bluefin's bootc OCI desktop image, assembled from source with
-BuildStream 2. This is not the RPM-based Bluefin build: do not use `dnf`,
+Ohio is TunaOS's bootc OCI desktop image, forked from Project Bluefin's Dakota
+and assembled from source with BuildStream 2. Ohio replaces GNOME Shell with
+Tuna Desktop. This is not the RPM-based Bluefin build: do not use `dnf`,
 `rpm-ostree`, COPRs, Containerfile package overlays, or post-build package
 installation. Make image changes through BST elements.
 

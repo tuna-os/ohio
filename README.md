@@ -92,7 +92,7 @@ just bst build oci/bluefin.bst
 just export
 ```
 
-See [AGENTS.md](AGENTS.md) for the contributor workflow, and [docs/](docs/) for Dakota's design notes, which still apply.
+See [AGENTS.md](AGENTS.md) for the contributor workflow, and [docs/](docs/) for design notes inherited from Dakota, which are being brought over to Ohio as they are updated.
 
 ## Credits
 
