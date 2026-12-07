@@ -106,14 +106,15 @@ install, so the installed boot is visible on serial.
 
 ## Not ported (yet)
 
-- tromso's `release-health.py` qualification artifacts, `promote-stable.yml`
-  and the stable channel: Ohio has only `testing` (tuna-os/ohio#6, "Build
-  and publish").
+- tromso's `release-health.py` qualification artifacts. The stable channel
+  itself is live: `promote-stable.yml` promotes a tested `:testing` digest to
+  `:stable` (see Publication above and the README's image streams).
 - tromso's `test.yml` round-robin: the install tests run on PRs that touch
   their inputs, weekly and on dispatch, and are not required checks.
 
 ## Troubleshooting log
 
-No run has exercised this pipeline yet: the first Ohio image was still
-building when it landed. Add a row (date, symptom, measured cause, fix, run
-link) for each failure, as tromso's `docs/ci-and-iso-pipeline.md` does.
+This pipeline is exercised: the README's status table shows the live ISO
+boot, plain install and LUKS install tests passing. Add a row (date, symptom,
+measured cause, fix, run link) for each failure, as tromso's
+`docs/ci-and-iso-pipeline.md` does.

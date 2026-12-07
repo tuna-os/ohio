@@ -70,7 +70,7 @@ body:
       description: "Where does this live? Helps route to the right epic."
       options:
         - "hardware / drivers"
-        - "GNOME / desktop"
+        - "desktop / Tuna Desktop"
         - "bootc / image updates"
         - "install / ISO"
         - "nvidia"

@@ -2,13 +2,11 @@
 
 Thanks for helping out!
 
-## ⚠️ Dakota uses BuildStream 2 — not Containerfiles
+## ⚠️ Ohio uses BuildStream 2 — not Containerfiles
 
-Dakota is built with **[BuildStream 2](https://buildstream.build/)** (BST), not a Containerfile or DNF/RPM like mainline Bluefin. If you're here to change something in the Bluefin image, you probably want [`projectbluefin/common`](https://github.com/projectbluefin/common) instead.
+Ohio is built with **[BuildStream 2](https://buildstream.build/)** (BST), not a Containerfile or DNF/RPM like mainline Bluefin. Ohio is forked from Project Bluefin's [Dakota](https://github.com/projectbluefin/dakota), which uses the same BuildStream build — if you're here to change Dakota itself, that repository is the place. Ohio's own changes (Tuna Desktop in place of GNOME Shell, TunaOS branding, and its elements under `elements/tuna/`) live here.
 
 If you're here to package new software for the BST-based image, read [`AGENTS.md`](AGENTS.md) first — all build instructions, BST workflow, PR checklist, branch conventions, and mandatory gates live there. The README also references AGENTS.md.
-
-Check the [Contributing Guide](https://docs.projectbluefin.io/contributing) for general contribution information and [the architecture diagram](https://docs.projectbluefin.io/contributing#understanding-bluefins-architecture).
 
 ## Prerequisites
 

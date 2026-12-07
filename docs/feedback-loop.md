@@ -1,10 +1,14 @@
-# Dakota Feedback Loop Architecture
+# Ohio Feedback Loop Architecture
 
-Dakota's primary design goal is a **built-in quality feedback loop** where every
+Ohio's primary design goal is a **built-in quality feedback loop** where every
 layer of the system — users, contributors, agents, maintainers, and hardware —
 produces structured evidence that flows back into the next iteration.
 
-This is not telemetry. Dakota never phones home. Every piece of data is donated
+This feedback loop design is inherited from Dakota, Ohio's upstream, and the
+machinery described here (ujust report/confirm/verify, Prow, actionadon) is
+Ohio's live workflow.
+
+This is not telemetry. Ohio never phones home. Every piece of data is donated
 by a human who reviews it first and owns it afterward.
 
 ## The Data Donation Principle
@@ -66,7 +70,7 @@ This also defines what agents and automation must not do:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                     DAKOTA FEEDBACK LOOP                         │
+│                      OHIO FEEDBACK LOOP                          │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
 │  ┌──────────┐    ┌──────────────┐    ┌───────────────────────┐ │
@@ -95,7 +99,7 @@ This also defines what agents and automation must not do:
 
 ## Evidence by Role
 
-### Users (running Dakota on real hardware)
+### Users (running Ohio on real hardware)
 
 | Verb | When | Evidence produced |
 |------|------|-------------------|
@@ -177,7 +181,7 @@ trust — there is always a command to run and a result to share.
    on a standard QEMU image. Users have hundreds of different hardware
    combinations. Both signals matter.
 
-6. **No telemetry. No metrics. No phone-home.** Dakota's feedback loop is
+6. **No telemetry. No metrics. No phone-home.** Ohio's feedback loop is
    human-initiated, human-reviewed, and human-owned. The user decides what
    to share, when to share it, and can delete it anytime.
 
@@ -211,7 +215,7 @@ what should happen next.
 
 ```text
 <!-- actionadon-pipeline -->
-DAKOTA  ·  issue pipeline
+OHIO  ·  issue pipeline
 ─────────────────────────────────────────────────
   ✓  filed      report received
   ✓  approved   cleared for the build queue
@@ -245,4 +249,4 @@ Each metadata row maps directly to the feedback loop:
 
 - [AGENTS.md](../AGENTS.md) — Full contributor workflow and PR checklist
 - [Justfile](../Justfile) — All commands (`just --list`)
-- Issues: #535 (verify epic), #536 (report friction), #537 (verify-steps), #538 (probes)
+- Feedback-loop work (verify, report friction, probes) is tracked in this repository's issue tracker.

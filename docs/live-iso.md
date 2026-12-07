@@ -194,6 +194,12 @@ check an ISO's seed offline with `btrfs check --check-data-csum` instead.
 
 ## Daily publication
 
+> **Dakota upstream only — not Ohio's pipeline.** This section describes
+> Dakota's own publication flow, kept with this upstream design document.
+> Ohio has no `daily-iso.yml` and does not publish ISOs to R2 or
+> projectbluefin.dev; Ohio's ISO publication (Actions artifacts only) is
+> described in [tunaos-live-iso.md](tunaos-live-iso.md).
+
 `.github/workflows/daily-iso.yml` runs daily at 03:00 UTC (and on manual
 `workflow_dispatch`) to resolve and cosign-verify
 `ghcr.io/projectbluefin/dakota:testing`, build and QEMU smoke-boot the ISO,

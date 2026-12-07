@@ -30,7 +30,7 @@
 
 ## Prow bot
 
-Dakota uses Prow (`.github/workflows/prow.yml`) backed by `projectbluefin/.project/prow.yaml`.
+Ohio uses Prow (`.github/workflows/prow.yml`).
 
 | Comment | Who can use it | Effect |
 |---|---|---|
@@ -72,7 +72,7 @@ Copy `files/hive/hive-project.yaml.example` to `/etc/hive/hive-project.yaml` and
 
 ## Image stream and branch model
 
-Dakota uses trunk-based development. `testing` is the default branch and
+Ohio uses trunk-based development. `testing` is the default branch and
 integration trunk. Changes merge there; `sync-next.yml` synthesizes `next`
 from testing plus its stream-specific overlay. Stable promotion selects a
 published testing commit SHA, not a commit from `main`.
@@ -116,16 +116,15 @@ git checkout upstream/testing -b feat/my-change
 
 # Work, validate, commit
 just validate
-git commit -m "feat(bluefin): ..."
+git commit -m "feat(oci): ..."
 
 # Push and open PR against testing
 git push upstream feat/my-change
-gh pr create --repo projectbluefin/dakota --base testing
+gh pr create --repo tuna-os/ohio --base testing
 ```
 
 
 - [freedesktop-sdk](https://gitlab.com/freedesktop-sdk/freedesktop-sdk)
-- [gnome-build-meta](https://github.com/GNOME/gnome-build-meta) — branch `gnome-50`
-- [Dakota issues](https://github.com/projectbluefin/dakota/issues)
-- [Dakota board](https://github.com/orgs/projectbluefin/projects/3)
-- [All Bluefin projects](https://github.com/orgs/projectbluefin/projects/2)
+- [gnome-build-meta](https://github.com/GNOME/gnome-build-meta) — branch `gnome-51`
+- [Ohio issues](https://github.com/tuna-os/ohio/issues)
+- [Dakota (upstream)](https://github.com/projectbluefin/dakota) — Ohio's fork parent
