@@ -48,43 +48,63 @@ jobs:
         run: |
           set -uo pipefail
           trap 'echo "stage failed: exit $?"' ERR
-          blob() {  # repo tag -> prints "url size token"
-            local token digest size
-            token=$(curl -fsS "https://ghcr.io/token?scope=repository:$1:pull" | jq -r .token)
-            read -r digest size < <(curl -fsS -H "Authorization: Bearer $token" \
-              -H "Accept: application/vnd.oci.image.manifest.v1+json" \
-              "https://ghcr.io/v2/$1/manifests/$2" | jq -r '.layers[0] | "\(.digest) \(.size)"')
-            echo "https://ghcr.io/v2/$1/blobs/$digest $size $token"
-          }
-          # HTTP/1.1: GHCR's CDN resets HTTP/2 streams on long downloads (curl 92).
-          get() {  # url token -> stdout, one stream
-            curl -fsSL --http1.1 --retry 5 --retry-all-errors -H "Authorization: Bearer $2" "$1"
-          }
           row() {  # name seconds bytes
             local mbs=$(( $3 / 1000000 / ($2 > 0 ? $2 : 1) ))
             echo "| $1 | $2 | $mbs |" | tee -a "$GITHUB_STEP_SUMMARY"
           }
-          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
-          echo "chunk blob: $SIZE bytes"
-
-          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
-          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c > /dev/null; row "download + zstd -d" $(( $(date +%s) - s )) "$SIZE"
-
-          # GNU tar extraction into an empty directory, for comparison
-          mkdir -p /mnt/gnutar 2>/dev/null || sudo mkdir -p /mnt/gnutar; sudo chown "$USER" /mnt/gnutar
-          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
-          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c | tar -x -C /mnt/gnutar
-          row "download + zstd + GNU tar -x (empty dir, /mnt)" $(( $(date +%s) - s )) "$SIZE"
-          du -sh /mnt/gnutar; sudo rm -rf /mnt/gnutar
-
-          # bst-ci's restore: fresh, then a second tarball merged on top
           export PYTHONPATH="$GITHUB_WORKSPACE/bst-ci/scripts"
-          C="$HOME/.cache/buildstream"; mkdir -p "$C"
-          read -r URL SIZE TOKEN < <(blob "$REPO_CHUNK" "$TAG_CHUNK")
-          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c | python3 bst-ci/scripts/cas_untar.py "$C"
-          row "cas_untar.py, fresh" $(( $(date +%s) - s )) "$SIZE"
+          # 8 ranged requests at once into one file; each range resumes on a cut.
+          fetch() {  # repo tag file -> prints size
+            python3 -I - "$1" "$2" "$3" <<'PY'
+          import concurrent.futures as cf, json, os, sys, urllib.request
+          sys.path.insert(0, os.environ["PYTHONPATH"])
+          import cas_transport as t
+          repo, tag, path = sys.argv[1:]
+          token = t.pull_token("ghcr.io", repo)
+          req = urllib.request.Request(f"https://ghcr.io/v2/{repo}/manifests/{tag}",
+              headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.oci.image.manifest.v1+json"})
+          layer = json.load(urllib.request.urlopen(req))["layers"][0]
+          digest, size = layer["digest"], layer["size"]
+          ref = f"ghcr.io/{repo}:{tag}"
+          with open(path, "wb") as f:
+              f.truncate(size)
+          parts = 8; step = size // parts + 1
+          class Window:
+              def __init__(self, f, pos): self.f, self.pos = f, pos
+              def write(self, b): os.pwrite(self.f, b, self.pos); self.pos += len(b)
+          fd = os.open(path, os.O_WRONLY)
+          def one(i):
+              a = i * step; b = min(size, a + step)
+              # stream_blob reads bytes offset..size; stop at b with a capped size
+              t.stream_blob(ref, digest, b, Window(fd, a), offset=a)
+          with cf.ThreadPoolExecutor(parts) as pool:
+              list(pool.map(one, range(parts)))
+          os.close(fd)
+          print(size)
+          PY
+          }
+          D=/mnt/exp; sudo mkdir -p $D; sudo chown "$USER" $D
+          s=$(date +%s); SIZE=$(fetch "$REPO_CHUNK" "$TAG_CHUNK" $D/chunk.tar.zst)
+          row "download, 8 resumable ranges (to /mnt)" $(( $(date +%s) - s )) "$SIZE"
+          echo "sha256 check:"; time sha256sum $D/chunk.tar.zst
 
-          read -r URL SIZE TOKEN < <(blob "$REPO_CORE" "$TAG_CORE")
-          s=$(date +%s); get "$URL" "$TOKEN" | zstd -d -T0 -c | python3 bst-ci/scripts/cas_untar.py "$C"
-          row "cas_untar.py, core merged on top" $(( $(date +%s) - s )) "$SIZE"
-          du -sh "$C"; df -h /
+          s=$(date +%s); zstd -d -T0 -c $D/chunk.tar.zst > /dev/null
+          row "zstd -d from disk" $(( $(date +%s) - s )) "$SIZE"
+
+          C="$HOME/.cache/buildstream"; mkdir -p "$C/x"
+          s=$(date +%s); zstd -d -T0 -c $D/chunk.tar.zst | tar -x -C "$C/x"
+          row "zstd + GNU tar -x, empty dir" $(( $(date +%s) - s )) "$SIZE"
+          du -sh "$C/x"; find "$C/x" -type f | wc -l; rm -rf "$C/x"
+
+          s=$(date +%s); zstd -d -T0 -c $D/chunk.tar.zst | python3 bst-ci/scripts/cas_untar.py "$C"
+          row "zstd + cas_untar.py, empty cache" $(( $(date +%s) - s )) "$SIZE"
+
+          s=$(date +%s); zstd -d -T0 -c $D/chunk.tar.zst | python3 bst-ci/scripts/cas_untar.py "$C"
+          row "zstd + cas_untar.py, same tarball again (all present)" $(( $(date +%s) - s )) "$SIZE"
+          rm -f $D/chunk.tar.zst
+
+          s=$(date +%s); SIZE=$(fetch "$REPO_CORE" "$TAG_CORE" $D/core.tar.zst)
+          row "download core, 8 resumable ranges" $(( $(date +%s) - s )) "$SIZE"
+          s=$(date +%s); zstd -d -T0 -c $D/core.tar.zst | python3 bst-ci/scripts/cas_untar.py "$C"
+          row "zstd + cas_untar.py, core merged on top" $(( $(date +%s) - s )) "$SIZE"
+          du -sh "$C"; df -h / /mnt
