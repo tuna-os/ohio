@@ -243,7 +243,7 @@ checking to the unchanged `promote-stable.yml`.
 | Rule | Result |
 |---|---|
 | A `promote-stable.yml` or `rollback-stable.yml` run has not finished | wait for the next trigger |
-| `rollback-stable.yml` moved `:stable` after the last promotion | pause until a person promotes by hand (`just release --apply`) |
+| `rollback-stable.yml` moved `:stable` after the last promotion, or its move job started and did not succeed (it copies `:stable` first, so a failed run may have moved it) | pause until a person promotes by hand (`just release --apply`) |
 | Candidate: the newest `build-ohio.yml` run on `testing` whose `sign_final` succeeded at least 12 h ago | newer builds keep soaking |
 | The candidate's digest is already `:stable`, or it is not ahead of `:stable`'s commit | nothing to do |
 | `promote-stable.yml` already failed for the candidate and `testing` has moved past it (or a newer signed build is soaking) | wait for the newer build instead of retrying |
