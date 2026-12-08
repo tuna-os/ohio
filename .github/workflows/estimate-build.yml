@@ -31,6 +31,9 @@ jobs:
     with:
       image_name: ohio
       bst_target: oci/bluefin.bst
+      # Match build-ohio.yml: the new gnome-build-meta junction requires
+      # BuildStream >= 2.8, while bst-ci's default image has 2.7.
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
       num_chunks: '10'
       core_split: '200'
       extra_core_targets: >-

@@ -22,10 +22,9 @@ env:
 jobs:
   # ── Track core junctions for next (btw stream) ─────────────────
   # Tracks gnome-build-meta.bst along its branch (track: master in the
-  # element), then derives freedesktop-sdk.bst and patches/freedesktop-sdk
-  # from the tracked commit: our fdsdk pin and patch queue must match what
-  # gnome-build-meta itself uses, or the patch queue stops applying and
-  # cache reuse against GNOME's CAS is lost. Tracking fdsdk independently
+  # element), then derives freedesktop-sdk.bst from the tracked commit: our
+  # fdsdk pin must match what gnome-build-meta itself uses, or cache reuse
+  # against GNOME's CAS is lost. Tracking fdsdk independently
   # races ahead of gnome-build-meta whenever fdsdk tags a release (see the
   # 26.08beta.4 failure on 2026-08-17).
   #
@@ -68,7 +67,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git checkout -B auto/track-next-junction origin/next
-          git add elements/gnome-build-meta.bst elements/freedesktop-sdk.bst patches/freedesktop-sdk patches/freedesktop-sdk.manifest.json \
+          git add elements/gnome-build-meta.bst elements/freedesktop-sdk.bst \
             elements/bluefin/vte.bst elements/bluefin/alsa-utils.bst \
             elements/core/linux-fdsdk.bst elements/core/linux-ogc.bst
 
