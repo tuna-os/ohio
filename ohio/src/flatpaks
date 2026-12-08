@@ -5,7 +5,8 @@
 # recipe leaves `flatpaks` unset.
 #
 # The installer frontend is NOT listed here: install-flatpaks.sh installs it
-# from the tuna-os remote, under the id in ./installer-app-id.
+# from the digest-pinned OCI bundle (Containerfile, stage installer-flatpak),
+# under the id in ./installer-app-id.
 #
 # Format: one app ID per line, resolved from the flathub remote.
 org.mozilla.firefox

@@ -20,7 +20,8 @@ depends:
 - gnome-build-meta.bst:core/gnome-user-docs.bst
 - gnome-build-meta.bst:core/gnome-user-share.bst
 - gnome-build-meta.bst:core/gvfs-daemon.bst
-- gnome-build-meta.bst:core/orca.bst
+# Orca with its Spiel backend; also the junction's override of core/orca.bst.
+- tuna/orca.bst
 - gnome-build-meta.bst:core/rygel.bst
 - gnome-build-meta.bst:core/sushi.bst
 - gnome-build-meta.bst:core/tecla.bst

@@ -1,0 +1,5 @@
+# Defaults for the Tuna session (XDG_CURRENT_DESKTOP=Tuna:GNOME), read before
+# mimeapps.list. Plain text opens in GNOME Text Editor, not in Letters,
+# which also claims text/plain.
+[Default Applications]
+text/plain=org.gnome.TextEditor.desktop

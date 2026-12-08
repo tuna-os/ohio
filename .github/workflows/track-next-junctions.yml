@@ -22,10 +22,9 @@ env:
 jobs:
   # ── Track core junctions for next (btw stream) ─────────────────
   # Tracks gnome-build-meta.bst along its branch (track: master in the
-  # element), then derives freedesktop-sdk.bst and patches/freedesktop-sdk
-  # from the tracked commit: our fdsdk pin and patch queue must match what
-  # gnome-build-meta itself uses, or the patch queue stops applying and
-  # cache reuse against GNOME's CAS is lost. Tracking fdsdk independently
+  # element), then derives freedesktop-sdk.bst from the tracked commit: our
+  # fdsdk pin must match what gnome-build-meta itself uses, or cache reuse
+  # against GNOME's CAS is lost. Tracking fdsdk independently
   # races ahead of gnome-build-meta whenever fdsdk tags a release (see the
   # 26.08beta.4 failure on 2026-08-17).
   #
@@ -39,19 +38,12 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Get mergeraptor token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
-          private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
-
       - name: Checkout next branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: next
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ secrets.BST_BOT_TOKEN || secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}  # zizmor: ignore[artipacked] the PR step pushes the tracking branch with the persisted token
 
       - name: Setup Just
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
@@ -69,13 +61,13 @@ jobs:
 
       - name: Create or update PR against next
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.BST_BOT_TOKEN || secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git checkout -B auto/track-next-junction origin/next
-          git add elements/gnome-build-meta.bst elements/freedesktop-sdk.bst patches/freedesktop-sdk patches/freedesktop-sdk.manifest.json \
+          git add elements/gnome-build-meta.bst elements/freedesktop-sdk.bst \
             elements/bluefin/vte.bst elements/bluefin/alsa-utils.bst \
             elements/core/linux-fdsdk.bst elements/core/linux-ogc.bst
 

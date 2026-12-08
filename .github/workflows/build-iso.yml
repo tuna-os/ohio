@@ -3,16 +3,21 @@ name: Build and Publish Ohio Live ISO
 # The TunaOS live ISO for Ohio, ported from tuna-os/tromso's build-iso.yml
 # (docs/tunaos-live-iso.md): verify and pin the published image, build the
 # ISO with an embedded offline OCI payload, sign the ISO bytes (Sigstore
-# bundle), require the UEFI ready marker and a stable non-dark frame, and only
-# then publish dated R2 objects followed by the latest aliases.
+# bundle), and require the UEFI ready marker and a stable non-dark frame.
+#
+# No R2: nothing here uploads the ISO outside GitHub. The ISO, its checksum
+# and its Sigstore bundle are kept as Actions artifacts. User media moves to
+# ghcr.io the TunaOS way (tunaOS ADR 0018): the signed installer image
+# ghcr.io/tuna-os/ohio-installer, which the browser builder (iso.tunaos.org)
+# and Escape Hatch fetch and write.
 #
 # Dakota's own daily-iso.yml (files/live-iso, DAKOTA-LIVE) is a different
 # design and is left as it is.
 
 on:
   # promote-stable.yml calls this twice with one immutable candidate: a
-  # boot-checked build that publishes nothing, then, after :stable moves, the
-  # stable ISO under ohio/stable/. As in tuna-os/tromso.
+  # boot-checked build, then, after :stable moves, the stable ISO (kept as an
+  # Actions artifact). As in tuna-os/tromso.
   workflow_call:
     inputs:
       candidate_sha:
@@ -28,11 +33,11 @@ on:
         type: string
         default: ''
       release_channel:
-        description: 'stable publishes under ohio/stable/'
+        description: 'stable builds the ISO of a :stable digest'
         type: string
         default: ''
       skip_upload:
-        description: 'Build, sign and boot the ISO but publish nothing'
+        description: 'Kept for callers: nothing is uploaded outside GitHub Actions'
         type: boolean
         default: true
   workflow_run:
@@ -54,7 +59,7 @@ on:
   workflow_dispatch:
     inputs:
       skip_upload:
-        description: 'Build ISO but skip uploading to R2 (dry run)'
+        description: 'Required for a branch build (nothing is uploaded outside GitHub Actions)'
         required: false
         default: false
         type: boolean
@@ -100,7 +105,7 @@ jobs:
           ref: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
-      - name: Decide whether this run may publish
+      - name: Decide the release channel
         id: channel
         env:
           EVENT: ${{ github.event_name }}
@@ -109,12 +114,9 @@ jobs:
           RELEASE_CHANNEL: ${{ inputs.release_channel }}
           PAYLOAD_REF: ${{ inputs.payload_ref }}
         run: |
-          # testing ISOs go to ohio/, stable ISOs (promote-stable.yml only,
-          # pinned to the promoted digest) to ohio/stable/.
-          publish=true
-          if [ "$EVENT" = pull_request ] || [ "$SKIP_UPLOAD" = true ]; then
-            publish=false
-          elif [ "$REF_NAME" != testing ]; then
+          # A stable ISO (promote-stable.yml only) is pinned to the promoted
+          # digest. Nothing is uploaded outside GitHub Actions either way.
+          if [ "$EVENT" != pull_request ] && [ "$SKIP_UPLOAD" != true ] && [ "$REF_NAME" != testing ]; then
             echo "::error::Branch ISO builds require skip_upload=true"
             exit 1
           fi
@@ -123,14 +125,11 @@ jobs:
               if ! [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio@sha256:[0-9a-f]{64}$ ]]; then
                 echo "::error::a stable ISO needs payload_ref pinned to an ohio digest, got '${PAYLOAD_REF}'"
                 exit 1
-              fi
-              prefix=ohio/stable ;;
-            '') prefix=ohio ;;
+              fi ;;
+            '') ;;
             *) echo "::error::unknown release_channel '${RELEASE_CHANNEL}'"; exit 1 ;;
           esac
-          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
-          echo "r2_prefix=${prefix}" >> "$GITHUB_OUTPUT"
-          echo "- Channel: \`${RELEASE_CHANNEL:-testing}\`, R2 prefix \`${prefix}/\`, publish ${publish}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Channel: \`${RELEASE_CHANNEL:-testing}\` (kept as an Actions artifact; no R2)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Free disk space
         # Must run before Setup Just: tool-cache:true wipes the runner tool
@@ -148,7 +147,7 @@ jobs:
         run: sudo ln -sf "$(command -v just)" /usr/local/bin/just
 
       - name: Install dependencies
-        run: sudo apt-get update -qq && sudo apt-get install -y podman rclone mtools xorriso skopeo squashfs-tools jq python3-venv
+        run: sudo apt-get update -qq && sudo apt-get install -y podman mtools xorriso skopeo squashfs-tools jq python3-venv
 
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
@@ -294,47 +293,6 @@ jobs:
           echo "quit" | sudo socat - UNIX-CONNECT:/tmp/qemu-monitor.sock || true
           sudo grep -qE "OHIO_LIVE_READY|Finished live-ready\.service" /tmp/serial.log || \
             { echo "ERROR: Live environment did not reach ready state"; sudo tail -50 /tmp/serial.log; exit 1; }
-
-      # Publication is authorized only by a successful local candidate boot.
-      - name: Publish dated ISO objects
-        id: publish_dated
-        if: ${{ success() && steps.boot_verify.outcome == 'success' && steps.channel.outputs.publish == 'true' }}
-        env:
-          RCLONE_CONFIG_R2_TYPE: s3
-          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-          RCLONE_CONFIG_R2_REGION: auto
-          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: |
-          rclone copyto --checksum --immutable --log-level INFO --s3-no-check-bucket \
-            "${{ steps.iso.outputs.path }}" "R2:${R2_BUCKET}/${{ steps.channel.outputs.r2_prefix }}/${{ steps.iso.outputs.dated }}"
-          rclone copyto --checksum --immutable --log-level INFO --s3-no-check-bucket \
-            "${{ steps.checksum.outputs.path }}" "R2:${R2_BUCKET}/${{ steps.channel.outputs.r2_prefix }}/${{ steps.checksum.outputs.name }}"
-          rclone copyto --checksum --immutable --log-level INFO --s3-no-check-bucket \
-            "${{ steps.sign.outputs.bundle_path }}" "R2:${R2_BUCKET}/${{ steps.channel.outputs.r2_prefix }}/${{ steps.iso.outputs.dated }}.bundle"
-
-      - name: Promote latest ISO aliases
-        if: >-
-          ${{ steps.publish_dated.outcome == 'success' &&
-              success() && steps.boot_verify.outcome == 'success' &&
-              steps.channel.outputs.publish == 'true' }}
-        env:
-          RCLONE_CONFIG_R2_TYPE: s3
-          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-          RCLONE_CONFIG_R2_REGION: auto
-          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: |
-          rclone copyto --checksum --log-level INFO --s3-no-check-bucket \
-            "${{ steps.sign.outputs.bundle_path }}" "R2:${R2_BUCKET}/${{ steps.channel.outputs.r2_prefix }}/ohio-live-latest.iso.bundle"
-          rclone copyto --checksum --log-level INFO --s3-no-check-bucket \
-            "output/ohio-live-latest.iso-CHECKSUM" "R2:${R2_BUCKET}/${{ steps.channel.outputs.r2_prefix }}/ohio-live-latest.iso-CHECKSUM"
-          rclone copyto --checksum --log-level INFO --s3-no-check-bucket \
-            "${{ steps.iso.outputs.path }}" "R2:${R2_BUCKET}/${{ steps.channel.outputs.r2_prefix }}/ohio-live-latest.iso"
 
       - name: Upload ISO as artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

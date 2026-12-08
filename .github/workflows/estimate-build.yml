@@ -1,0 +1,49 @@
+name: Estimate build time
+
+# Comments on a pull request with the elements no cache has and how long
+# building them takes (tuna-os/bst-ci#142). Nothing is built. The overhead
+# is run 47494115286: a full multirunner run with nothing to build took
+# 115 minutes.
+
+on:
+  pull_request:
+    paths:
+      - 'elements/**'
+      - 'patches/**'
+      - 'include/**'
+      - 'files/**'
+      - 'project.conf'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: estimate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  estimate:
+    uses: tuna-os/bst-ci/.github/workflows/estimate-build.yml@ef19ece528e65fb547144b1832718444a68b3b74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    with:
+      image_name: ohio
+      bst_target: oci/bluefin.bst
+      # Match build-ohio.yml: the new gnome-build-meta junction requires
+      # BuildStream >= 2.8, while bst-ci's default image has 2.7.
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+      num_chunks: '10'
+      core_split: '200'
+      extra_core_targets: >-
+        freedesktop-sdk.bst:components/llvm.bst
+        freedesktop-sdk.bst:components/rust.bst
+        freedesktop-sdk.bst:extensions/mesa/llvm.bst
+        gnome-build-meta.bst:sdk/mozjs.bst
+        freedesktop-sdk.bst:components/cargo-c.bst
+        gnome-build-meta.bst:sdk/glycin.bst
+      history_workflow: build-ohio.yml
+      overhead_minutes: '115'
+      # Estimate the same plan that build-ohio.yml runs (tuna-os/bst-ci#154).
+      plan_from_remotes: true

@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-104-g53ad3e9974593d32829000f798d4e55a318a6ede
+  ref: v2026.11-118-ge8874d66fbc3c3815d1cc2a8b2bc1ea3ab0c88fb
 # Dakota uses Ghostty as primary terminal: enable dual-theme to track GNOME Dark/Light style.
 # Drop this patch once common ships dual-theme by default.
 - kind: patch
@@ -17,6 +17,10 @@ sources:
 # network, so drop the two lines rather than print missing-file errors.
 - kind: patch
   path: patches/common/0006-fastfetch-drop-weekly-stats.patch
+# Ohio's own update signatures: a sigstoreSigned scope for
+# ghcr.io/tuna-os/ohio that reads files/tuna/signing (installed below).
+- kind: patch
+  path: patches/common/0007-policy-tuna-os-ohio-sigstore.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -25,6 +29,11 @@ sources:
 - kind: local
   path: files/tuna/branding
   directory: ohio-branding
+# Ohio's cosign public key and registries.d entry for the policy scope that
+# 0007-policy-tuna-os-ohio-sigstore.patch adds.
+- kind: local
+  path: files/tuna/signing
+  directory: ohio-signing
 - kind: remote
   url: github-raw:projectbluefin/artwork/de74de65647f9109594345fd30966136d70fa458/assets/vector/logos/bluefin/bluefin-logo-light.svg
   ref: d336d743082bded58c561c2c53baf1896dae87d7346224d9d06512e6c247cf74
@@ -95,6 +104,16 @@ config:
     cp -r system_files/bluefin/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
+
+    # policy.json requires ghcr.io/tuna-os/ohio to be signed by this key
+    # (0007-policy-tuna-os-ohio-sigstore.patch). A wrong or missing key stops
+    # updates on every machine, so refuse to build without a real PEM key.
+    if [ "$(sed -n '1p' ohio-signing/tuna-os.pub)" != "-----BEGIN PUBLIC KEY-----" ]; then
+      echo "ERROR: files/tuna/signing/tuna-os.pub is not a cosign public key; the owner must supply Ohio's cosign.pub" >&2
+      exit 1
+    fi
+    install -Dm644 ohio-signing/tuna-os.pub "%{install-root}%{prefix}/lib/pki/containers/tuna-os.pub"
+    install -Dm644 ohio-signing/tuna-os.yaml "%{install-root}%{sysconfdir}/containers/registries.d/tuna-os.yaml"
 
     # Default Bluefin shell MOTD to disabled, while allowing user overrides.
     install -Dm644 /dev/null "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh"

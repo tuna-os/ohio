@@ -39,6 +39,7 @@ aliases:
   gnome_nightly: https://nightly.gnome.org/
   gnupg_ftp: https://www.gnupg.org/ftp/
   gstreamer: https://gstreamer.freedesktop.org/
+  huggingface: https://huggingface.co/
   infradead: https://www.infradead.org/
   kerberos: https://kerberos.org/
   kernel_pub: https://www.kernel.org/pub/
@@ -48,6 +49,7 @@ aliases:
   libvirt: https://libvirt.org/sources/
   mozilla: https://ftp.mozilla.org/pub/
   netfilter_pub: https://www.netfilter.org/pub/
+  nuget: https://api.nuget.org/
   nvidia: https://us.download.nvidia.com/
   openldap: https://openldap.org/
   openvpn: https://swupdate.openvpn.org/community/releases/

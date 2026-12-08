@@ -21,9 +21,10 @@ name: Promote testing to stable
 #   of the candidate digest (publishing nothing), and test-plain-install.yml
 #   and test-luks-install.yml install that digest from the live ISO and boot
 #   it. All three must pass.
-#   4. stable-iso: build-iso.yml builds the stable ISO from the same digest,
-#      with installed systems following :stable, and publishes it to R2 under
-#      ohio/stable/ (dated objects, then the ohio-live-latest.iso aliases).
+#   4. stable-iso: build-iso.yml builds, signs and boots the stable ISO from
+#      the same digest, with installed systems following :stable, and keeps
+#      it as an Actions artifact. Nothing goes to R2: user media comes from
+#      ghcr.io (the browser builder, Escape Hatch, the installer image).
 #
 # Dispatch only, and dry_run defaults to true; a dry run still runs the gates.
 # auto-promote-stable.yml dispatches it with dry_run=false for a soaked
@@ -141,6 +142,36 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "- Verified: \`${IMAGE}@${DIGEST}\` signed by \`${COSIGN_IDENTITY}\`" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check the signature installed systems require
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.verify.outputs.digest }}
+          ON_MISSING: fail
+        run: |
+          set -euo pipefail
+          # Installed systems take ghcr.io/tuna-os/ohio only with a signature
+          # from files/tuna/signing/tuna-os.pub (policy.json). Builds from
+          # before build-ohio.yml added it carry the keyless signature only,
+          # so a system that has the policy refuses them. The key is read as
+          # data from testing: this workflow has no checkout.
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '${DIGEST}'"; exit 1; }
+          key=$(mktemp)
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${GITHUB_REPOSITORY}/contents/files/tuna/signing/tuna-os.pub?ref=testing" > "$key"
+          [ "$(sed -n '1p' "$key")" = "-----BEGIN PUBLIC KEY-----" ] \
+            || { echo "::error::files/tuna/signing/tuna-os.pub on testing is not a public key"; exit 1; }
+          if cosign verify --key "$key" --new-bundle-format=false "${IMAGE}@${DIGEST}" > /dev/null; then
+            echo "- Key signature: present, installed systems accept \`${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          msg="${IMAGE}@${DIGEST} has no signature from files/tuna/signing/tuna-os.pub: installed systems that check it refuse this image and stay on the one they run"
+          echo "- **Key signature: missing.** ${msg}." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ON_MISSING" = fail ]; then
+            echo "::error::${msg}"
+            exit 1
+          fi
+          echo "::warning::${msg}. :stable still moves; follow up with a key-signed build."
+
       - name: Refuse to move stable backwards
         env:
           GH_TOKEN: ${{ github.token }}
@@ -241,14 +272,13 @@ jobs:
           done
 
   stable-iso:
-    name: Publish the stable ISO
+    name: Build the stable ISO
     needs: [candidate, promote]
     uses: ./.github/workflows/build-iso.yml
     permissions:
       contents: read
       packages: read
       id-token: write # Sigstore keyless signing of the ISO bytes
-    secrets: inherit # the R2 upload credentials
     with:
       candidate_sha: ${{ needs.candidate.outputs.sha }}
       payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}

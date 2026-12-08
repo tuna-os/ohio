@@ -5,7 +5,8 @@ name: Build Ohio (Multi-Runner)
 # workflow (tuna-os/bst-ci), which passes their CAS between jobs as zstd
 # tarballs on GHCR. build_final restores that CAS, builds the image and then
 # follows Dakota's own export path (`just export`, `just chunkify`,
-# `just lint`). sign_final signs the pushed digest with keyless cosign.
+# `just lint`). sign_final signs the pushed digest twice: keyless cosign, and the
+# tuna-os cosign key that installed systems check through policy.json.
 #
 # Dakota's own build.yml and publish.yml need projectbluefin's remote
 # execution credentials and Secure Boot key, so Ohio disables them in the
@@ -39,7 +40,7 @@ env:
   PUBLISH_NAME: ohio
   IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}
   BST_TARGET: oci/bluefin.bst
-  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -52,13 +53,16 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@a3face86dff4d4c82260b5bc59b4fa8fb8cfdd1d  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@ef19ece528e65fb547144b1832718444a68b3b74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
     with:
       image_name: ohio
       bst_target: oci/bluefin.bst
+      # gnome-build-meta requires BuildStream >= 2.8. Keep this in sync with
+      # BST2_IMAGE above: bst-ci's default is still BuildStream 2.7.
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
       num_chunks: ${{ inputs.num_chunks || '10' }}
       core_split: "200"
       # The shared spine that several chunks would each rebuild otherwise
@@ -75,6 +79,25 @@ jobs:
       core_budget_minutes: "300"
       soft_core_budget: true
       soft_chunk_budget: true
+      # Leave core's CAS objects out of each chunk archive. build_final
+      # restores core first, then the chunks, so the cache is the same, but
+      # it no longer downloads core again inside every chunk tarball
+      # (run 47541377923: chunk0 alone wrote 782k objects in 6 minutes;
+      # the restore took 46 of the final job's 79 minutes). tuna-os/bst-ci#152.
+      delta_chunk_archives: true
+      # Plan only the elements that no remote cache in buildstream-ci.conf
+      # has. Ohio's estimate (run 47568039440) found 1,136 of 1,206 on the
+      # public caches, so core gets the other 70 and no chunk runs, where
+      # before every job pulled and archived the cached elements again.
+      # Run 47595689777 shows the cost: build_final spent 1 h 42 min
+      # restoring ten chunk archives one by one and filled the disk.
+      # tuna-os/bst-ci#154, step 3 of tuna-os/bst-ci#152.
+      plan_from_remotes: true
+      # With few elements left, round_robin put all 86 in core, which built
+      # them on one runner for 167 min (run 47607752294). single_owner gives
+      # core only what two chunks share and spreads the rest out
+      # (tuna-os/bst-ci#155).
+      plan_strategy: single_owner
 
   build_final:
     needs: multirunner
@@ -150,11 +173,21 @@ jobs:
           OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
           OCI_IMAGE_REVISION: ${{ github.sha }}
           OCI_IMAGE_VERSION: testing
-        run: just export default
+          # Drop the BuildStream cache once the image is checked out: the
+          # podman load and squash do not fit beside it on the runner's disk.
+          EXPORT_DROP_BST_CACHE: '1'
+        run: |
+          df -h /
+          just export default
+          df -h /
 
-      # Export is done; the BuildStream cache does not fit beside chunkify.
+      # The export already dropped the cache; this keeps chunkify safe if it
+      # ever does not.
       - name: Free the BuildStream cache
-        run: sudo rm -rf "${HOME}/.cache/buildstream"
+        run: |
+          sudo rm -rf "${HOME}/.cache/buildstream"
+          sudo podman image prune -f >/dev/null || true
+          df -h /
 
       - name: Chunkify and lint
         env:
@@ -288,3 +321,38 @@ jobs:
           cosign verify "$ref" \
             --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+
+      # Installed systems check this signature: policy.json requires
+      # ghcr.io/tuna-os/ohio to be signed by files/tuna/signing/tuna-os.pub,
+      # read through registries.d/tuna-os.yaml (use-sigstore-attachments), so
+      # it is written as the legacy sha256-<digest>.sig attachment.
+      - name: Check out the public key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: files/tuna/signing
+          sparse-checkout-cone-mode: false
+
+      - name: Sign the image (cosign key, checked by policy.json)
+        env:
+          IMAGE_DIGEST: ${{ needs.build_final.outputs.digest }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$COSIGN_PRIVATE_KEY" ] || { echo "::error::COSIGN_PRIVATE_KEY is not set"; exit 1; }
+          ref="${IMAGE_REGISTRY}/${PUBLISH_NAME}@${IMAGE_DIGEST}"
+          [[ "$ref" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::not a digest reference: ${ref}"; exit 1; }
+          for i in 1 2 3; do
+            cosign sign --yes --key env://COSIGN_PRIVATE_KEY \
+              --new-bundle-format=false --use-signing-config=false "$ref" && break
+            [ "$i" = 3 ] && { echo "::error::cannot sign ${ref} with the key"; exit 1; }
+            sleep 20
+          done
+          # The key installed systems hold must verify what was just pushed.
+          # --new-bundle-format=false reads the legacy .sig attachment written
+          # above. Without it cosign 3 reads the keyless bundle from the step
+          # before and fails: "expected key signature, not certificate"
+          # (run 47675363937).
+          cosign verify --key files/tuna/signing/tuna-os.pub --new-bundle-format=false "$ref" > /dev/null

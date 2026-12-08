@@ -1,0 +1,55 @@
+# Image-based installer for the cell ohio:tuna (tuna-os/tunaOS#5539,
+# tuna-os/tunaOS#4905, ADR 0018 there).
+#
+# This workflow copies nothing. It calls the 7-stage workflow of
+# tuna-os/tunaOS at a pinned commit. That workflow builds the hybrid medium
+# from ghcr.io/tuna-os/ohio:latest with the tunaOS installer-medium/
+# scripts, boots the exact bytes as a CD-ROM and as a USB disk under QEMU,
+# runs the seven stages, and publishes the installer OCI image by digest only
+# after all stages pass.
+#
+# NOT a gate yet: dispatch only, publish off by default. Turn `publish` on
+# only after one green run. Users then stream the installer image in the
+# browser builder or write it with Escape Hatch; no ISO goes to R2.
+name: Image installer (ohio:tuna)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish ghcr.io/tuna-os/ohio-installer by digest after all seven stages pass"
+        required: false
+        default: false
+        type: boolean
+      candidate:
+        description: "Image digest (sha256:...) for the switch stage; empty leaves stage 7 a marker"
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+# Not the group name of the called workflow (image-installer-<ref>): a caller
+# and a called workflow with one group deadlock, and the run fails at start
+# (run 45554612121 in tuna-os/tromso).
+concurrency:
+  group: image-installer-caller-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: ohio:tuna
+    permissions:
+      contents: read
+      packages: write # the installer image, only with publish
+      id-token: write # keyless cosign for that image
+      actions: read
+    # tuna-os/tunaOS#4962. `tunaos_ref` must be the same commit as this line:
+    # the called workflow checks out its own scripts by that input.
+    uses: tuna-os/tunaOS/.github/workflows/image-installer.yml@9a33f2ce98c9660628a43c5bbf5d5212682f0f3e
+    with:
+      cell: ohio:tuna
+      tunaos_ref: 9a33f2ce98c9660628a43c5bbf5d5212682f0f3e
+      dest: ghcr.io/tuna-os/ohio-installer
+      candidate: ${{ inputs.candidate }}
+      publish: ${{ inputs.publish }}

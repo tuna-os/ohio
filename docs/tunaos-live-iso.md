@@ -15,7 +15,7 @@ Build Ohio (Multi-Runner) ──► ghcr.io/tuna-os/ohio:testing (cosign keyless
         ▼
 build-iso.yml: verify publisher signature → pin digest → build ISO
         → Sigstore bundle over the ISO bytes → UEFI boot gate
-        (OHIO_LIVE_READY + stable non-dark frame) → R2 dated objects → latest aliases
+        (OHIO_LIVE_READY + stable non-dark frame) → Actions artifacts (no R2)
 
 test-plain-install.yml / test-luks-install.yml (PR on ISO inputs, weekly, dispatch):
 debug ISO → fisherman install over SSH → reboot → (LUKS: Plymouth prompt, unlock)
@@ -49,10 +49,18 @@ The live session:
   no lock, blanking or sleep (`/etc/dconf/db/distro.d/99-ohio-live`).
 - Dakota's live masks (updaters, first-boot jobs, ESP writers, swap file).
 - The installer is `org.bootcinstaller.Installer`, the GNOME frontend from
-  tuna-os/installer, from `https://tunaos.org/flatpak/tuna-os.flatpakrepo`,
-  in the ISO only. `ohio/src/installer-app-id` names it for both scripts.
-  No `org.tunaos.Installer` app exists on that remote; the GNOME row of
-  `INSTALLER-FRONTENDS.md` (tuna-os/tunaos) is this app.
+  tuna-os/installer, in the ISO only. It is built into the ISO from the
+  Flatpak OCI bundle `ghcr.io/tuna-os/bootc-installer:gnome-x86_64`, pinned
+  by manifest digest (`INSTALLER_OCI_DIGEST`, Containerfile stage
+  `installer-flatpak`): skopeo fetches it, `flatpak build-import-bundle
+  --oci` imports it into a local repo, and `install-flatpaks.sh` installs it
+  from a temporary `file://` remote that it deletes afterwards. No Flatpak
+  remote of TunaOS is used (the `tuna-os` remote is not used anywhere).
+  Bump the digest on purpose, from
+  `skopeo inspect docker://ghcr.io/tuna-os/bootc-installer:gnome-x86_64`.
+  `ohio/src/installer-app-id` names the app for both scripts and the
+  Containerfile stage. The GNOME row of `INSTALLER-FRONTENDS.md`
+  (tuna-os/tunaos) is this app.
 - Tuna Desktop runs no XDG autostart, so the installer is the user unit
   `ohio-live-installer.service`, `WantedBy=tuna-session.target`.
 - fisherman (bundled in the Flatpak) is linked at `/usr/local/bin/fisherman`;
@@ -65,16 +73,19 @@ The live session:
 
 ## Publication (`build-iso.yml`)
 
-Fails closed: R2 uploads run only on `testing`, never on pull requests or with
-`skip_upload`, and only after the signature check and the boot gate pass.
-Uploads use the organization secrets `R2_ACCESS_KEY_ID`,
-`R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT` and `R2_BUCKET` under the `ohio/`
-prefix: dated ISO, checksum and `.bundle` first (`rclone --immutable`), then
-the `ohio-live-latest.iso*` aliases. Verify a download with:
+Nothing is uploaded to R2 or anywhere outside GitHub. Every run keeps the
+ISO, its checksum and its Sigstore `.bundle` as Actions artifacts (the ISO
+for 7 days, the bundle for 14). A stable ISO (`release_channel: stable`, from
+`promote-stable.yml`) must be pinned to an `ohio@sha256:` digest. User media
+is moving to ghcr.io the TunaOS way (tunaOS ADR 0018): a signed installer
+image, `ghcr.io/tuna-os/ohio-installer`, that the browser builder
+(iso.tunaos.org) and Escape Hatch fetch and write.
+
+Verify an ISO you downloaded from a run's artifacts with its bundle:
 
 ```bash
-sha=$(sha256sum ohio-live-latest.iso | cut -d' ' -f1)
-cosign verify-blob --bundle ohio-live-latest.iso.bundle \
+sha=$(sha256sum ohio-live.iso | cut -d' ' -f1)
+cosign verify-blob --bundle ohio-live.iso.bundle \
   --certificate-identity https://github.com/tuna-os/ohio/.github/workflows/build-iso.yml@refs/heads/testing \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com "sha256:${sha}"
 ```
@@ -95,14 +106,15 @@ install, so the installed boot is visible on serial.
 
 ## Not ported (yet)
 
-- tromso's `release-health.py` qualification artifacts, `promote-stable.yml`
-  and the stable channel: Ohio has only `testing` (tuna-os/ohio#6, "Build
-  and publish").
+- tromso's `release-health.py` qualification artifacts. The stable channel
+  itself is live: `promote-stable.yml` promotes a tested `:testing` digest to
+  `:stable` (see Publication above and the README's image streams).
 - tromso's `test.yml` round-robin: the install tests run on PRs that touch
   their inputs, weekly and on dispatch, and are not required checks.
 
 ## Troubleshooting log
 
-No run has exercised this pipeline yet: the first Ohio image was still
-building when it landed. Add a row (date, symptom, measured cause, fix, run
-link) for each failure, as tromso's `docs/ci-and-iso-pipeline.md` does.
+This pipeline is exercised: the README's status table shows the live ISO
+boot, plain install and LUKS install tests passing. Add a row (date, symptom,
+measured cause, fix, run link) for each failure, as tromso's
+`docs/ci-and-iso-pipeline.md` does.

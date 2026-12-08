@@ -9,7 +9,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-13-g440418124b8da7baff702511fcd23291fb67c169
+  ref: v1.0.0-beta.4-514-gf110f53119a86678eb0f369c466466dfd9ac635c
 - kind: cargo2
   url: crates:crates
   ref:
@@ -519,8 +519,8 @@ sources:
     sha: 53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed
   - kind: registry
     name: futures-lite
-    version: 2.6.1
-    sha: f78e10609fe0e0b3f4157ffab1876319b5b0db102a2c60dc4626306dc46b44ad
+    version: 2.7.0
+    sha: 28aadd44bf60a243dd4f49b467a5ff30fee9e4dbaed326795d433ffa8a561730
   - kind: registry
     name: futures-macro
     version: 0.3.34
@@ -675,12 +675,12 @@ sources:
     sha: eb906c98f0b4cc9002594e337e83f40492aa6dca22c97242f13be5b046c5f338
   - kind: registry
     name: gtk4-session-lock
-    version: 0.4.1
-    sha: 26659c1334b67c91fc270ebb5ccfb6f20c92b169164b967bcf9f62d79d1f033f
+    version: 0.5.0
+    sha: 8558775b0be6d14d425556ad6b4d4228355f9e32ae7057c5f205a1bafaf7609d
   - kind: registry
     name: gtk4-session-lock-sys
-    version: 0.4.1
-    sha: 51b694670ce8c85cfdafeaec6faf1567bf6abe661be147ba9dab0059564522ba
+    version: 0.5.0
+    sha: b2849d3f27f0517d3562432ef022cc2172038e0f8b4f3ad1b823912922a7d5a9
   - kind: registry
     name: gtk4-sys
     version: 0.11.5
@@ -1459,24 +1459,24 @@ sources:
     sha: e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348
   - kind: registry
     name: serde_json
-    version: 1.0.154
-    sha: e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6
+    version: 1.0.157
+    sha: debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc
   - kind: registry
     name: serde_repr
     version: 0.1.21
     sha: 8d3b1629de253c70a0508c3899572da79ca359fdab27c7920ff00406df418906
   - kind: registry
     name: serde_spanned
-    version: 1.1.1
-    sha: 6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26
+    version: 1.1.3
+    sha: 9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782
   - kind: registry
     name: sha2
     version: 0.10.9
     sha: a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283
   - kind: registry
     name: sha2
-    version: 0.11.2
-    sha: 5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27
+    version: 0.11.3
+    sha: 820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c
   - kind: registry
     name: shlex
     version: 1.3.0
@@ -1575,10 +1575,6 @@ sources:
     sha: 396a35feb67335377e0251fcbc1092fc85c484bd4e3a7a54319399da127796e7
   - kind: registry
     name: system-deps
-    version: 8.0.0
-    sha: 83779a5c956bcb6ba627a4ecf0a9d7625db47d7537e0892d97f712ac995648a3
-  - kind: registry
-    name: system-deps
     version: 9.0.0
     sha: 8a0dae2cbca1f0ff93795713cfe0a4c02f760e3c0b8ae2ab4ec4045808ff429f
   - kind: registry
@@ -1635,24 +1631,24 @@ sources:
     sha: b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3
   - kind: registry
     name: toml
-    version: 1.1.6+spec-1.1.0
-    sha: 920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a
+    version: 1.2.3+spec-1.1.0
+    sha: 26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073
   - kind: registry
     name: toml_datetime
-    version: 1.1.1+spec-1.1.0
-    sha: 3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7
+    version: 1.1.3+spec-1.1.0
+    sha: 173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49
   - kind: registry
     name: toml_edit
     version: 0.25.15+spec-1.1.0
     sha: 1340ea94a5856333492c9064b02c778b191dd2c853778d9609debdcdfea3a614
   - kind: registry
     name: toml_parser
-    version: 1.1.3+spec-1.1.0
-    sha: 1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56
+    version: 1.1.7+spec-1.1.0
+    sha: 0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a
   - kind: registry
     name: toml_writer
-    version: 1.1.2+spec-1.1.0
-    sha: 7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2
+    version: 1.2.0+spec-1.1.0
+    sha: 009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a
   - kind: registry
     name: tracing
     version: 0.1.44
@@ -1943,8 +1939,8 @@ sources:
     sha: acf4d1bc32aa46eec18caa634ec3cf4c05bfa151f12b93b510b15190f69a1ca8
   - kind: registry
     name: xcursor
-    version: 0.3.11
-    sha: 163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23
+    version: 0.3.12
+    sha: 083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac
   - kind: registry
     name: xdg
     version: 3.0.0
@@ -1975,16 +1971,16 @@ sources:
     sha: 7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448
   - kind: registry
     name: zbus
-    version: 6.5.0
-    sha: 9a7f9f5dd97fa527c1202ba1cb35d48e07f77d4de8542317c854f7aef22b0668
+    version: 6.6.0
+    sha: 1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe
   - kind: registry
     name: zbus_macros
-    version: 6.5.0
-    sha: 2f5aa7f2c4ea81b7ccfb26bafefdb4d1a44dd9d4f82c8426173a3727311743e4
+    version: 6.6.0
+    sha: f6101224e3a5ff01f23f19510837e30aae926060869781b79f7b230203420c26
   - kind: registry
     name: zbus_utils
-    version: 6.1.0
-    sha: af55e52da295311b368c45bcae221f020e28e97a2420360170ce389218e76ec7
+    version: 6.2.0
+    sha: 7b180774785a9d3ae6695dbf0d0baac91eb4facef62f7be0007d3e3965d86fc6
   - kind: registry
     name: zcheapstr
     version: 1.3.0

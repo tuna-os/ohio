@@ -36,10 +36,11 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 - **Tuna extensions in place of GNOME Shell extensions.** There is no GNOME Shell to run Dakota's extensions in, so they stay out of the image. Their behaviour comes from Tuna Desktop instead ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)):
   - Caffeine, AppIndicator, fuzzy app search, Bazaar, Gradia and the audio device hider and renamer are built into Tuna's shell.
   - Dash to Dock, Blur my Shell and Tiling Shell are native Tuna features.
-  - GSConnect, Custom Command Menu and BudsLink run as Tuna extensions and are on by default, as in Dakota.
+  - Valent (in place of GSConnect, owner decision; its Flatpak is preinstalled), Custom Command Menu and BudsLink run as Tuna extensions and are on by default, as in Dakota.
   - Tailscale, Sync Folder Toggle and Power Status Color are Tuna extensions too. Turn them on in Extensions.
 
-  `elements/tuna/extension-defaults.bst` sets these defaults and keeps Dakota's dconf keyfiles. `elements/tuna/gsconnect.bst` ships GSConnect's daemon without GNOME Shell.
+  `elements/tuna/extension-defaults.bst` sets these defaults and keeps Dakota's dconf keyfiles.
+- **Speech through Spiel, with a Piper voice.** [Spiel](https://project-spiel.org/) and its eSpeak NG and Piper (libpiper) providers ship as system D-Bus services, from Tuna's forks, with one high-quality English Piper voice, `en_US-ljspeech-high` (public domain, pinned with its `MODEL_CARD`). Orca, with tuna-os/orca-spiel's Spiel-parity patches, speaks through Spiel with eSpeak NG by default; Speech Dispatcher's default module is Spiel too (speechd-spiel), so `spd-say` and read-aloud apps get Piper. Switch Orca back to Speech Dispatcher in its Preferences. [docs/speech.md](docs/speech.md) covers the defaults, adding voices and the licences.
 
 ## Status
 
@@ -49,6 +50,7 @@ Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
 | Live ISO boots (`OHIO_LIVE_READY` on serial) | [build-iso](.github/workflows/build-iso.yml) | passing |
 | Plain install, then boot to the Tuna desktop with fastfetch in a terminal | [test-plain-install](.github/workflows/test-plain-install.yml) | passing |
 | LUKS install, Plymouth unlock, then boot | [test-luks-install](.github/workflows/test-luks-install.yml) | passing |
+| Speech: Spiel speaks with Piper, Orca on Spiel echoes keys through eSpeak NG and follows Say All by marks, `spd-say` speaks through Spiel (every audio check fails on silence) | [test-plain-install](.github/workflows/test-plain-install.yml), step "Speech proof" | new |
 | Utah OSTree to Ohio on btrfs+LUKS (`bootc-migrate`) | [media-writer#31](https://github.com/tuna-os/media-writer/pull/31) | passing on a branch run |
 
 Remaining parity work is tracked in [#6](https://github.com/tuna-os/ohio/issues/6). Tuna Desktop's own state is in its [v1 checklist](https://github.com/tuna-os/tuna-desktop/blob/main/docs/v1.md).
@@ -73,7 +75,7 @@ cosign verify ghcr.io/tuna-os/ohio:testing \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-**Live ISO.** [build-iso](.github/workflows/build-iso.yml) builds `ohio-live-<date>-<sha>.iso`, signs the ISO bytes with Sigstore (a `.bundle` beside each ISO) and boot-tests it before upload. Stable ISOs go to the `ohio/stable/` R2 prefix as `ohio-live-latest.iso` with its `-CHECKSUM`; daily ISOs from `:testing` go to `ohio/`. An installed system follows the stream of the ISO it came from.
+**Live ISO.** [build-iso](.github/workflows/build-iso.yml) builds `ohio-live-<date>-<sha>.iso`, signs the ISO bytes with Sigstore (a `.bundle` beside each ISO) and boot-tests it. The ISO is kept as a GitHub Actions artifact; nothing goes to R2. User media is moving to ghcr.io the TunaOS way ([tunaOS ADR 0018](https://github.com/tuna-os/tunaOS/blob/main/docs/adr/0018-image-installer-suite-and-fisherman-retirement.md)): a signed installer image that the browser builder and Escape Hatch fetch and write. An installed system follows the stream of the ISO it came from.
 
 ## Image streams
 
@@ -81,6 +83,7 @@ cosign verify ghcr.io/tuna-os/ohio:testing \
 |---|---|
 | `:testing` | Daily builds from the `testing` branch, also tagged `:latest`, `:testing-<date>` and the commit SHA. |
 | `:stable` | A `:testing` build promoted by [promote-stable](.github/workflows/promote-stable.yml), also tagged `:stable-<date>`. Promotion copies the signed digest after that digest has passed a live ISO boot, a plain install and a LUKS install, then publishes the stable ISO. [rollback-stable](.github/workflows/rollback-stable.yml) moves it back. |
+| `:branch-<name>` | A manual [build-ohio](.github/workflows/build-ohio.yml) run on another branch, unsigned, so a pull request's image can go through the install tests (`test-plain-install.yml` with `payload_ref`) before it merges. Not for use. |
 
 ## Building from source
 
@@ -89,7 +92,7 @@ just bst build oci/bluefin.bst
 just export
 ```
 
-See [AGENTS.md](AGENTS.md) for the contributor workflow, and [docs/](docs/) for Dakota's design notes, which still apply.
+See [AGENTS.md](AGENTS.md) for the contributor workflow, and [docs/](docs/) for design notes inherited from Dakota, which are being brought over to Ohio as they are updated.
 
 ## Credits
 

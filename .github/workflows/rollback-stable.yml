@@ -81,6 +81,36 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "- Verified: \`${IMAGE}@${DIGEST}\` signed by \`${COSIGN_IDENTITY}\`" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check the signature installed systems require
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.verify.outputs.digest }}
+          ON_MISSING: warn
+        run: |
+          set -euo pipefail
+          # Installed systems take ghcr.io/tuna-os/ohio only with a signature
+          # from files/tuna/signing/tuna-os.pub (policy.json). Builds from
+          # before build-ohio.yml added it carry the keyless signature only,
+          # so a system that has the policy refuses them. The key is read as
+          # data from testing: this workflow has no checkout.
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '${DIGEST}'"; exit 1; }
+          key=$(mktemp)
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${GITHUB_REPOSITORY}/contents/files/tuna/signing/tuna-os.pub?ref=testing" > "$key"
+          [ "$(sed -n '1p' "$key")" = "-----BEGIN PUBLIC KEY-----" ] \
+            || { echo "::error::files/tuna/signing/tuna-os.pub on testing is not a public key"; exit 1; }
+          if cosign verify --key "$key" --new-bundle-format=false "${IMAGE}@${DIGEST}" > /dev/null; then
+            echo "- Key signature: present, installed systems accept \`${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          msg="${IMAGE}@${DIGEST} has no signature from files/tuna/signing/tuna-os.pub: installed systems that check it refuse this image and stay on the one they run"
+          echo "- **Key signature: missing.** ${msg}." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ON_MISSING" = fail ]; then
+            echo "::error::${msg}"
+            exit 1
+          fi
+          echo "::warning::${msg}. :stable still moves; follow up with a key-signed build."
+
       - name: Summary
         env:
           SHA: ${{ inputs.target_sha }}

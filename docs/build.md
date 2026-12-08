@@ -4,8 +4,8 @@
 
 | Tool | Why | Install |
 |---|---|---|
-| `podman` (rootful + rootless) | BST container + export/boot | Pre-installed on Bluefin |
-| `just` | All build/test commands | Pre-installed on Bluefin |
+| `podman` (rootful + rootless) | BST container + export/boot | Your OS package manager / Homebrew |
+| `just` | All build/test commands | Your OS package manager / `brew install just` |
 | `qemu` | VM boot | `brew install qemu` |
 | `virtiofsd` | `just boot-fast` only | Host package manager / `brew install virtiofsd` |
 | `bcvk` | Ephemeral VM from container | `cargo install --locked --git https://github.com/bootc-dev/bcvk bcvk` |
@@ -114,8 +114,9 @@ including the OCI source in `brew-tarball.bst`. Architecture-specific ARM URLs a
 checksums stay pinned together, so the two architectures may have different
 versions. Shared sources and junctions still advance; this is not an ARM build
 validation or removal of ARM support. Core updates
-derive the freedesktop-sdk pin from GNOME Build Meta and run `just patch-sync`
-plus `just patch-drift-check`; never track the SDK independently.
+derive the freedesktop-sdk pin from GNOME Build Meta; never track the SDK
+independently. GNOME Build Meta applies no patches to that junction, and the
+update fails if it starts to, because Ohio must then apply the same ones.
 
 ### Kernels and the next stream
 
@@ -194,6 +195,13 @@ those subsets. `--record-dir` is for CI bundle artifacts, not needed locally.
 
 ## Desktop integrations
 
+> Scope: this section describes the desktop-integration design Ohio inherits
+> from Dakota, where it was written around GNOME Shell extensions and Quick
+> Settings. Ohio has no GNOME Shell: on Ohio these behaviours are Tuna Desktop
+> features and extensions instead (see the README's "What is different from
+> Dakota"). Read the extension-specific notes below as the inherited design,
+> not as a description of Ohio's shipped desktop.
+
 Keep the established desktop defaults, with fuzzy application search, Tiling
 Shell, and BudsLink enabled. BudsLink's default panel stays hidden until a
 supported device is present. Syncthing Toggle, Tailscale Quick Settings, the
@@ -257,12 +265,16 @@ modify the same Quick Settings controls.
 
 ## Fastfetch ownership
 
-`bluefin/common.bst` installs the fastfetch config and wrapper from its pinned
-`projectbluefin/common` source. Do not copy the layout into Dakota or snapshot
-its icons/colors in tests. Common updates should carry presentation changes
-without a second sync step.
+Ohio ships TunaOS's fastfetch layout, not Common's: `tuna/branding.bst`
+installs Ohio's config (Ohio's name as a two-tone lettermark, then
+`Ohio · part of TunaOS, built on GNOME OS`), and `bluefin/common.bst` *removes*
+Common's `ublue-fastfetch` aliases. See [branding.md](branding.md) for the
+current arrangement and its proofs. Do not reintroduce Common's fastfetch
+layout or snapshot its icons/colors in tests.
 
-Common's install-date line reads `/var/lib/ublue-os/install-date` first and
+The install-date record the layout reads is still written by the inherited
+Common machinery: Common's install-date line reads
+`/var/lib/ublue-os/install-date` first and
 falls back to `/var/log` only when that record is missing. `firstboot-date.bst`
 owns that runtime record, not the presentation; `nerd-fonts-symbols.bst`
 supplies icon fallback without changing the default text font.
@@ -278,10 +290,10 @@ record dated 2011, which can only have been written under that build-epoch
 clock, with the date of the first synchronized boot.
 See [systemd-timesyncd.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-timesyncd.service.html).
 
-`patches/common/0006-fastfetch-drop-weekly-stats.patch` removes an input Dakota
+`patches/common/0006-fastfetch-drop-weekly-stats.patch` removes an input Ohio
 cannot provide. It drops the weekly user and Bazaar install count lines,
 because other images fill `fastfetch-user-count` and `bazaar-install-count`
-with a build-time network fetch that Dakota's sandboxed builds cannot make. Do
+with a build-time network fetch that Ohio's sandboxed builds cannot make. Do
 not ship placeholder or invented counts in their place.
 
 Run `just bst build bluefin/common.bst` to exercise the patches against the
@@ -291,8 +303,13 @@ image.
 
 ## Ghostty theme and configuration defaults
 
+> Scope: Ghostty is Dakota's terminal, not Ohio's. Ohio's only terminal is
+> Blueshell (see the README and [branding.md](branding.md)). The patches below
+> are inherited from Dakota through Common and stay in the tree with the
+> Ghostty element; they do not make Ghostty an Ohio default.
+
 `bluefin/common.bst` imports Ghostty's GNOME profile from `projectbluefin/common`.
-Because Dakota uses Ghostty as its primary terminal emulator:
+In Dakota, which uses Ghostty as its primary terminal emulator:
 - `patches/common/0002-ghostty-dual-theme.patch` configures `theme = light:Catppuccin Latte,dark:Catppuccin Mocha`
   so that Ghostty follows the GNOME Dark/Light style toggle button out of the box.
   Drop this patch once common carries dual-theme by default.

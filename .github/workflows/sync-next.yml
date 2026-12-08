@@ -37,8 +37,6 @@ env:
     elements/core/linux-ogc.bst
     files/linux/config-utils.sh
     files/linux/fdsdk-config.sh
-    patches/freedesktop-sdk
-    patches/freedesktop-sdk.manifest.json
     patches/linux
     patches/linux-ogc
     files/linux-ogc

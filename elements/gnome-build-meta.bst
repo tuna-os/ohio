@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: gnome:gnome-build-meta.git
   track: gnome-51
-  ref: 51.1-36-g8a89846df11e86cee57c728a86a247e61d604b84
+  ref: 51.1-69-gec1fa27342c4f5ae018fe2f06b20d6756ff98a13
 - kind: patch_queue
   path: patches/gnome-build-meta
 
@@ -25,6 +25,13 @@ config:
 
     # Ohio: GNOME core without GNOME Shell and Mutter; Tuna Desktop replaces them
     core/meta-gnome-core-shell.bst: tuna/meta-gnome-core-shell.bst
+
+    # Ohio: Orca built with its Spiel backend (default stays Speech Dispatcher)
+    core/orca.bst: tuna/orca.bst
+
+    # Ohio: GNOME Online Accounts with the Matrix provider and the PKCE fix
+    # carried from tuna-os/gnome-online-accounts (see the element)
+    core-deps/gnome-online-accounts.bst: tuna/gnome-online-accounts.bst
 
     # Override to track bootc ahead of gnome-build-meta upstream (gnome-50 is at v1.12.1)
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical

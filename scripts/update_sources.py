@@ -30,8 +30,6 @@ TRACKED = [
     ("bluefin/shell-extensions/blur-my-shell.bst", "blur-my-shell extension", ""),
     ("bluefin/shell-extensions/dash-to-dock.bst", "dash-to-dock extension", ""),
     ("bluefin/shell-extensions/gsconnect.bst", "gsconnect extension", ""),
-    # Ohio: the same GSConnect source, built without GNOME Shell for its daemon.
-    ("tuna/gsconnect.bst", "gsconnect daemon", ""),
     ("bluefin/shell-extensions/custom-command-menu.bst", "custom-command-menu extension", ""),
     ("bluefin/efibootmgr.bst", "efibootmgr", ""),
     ("bluefin/shell-extensions/caffeine.bst", "caffeine extension", ""),
@@ -44,6 +42,24 @@ TRACKED = [
     ("bluefin/uutils-coreutils.bst", "uutils-coreutils", "review: core system component"),
     # Ohio: Tuna Desktop follows its main branch (cargo2 crates re-tracked).
     ("tuna/tuna-desktop.bst", "tuna-desktop", "review: unreleased branch head"),
+    # Ohio: Valent's Files extension, from tuna-os/valent's tuna/main.
+    ("tuna/valent-nautilus.bst", "valent nautilus extension", "review: unreleased branch head"),
+    # Spiel speech stack (docs/speech.md).
+    ("tuna/orca.bst", "Orca (Spiel-parity patches)",
+     "review: gnome-51 branch head; patches/orca comes from tuna-os/orca-spiel"),
+    # Spiel's tuna-os forks move together, on their +tunaN tags.
+    ("tuna/spiel/libspiel.bst", "libspiel (tuna-os fork)",
+     "review: move with libspeechprovider and speech-provider-espeak"),
+    ("tuna/spiel/libspeechprovider.bst", "libspeechprovider (tuna-os fork)",
+     "review: move with libspiel and speech-provider-espeak"),
+    ("tuna/spiel/speech-provider-espeak.bst", "speech-provider-espeak (tuna-os fork)",
+     "review: move with libspiel and libspeechprovider; cargo2 crates re-tracked"),
+    ("tuna/spiel/libpiper.bst", "libpiper (piper1-gpl)",
+     "review: the eSpeak NG and open_jtalk commits and the ONNX Runtime package "
+     "must match the new libpiper/CMakeLists.txt"),
+    ("tuna/spiel/speech-provider-piper.bst", "speech-provider-piper (tuna-os libpiper port)",
+     "review: unreleased branch head; cargo2 crates re-tracked"),
+    ("tuna/spiel/speechd-spiel.bst", "speechd-spiel", "review: unreleased branch head"),
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
      "review: unreleased branch head"),
@@ -158,6 +174,10 @@ PINNED = {
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
+    # Override of gnome-build-meta's core-deps/gnome-online-accounts.bst with
+    # the patches from tuna-os/gnome-online-accounts (see the element).
+    "tuna/gnome-online-accounts.bst": "the same tarball gnome-build-meta builds, plus a patch queue "
+                                      "exported from the fork; move both together with the junction",
     # Override of gnome-build-meta's element, kept until the junction moves
     # past commit 8a89846d (see the element's header).
     "gnomeos-deps/thermald.bst": "fixes a renamed upstream tag; drop it, not update it, once the junction moves",
@@ -171,6 +191,8 @@ PINNED = {
                               "files/scripts/generate_blueshell_sources.py",
     "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
                                     "core/gnome-shell.bst builds: move it with each junction bump",
+    "tuna/spiel/piper-voice-en-us-ljspeech-high.bst": "a new voice revision changes what users hear, "
+    "and its MODEL_CARD licence chain has to be checked again (piper1-gpl docs/COMMERCIAL_USE.md)",
 }
 
 
@@ -682,6 +704,11 @@ def update_core() -> None:
                        r"(?:(?!^\S)[^\n]*\n)*?^  ref: (\S+)", upstream, re.MULTILINE)
     if not source or not re.fullmatch(r"[A-Za-z0-9._-]+", source[1]):
         raise ValueError("Could not read freedesktop-sdk pin from GNOME Build Meta")
+    # Ohio's SDK must be the one GNOME builds, or its elements stop matching
+    # GNOME's cache. GNOME applies no patches to the junction; mirror any it adds.
+    if "kind: patch" in upstream:
+        raise ValueError("GNOME Build Meta now patches its freedesktop-sdk junction; "
+                         "apply the same patches ahead of patches/freedesktop-sdk-dakota")
     path = ROOT / "elements/freedesktop-sdk.bst"
     text, count = re.subn(r"^(\s*)ref:.*$", lambda m: f"{m[1]}ref: {source[1]}",
                           path.read_text(), count=1, flags=re.MULTILINE)
@@ -695,16 +722,13 @@ def update_core() -> None:
     sync_plugins_community(gbm_file(sha[1], "elements/plugins/buildstream-plugins-community.bst"))
     sync_vte(gbm_file(sha[1], "elements/core-deps/vte.bst"))
     sync_alsa_utils(fdsdk_file(source[1], "elements/components/alsa-lib.bst"))
-    run("just", "patch-sync")
-    run("just", "patch-drift-check")
 
 
 def update(element: str, out: Path | None) -> None:
     paths = [ROOT / "elements" / element]
     if element == CORE:
         paths = [ROOT / p for p in ("elements/gnome-build-meta.bst",
-                 "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, "patches/freedesktop-sdk",
-                 "patches/freedesktop-sdk.manifest.json", *CORE_DERIVED)]
+                 "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, *CORE_DERIVED)]
     elif element in RELEASES:
         paths += [ROOT / "elements" / extra for extra in RELEASES[element].derived]
     with rollback_on_failure(paths):

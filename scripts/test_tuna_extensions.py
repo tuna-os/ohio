@@ -22,7 +22,8 @@ BLUR = ROOT / "files/dconf/10-tuna-blur"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
-    "gsconnect@andyholmes.github.io": "org.tuna.extensions.GSConnect",
+    # Owner decision: Valent in place of GSConnect.
+    "gsconnect@andyholmes.github.io": "org.tuna.extensions.Valent",
     "custom-command-list@storageb.github.com": "org.tuna.extensions.CommandMenu",
     "BudsLink-Companion@maniacx.github.com": "org.tuna.extensions.BudsLink",
 }
@@ -68,17 +69,40 @@ class TunaExtensionPorts(unittest.TestCase):
         self.assertEqual(sorted(enabled), expected)
         self.assertIn("[org.tuna.shell.extensions]", OVERRIDE.read_text())
 
+    def test_built_ins_follow_dakota(self) -> None:
+        # Tuna enables these built-ins for no one; Ohio turns on each one
+        # whose GNOME extension Dakota enables by default.
+        text = OVERRIDE.read_text()
+        dakota = set(listed(VALIDATOR.read_text(), "      enabled-extensions"))
+        switches = {
+            "caffeine@patapon.info": ("[org.tuna.shell.caffeine]", "show-toggle=true"),
+            "fuzzy-application-search@mkhl.codeberg.page": ("[org.tuna.shell.search]", "fuzzy-app-search=true"),
+            "bazaar-integration@kolunmi.github.io": ("[org.tuna.shell.app-menu]", "flatpak-store-pages=true"),
+            "gradia-integration@alexandervanhee.github.io": ("[org.tuna.shell.screenshot]", "gradia-integration=true"),
+            "appindicatorsupport@rgcjonas.gmail.com": ("[org.tuna.shell.tray]", "enabled=true"),
+        }
+        for uuid, (group, line) in switches.items():
+            self.assertIn(uuid, dakota)
+            self.assertIn(group, text)
+            section = text.split(group, 1)[1].split("\n[", 1)[0]
+            self.assertIn(line, section, f"{uuid} is on as in Dakota")
+
     def test_backends_and_defaults_ship(self) -> None:
         deps = DEPS.read_text()
         for element in (
             "bluefin/tailscale-setup.bst",
             "bluefin/syncthing.bst",
-            "tuna/gsconnect.bst",
             "tuna/extension-defaults.bst",
         ):
             self.assertIn(element, deps)
-        gsconnect = (ROOT / "elements/tuna/gsconnect.bst").read_text()
-        self.assertNotIn("- gnome-build-meta.bst:core/gnome-shell.bst", gsconnect)
+        # Valent's Flatpak in place of GSConnect's daemon.
+        self.assertFalse((ROOT / "elements/tuna/gsconnect.bst").exists())
+        self.assertNotIn("gsconnect", deps)
+        self.assertIn("tuna/valent-nautilus.bst", deps)
+        files_ext = (ROOT / "elements/tuna/valent-nautilus.bst").read_text()
+        self.assertIn("nautilus-python/extensions/valent-nautilus.py", files_ext)
+        preinstall = ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall"
+        self.assertIn("[Flatpak Preinstall ca.andyholmes.Valent]", preinstall.read_text())
         defaults = DEFAULTS.read_text()
         for keyfile in ("06-dakota-keybindings", "08-dakota-extension-defaults"):
             self.assertIn(f"distro.d/{keyfile}", defaults)

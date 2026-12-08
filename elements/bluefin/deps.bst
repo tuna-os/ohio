@@ -10,6 +10,9 @@ depends:
   # Shell extensions have no shell to run in.
   - tuna/tuna-desktop.bst
   - tuna/greeter.bst
+  # Spiel speech synthesis: libspiel, the eSpeak NG and Piper speech
+  # providers and the default Piper voice (docs/speech.md).
+  - tuna/spiel/spiel.bst
 
   # IBus Rime; users select their own input sources in GNOME.
   - bluefin/ibus-rime.bst
@@ -28,8 +31,8 @@ depends:
   # The GNOME Shell extension elements stay out: Ohio has no GNOME session.
   - bluefin/tailscale-setup.bst
   - bluefin/syncthing.bst
-  - tuna/gsconnect.bst
   - tuna/extension-defaults.bst
+  - tuna/valent-nautilus.bst
   - bluefin/uupd.bst
   - bluefin/chairlift.bst
 
@@ -57,6 +60,9 @@ depends:
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
   - bluefin/flatpak-apps.bst
+  # The TunaOS office suite as preinstalled Flatpaks from FlatPark, and GNOME
+  # Text Editor as the plain-text default.
+  - tuna/office-suite.bst
   - bluefin/bootc-install-config.bst
   - bluefin/composefs-loop-udisks-ignore.bst
   - bluefin/udev-groups.bst

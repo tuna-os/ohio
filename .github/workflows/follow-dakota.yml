@@ -1,0 +1,30 @@
+name: Follow Dakota junctions
+
+# Keeps the freedesktop-sdk and gnome-build-meta junctions and the plugin
+# junctions on projectbluefin/dakota's newest green testing build. Junction
+# elements then keep Dakota's cache keys and come from
+# cache.projectbluefin.io (tuna-os/bst-ci#142). Ohio's own gnome-build-meta
+# patches are numbered 0100 and up, so the sync keeps them.
+# track-bst-sources.yml no longer tracks these junctions on a schedule.
+
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  follow:
+    uses: tuna-os/bst-ci/.github/workflows/follow-junctions.yml@44150343979f0d6180bf8473bc7d33a02d5df540  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      base_branch: testing
+      files: >-
+        elements/plugins/buildstream-plugins.bst
+        elements/plugins/buildstream-plugins-community.bst
+    secrets:
+      token: ${{ secrets.BST_BOT_TOKEN || secrets.BOT_TOKEN }}

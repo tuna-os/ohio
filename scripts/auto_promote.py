@@ -10,7 +10,9 @@ Rules, in order:
   1. A promote-stable.yml or rollback-stable.yml run that has not finished:
      wait for the next trigger.
   2. A rollback that moved :stable after the last promotion: pause. A person
-     promotes by hand (`just release --apply`) to resume.
+     promotes by hand (`just release --apply`) to resume. A rollback whose
+     move job started and did not succeed counts: the job copies :stable
+     first, so it may have moved it before it failed.
   3. Candidate: the newest build-ohio.yml run on testing whose sign_final job
      succeeded at least MIN_SOAK_HOURS ago (the soak). Newer builds wait.
   4. Nothing to do when the candidate's digest already is :stable, or the
@@ -95,11 +97,18 @@ class Sources:
             return None
 
 
-def last_move(src: Sources, workflow: str) -> dt.datetime | None:
-    """Start time of the newest run of workflow whose move job succeeded."""
-    for run in src.runs(workflow, "--status", "success", limit=20):
+def last_move(src: Sources, workflow: str, attempted: bool = False) -> dt.datetime | None:
+    """Start time of the newest run of workflow whose move job succeeded.
+
+    With attempted, a move job that started and did not succeed counts too.
+    The job copies :stable first and the dated tag second, so a failure in
+    between leaves :stable moved in a run that failed.
+    """
+    status = () if attempted else ("--status", "success")
+    for run in src.runs(workflow, *status, limit=20):
         job = src.job(run["databaseId"], MOVE_JOB)
-        if job and job.get("conclusion") == "success":
+        conclusion = (job or {}).get("conclusion")
+        if conclusion == "success" or (attempted and conclusion in ("failure", "cancelled", "timed_out")):
             return parse_time(run["createdAt"])
     return None
 
@@ -110,7 +119,8 @@ def decide(src: Sources, now: dt.datetime, notes: list[str]) -> Decision:
         if busy:
             return Decision("wait", f"{workflow} run {busy[0]['databaseId']} has not finished")
 
-    promoted, rolled_back = last_move(src, "promote-stable.yml"), last_move(src, "rollback-stable.yml")
+    promoted = last_move(src, "promote-stable.yml")
+    rolled_back = last_move(src, "rollback-stable.yml", attempted=True)
     if rolled_back and (promoted is None or rolled_back > promoted):
         return Decision("pause", f"rollback-stable.yml moved :stable on {rolled_back:%Y-%m-%d %H:%M} UTC, "
                                  "after the last promotion. Promote by hand (just release --apply) to resume.")

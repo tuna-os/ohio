@@ -122,6 +122,36 @@ class DecideTests(unittest.TestCase):
         s["jobs"][70] = {ap.MOVE_JOB: ("skipped", ago(20))}
         self.assertEqual(decide(s)[0].action, "promote")
 
+    def test_pauses_after_a_rollback_that_failed_once_stable_had_moved(self):
+        # The move job copies :stable, then the dated tag. A failure between
+        # the two leaves :stable rolled back in a failed run, and promoting
+        # the soaked build again would undo the rollback.
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            s = base()
+            s["rollback-stable.yml"] = [{"databaseId": 70, "status": "completed", "conclusion": conclusion,
+                                         "createdAt": ago(20), "headSha": STABLE, "displayTitle": "r"}]
+            s["jobs"][70] = {ap.MOVE_JOB: (conclusion, ago(20))}
+            self.assertEqual(decide(s)[0].action, "pause", conclusion)
+        # The target failed verification, so the move job never started.
+        s["rollback-stable.yml"][0]["conclusion"] = "failure"
+        s["jobs"][70] = {ap.MOVE_JOB: ("skipped", ago(20))}
+        self.assertEqual(decide(s)[0].action, "promote")
+        # A promotion by hand after it resumes, as after any rollback.
+        s["jobs"][70] = {ap.MOVE_JOB: ("failure", ago(20))}
+        s["promote-stable.yml"][0]["createdAt"] = ago(2)
+        self.assertNotEqual(decide(s)[0].action, "pause")
+
+    def test_a_promotion_that_failed_does_not_end_the_pause(self):
+        # Only a promotion whose move job succeeded resumes.
+        s = base()
+        s["rollback-stable.yml"] = [{"databaseId": 70, "status": "completed", "conclusion": "success",
+                                     "createdAt": ago(20), "headSha": STABLE, "displayTitle": "r"}]
+        s["jobs"][70] = {ap.MOVE_JOB: ("success", ago(20))}
+        s["promote-stable.yml"] = [{"databaseId": 80, "status": "completed", "conclusion": "failure",
+                                    "createdAt": ago(2), "headSha": OLD, "displayTitle": "x"}] + s["promote-stable.yml"]
+        s["jobs"][80] = {ap.MOVE_JOB: ("failure", ago(2))}
+        self.assertEqual(decide(s)[0].action, "pause")
+
     def test_a_failed_candidate_waits_for_a_newer_soaking_build(self):
         s = base()
         s["promote-stable.yml"] = [{"databaseId": 81, "status": "completed", "conclusion": "failure",

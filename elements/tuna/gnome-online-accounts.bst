@@ -1,0 +1,45 @@
+# Overrides gnome-build-meta's core-deps/gnome-online-accounts.bst (see the
+# junction in elements/gnome-build-meta.bst): the same 3.58.1 release with
+# the patches Ohio carries from tuna-os/gnome-online-accounts (branch
+# tuna/3.58, exported with `git format-patch 3.58.1..tuna/3.58`), in
+# patches/gnome-online-accounts/:
+#
+# - 0001 seeds the PKCE code_verifier from getrandom() instead of time(NULL)
+#   (GOA#468). Submitted upstream; drop it when the release Ohio builds has
+#   the fix.
+# - 0002 adds the Matrix provider and the org.gnome.OnlineAccounts.Matrix
+#   interface (tuna-desktop docs/design/accounts-collab-office.md, #1546).
+#   Carried permanently: upstream GOA keeps providers to core GNOME apps.
+# - 0003 lets a provider revoke its tokens before Account.Remove deletes
+#   the account's configuration and credentials, which 0002 needs.
+#
+# Keep the source and dependencies in step with upstream's element; when
+# gnome-build-meta moves GOA to a new release, rebase tuna/3.58 onto it in
+# the fork and export the patches again. The build tools are
+# freedesktop-sdk's meson stack in place of GNOME's recc wrapper.
+kind: meson
+
+sources:
+- kind: tar
+  url: gnome_downloads:gnome-online-accounts/3.58/gnome-online-accounts-3.58.1.tar.xz
+  ref: 9ec1900cc51409c2067c07c828c10be06fe3bf68d2999bb72d7d5ed325ed9bbc
+- kind: patch_queue
+  path: patches/gnome-online-accounts
+
+build-depends:
+- freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
+- gnome-build-meta.bst:sdk/gi-docgen.bst
+- gnome-build-meta.bst:sdk/gobject-introspection.bst
+- gnome-build-meta.bst:sdk/vala.bst
+- freedesktop-sdk.bst:components/docbook-xsl.bst
+- freedesktop-sdk.bst:components/libxslt.bst
+
+depends:
+- gnome-build-meta.bst:core-deps/librest.bst
+- gnome-build-meta.bst:sdk/gcr.bst
+- gnome-build-meta.bst:sdk/gtk.bst
+- gnome-build-meta.bst:sdk/json-glib.bst
+- gnome-build-meta.bst:sdk/libsecret.bst
+- gnome-build-meta.bst:sdk/libsoup.bst
+- freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+- freedesktop-sdk.bst:components/keyutils.bst
