@@ -12,6 +12,9 @@
 #   Carried permanently: upstream GOA keeps providers to core GNOME apps.
 # - 0003 lets a provider revoke its tokens before Account.Remove deletes
 #   the account's configuration and credentials, which 0002 needs.
+# - 0004 makes the Matrix provider accept only https endpoints from a
+#   homeserver. Fold it into tuna/3.58 and drop this file when the fork
+#   exports it.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves GOA to a new release, rebase tuna/3.58 onto it in
