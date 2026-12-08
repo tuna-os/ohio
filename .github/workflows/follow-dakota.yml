@@ -1,12 +1,11 @@
 name: Follow Dakota junctions
 
-# Keeps the freedesktop-sdk and gnome-build-meta junctions, their patch
-# queues, the patch manifest and the plugin junctions on projectbluefin/
-# dakota's newest green testing build. Junction elements then keep Dakota's
-# cache keys and come from cache.projectbluefin.io (tuna-os/bst-ci#142).
-# Ohio's own gnome-build-meta patches are numbered 0100 and up, so the sync
-# keeps them. track-bst-sources.yml no longer tracks these junctions on a
-# schedule.
+# Keeps the freedesktop-sdk and gnome-build-meta junctions and the plugin
+# junctions on projectbluefin/dakota's newest green testing build. Junction
+# elements then keep Dakota's cache keys and come from
+# cache.projectbluefin.io (tuna-os/bst-ci#142). Ohio's own gnome-build-meta
+# patches are numbered 0100 and up, so the sync keeps them.
+# track-bst-sources.yml no longer tracks these junctions on a schedule.
 
 on:
   schedule:
@@ -25,7 +24,6 @@ jobs:
     with:
       base_branch: testing
       files: >-
-        patches/freedesktop-sdk.manifest.json
         elements/plugins/buildstream-plugins.bst
         elements/plugins/buildstream-plugins-community.bst
     secrets:
