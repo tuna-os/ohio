@@ -928,5 +928,40 @@ class WiringTests(unittest.TestCase):
         self.assertIn("scripts.test_update_sources", justfile)
 
 
+class Bst2ImageTests(unittest.TestCase):
+    IMAGE = ("registry.gitlab.com/freedesktop-sdk/infrastructure/"
+             "freedesktop-sdk-docker-images/bst2@sha256:"
+             "ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc")
+
+    def workflow(self, name):
+        return (REPOSITORY / ".github/workflows" / name).read_text()
+
+    def test_build_and_tracking_share_the_buildstream_2_8_image(self):
+        # gnome-build-meta's 51.1-69 pin requires BuildStream >= 2.8. The
+        # bst-ci reusable workflows still default to the 2.7 image, so every
+        # path that runs bst against these junctions must pin 2.8 or newer.
+        for name in ("build-ohio.yml", "track-bst-sources.yml",
+                     "track-tuna-desktop.yml"):
+            with self.subTest(workflow=name):
+                self.assertIn(f"BST2_IMAGE: {self.IMAGE}", self.workflow(name))
+        self.assertNotIn(
+            "bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d",
+            "".join(self.workflow(name) for name in (
+                "build-ohio.yml", "estimate-build.yml",
+                "track-bst-sources.yml", "track-tuna-desktop.yml")),
+        )
+
+    def test_project_requires_the_buildstream_that_can_load_the_junction(self):
+        project = (REPOSITORY / "project.conf").read_text()
+        self.assertIn("min-version: 2.8", project)
+
+    def test_reusable_estimate_and_build_pass_the_same_image(self):
+        # estimate-build.yml and multirunner-build.yml inherit bst-ci's older
+        # default unless the caller passes bst2_image explicitly.
+        for name in ("build-ohio.yml", "estimate-build.yml"):
+            with self.subTest(workflow=name):
+                self.assertIn(f"bst2_image: {self.IMAGE}", self.workflow(name))
+
+
 if __name__ == "__main__":
     unittest.main()
