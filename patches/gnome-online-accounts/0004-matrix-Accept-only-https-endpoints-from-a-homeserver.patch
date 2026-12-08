@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Tue, 8 Dec 2026 12:00:00 +0000
+Subject: [PATCH 4/4] matrix: Accept only https endpoints from a homeserver
+
+The sign-in URL and the token, registration, revocation and account
+management endpoints came straight from the homeserver's auth_metadata
+answer. The authorization endpoint was handed to the default URI
+launcher with any scheme (file:, smb:, any x-scheme-handler), and the
+others could be plain http or point at a local address.
+
+Require https and a host for the homeserver address and for each of the
+five endpoints. A bad optional endpoint is dropped, a bad required one
+fails discovery with the existing "lacks an endpoint" error. Plain http
+is kept only for a loopback host the person typed themselves, which the
+live test against a local server needs. goa_matrix_server_name_from_input()
+refuses any other http:// input.
+
+Upstream-Status: Inappropriate [Matrix provider is carried only here]
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ src/goabackend/goamatrixauth.c    | 0
+ src/goabackend/goamatrixauth.h    | 0
+ src/goabackend/test-matrix-auth.c | 0
+ 3 files changed
+
+diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
+--- a/src/goabackend/goamatrixauth.c
++++ b/src/goabackend/goamatrixauth.c
+@@ -247,6 +247,48 @@ new_form_post (const char *uri,
+ /* ---------------------------------------------------------------------------------------------------- */
+ /* Discovery */
+ 
++/* An endpoint taken from a server's answer, or typed by the person, must be
++ * an https URL with a host. Plain http is only for a loopback host the
++ * person typed themselves (a local test server).
++ */
++gboolean
++goa_matrix_endpoint_is_safe (const char *uri,
++                             gboolean    allow_loopback_http)
++{
++  g_autoptr(GUri) parsed = NULL;
++  const char *scheme;
++  const char *host;
++
++  if (uri == NULL)
++    return FALSE;
++
++  parsed = g_uri_parse (uri, G_URI_FLAGS_NONE, NULL);
++  if (parsed == NULL)
++    return FALSE;
++
++  scheme = g_uri_get_scheme (parsed);
++  host = g_uri_get_host (parsed);
++  if (host == NULL || host[0] == '\0')
++    return FALSE;
++
++  if (g_strcmp0 (scheme, "https") == 0)
++    return TRUE;
++
++  return allow_loopback_http
++         && g_strcmp0 (scheme, "http") == 0
++         && (g_strcmp0 (host, "localhost") == 0
++             || g_strcmp0 (host, "127.0.0.1") == 0
++             || g_strcmp0 (host, "::1") == 0);
++}
++
++static void
++clear_unless_safe (char     **uri,
++                   gboolean   allow_loopback_http)
++{
++  if (!goa_matrix_endpoint_is_safe (*uri, allow_loopback_http))
++    g_clear_pointer (uri, g_free);
++}
++
+ /* "@alice:example.org", "example.org", "example.org:8448" and URLs with a
+  * scheme are accepted. Returns the part discovery starts from: a server
+  * name, or the URL itself when one was given.
+@@ -262,6 +304,9 @@ goa_matrix_server_name_from_input (const char  *input,
+     {
+       gsize len = strlen (trimmed);
+ 
++      if (!goa_matrix_endpoint_is_safe (trimmed, TRUE))
++        goto invalid;
++
+       while (len > 0 && trimmed[len - 1] == '/')
+         trimmed[--len] = '\0';
+       return g_steal_pointer (&trimmed);
+@@ -392,11 +437,14 @@ goa_matrix_discover (SoupSession   *session,
+   g_autoptr(GoaMatrixServer) server = g_new0 (GoaMatrixServer, 1);
+   g_autoptr(JsonObject) metadata = NULL;
+   g_autofree char *start = NULL;
++  gboolean allow_loopback_http;
+ 
+   start = goa_matrix_server_name_from_input (input, error);
+   if (start == NULL)
+     return NULL;
+ 
++  allow_loopback_http = g_str_has_prefix (start, "http://");
++
+   if (g_str_has_prefix (start, "https://") || g_str_has_prefix (start, "http://"))
+     server->homeserver_url = g_steal_pointer (&start);
+   else
+@@ -405,6 +453,14 @@ goa_matrix_discover (SoupSession   *session,
+   if (server->homeserver_url == NULL)
+     return NULL;
+ 
++  if (!goa_matrix_endpoint_is_safe (server->homeserver_url, allow_loopback_http))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                   _("%s is not a secure (https) address"),
++                   server->homeserver_url);
++      return NULL;
++    }
++
+   metadata = fetch_auth_metadata (session, server->homeserver_url, cancellable, error);
+   if (metadata == NULL)
+     return NULL;
+@@ -416,6 +472,15 @@ goa_matrix_discover (SoupSession   *session,
+   server->revocation_endpoint = dup_string_member (metadata, "revocation_endpoint");
+   server->account_management_uri = dup_string_member (metadata, "account_management_uri");
+ 
++  /* The server picks these; none may be anything but https. A bad optional
++   * one is dropped, a bad required one fails the check below.
++   */
++  clear_unless_safe (&server->authorization_endpoint, allow_loopback_http);
++  clear_unless_safe (&server->token_endpoint, allow_loopback_http);
++  clear_unless_safe (&server->registration_endpoint, allow_loopback_http);
++  clear_unless_safe (&server->revocation_endpoint, allow_loopback_http);
++  clear_unless_safe (&server->account_management_uri, allow_loopback_http);
++
+   if (server->authorization_endpoint == NULL || server->token_endpoint == NULL
+       || server->registration_endpoint == NULL)
+     {
+diff --git a/src/goabackend/goamatrixauth.h b/src/goabackend/goamatrixauth.h
+--- a/src/goabackend/goamatrixauth.h
++++ b/src/goabackend/goamatrixauth.h
+@@ -51,6 +51,8 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaMatrixTokens, goa_matrix_tokens_free)
+ 
+ SoupSession     *goa_matrix_session_new         (void);
+ 
++gboolean         goa_matrix_endpoint_is_safe        (const char  *uri,
++                                                     gboolean     allow_loopback_http);
+ char            *goa_matrix_server_name_from_input (const char  *input,
+                                                     GError     **error);
+ 
+diff --git a/src/goabackend/test-matrix-auth.c b/src/goabackend/test-matrix-auth.c
+--- a/src/goabackend/test-matrix-auth.c
++++ b/src/goabackend/test-matrix-auth.c
+@@ -46,7 +46,8 @@ test_input_parsing (void)
+     { "https://matrix.example.org/", "https://matrix.example.org" },
+     { "http://127.0.0.1:8008", "http://127.0.0.1:8008" },
+   };
+-  const char *invalid[] = { "", "@alice", "@:example.org", "alice@example.org", "example.org/path" };
++  const char *invalid[] = { "", "@alice", "@:example.org", "alice@example.org", "example.org/path",
++                           "https://", "http://example.org", "http://localhost.evil.org" };
+ 
+   for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
+     {
+@@ -67,6 +68,32 @@ test_input_parsing (void)
+     }
+ }
+ 
++static void
++test_endpoint_is_safe (void)
++{
++  const char *safe[] = { "https://auth.example.org/authorize", "https://example.org:8448/token" };
++  const char *unsafe[] = {
++    "file:///etc/passwd", "smb://host/share", "sftp://host/path", "javascript:alert(1)",
++    "appstream://org.example.App", "http://auth.example.org/token", "http://127.0.0.1:8008/token",
++    "https://", "https:///path", "not a uri", ""
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (safe); i++)
++    g_assert_true (goa_matrix_endpoint_is_safe (safe[i], FALSE));
++
++  for (gsize i = 0; i < G_N_ELEMENTS (unsafe); i++)
++    g_assert_false (goa_matrix_endpoint_is_safe (unsafe[i], FALSE));
++
++  g_assert_false (goa_matrix_endpoint_is_safe (NULL, FALSE));
++
++  /* Plain http is for a loopback host the person typed, nothing else. */
++  g_assert_true (goa_matrix_endpoint_is_safe ("http://127.0.0.1:18008/token", TRUE));
++  g_assert_true (goa_matrix_endpoint_is_safe ("http://localhost:18008/token", TRUE));
++  g_assert_true (goa_matrix_endpoint_is_safe ("http://[::1]:18008/token", TRUE));
++  g_assert_false (goa_matrix_endpoint_is_safe ("http://auth.example.org/token", TRUE));
++  g_assert_false (goa_matrix_endpoint_is_safe ("file:///etc/passwd", TRUE));
++}
++
+ static void
+ test_randomness (void)
+ {
+@@ -397,6 +424,7 @@ main (int    argc,
+     g_error ("GOA_MATRIX_TEST_SERVER needs GOA_MATRIX_TEST_USER and GOA_MATRIX_TEST_PASSWORD");
+ 
+   g_test_add_func ("/matrix/input-parsing", test_input_parsing);
++  g_test_add_func ("/matrix/endpoint-is-safe", test_endpoint_is_safe);
+   g_test_add_func ("/matrix/randomness", test_randomness);
+   g_test_add_func ("/matrix/rfc7636-appendix-b", test_rfc7636_appendix_b);
+   g_test_add_func ("/matrix/loopback/foreign-state", test_loopback_refuses_a_foreign_state);
+-- 
+2.50.0
