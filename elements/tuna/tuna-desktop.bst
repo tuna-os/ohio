@@ -2081,6 +2081,7 @@ config:
   - install -Dm0644 share/initial-setup/gnome-initial-setup.conf "%{install-root}%{datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf"
   - install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal "%{install-root}%{datadir}/xdg-desktop-portal/portals/tuna.portal"
   - install -Dm0644 packaging/marlin/tuna-portals.conf "%{install-root}%{datadir}/xdg-desktop-portal/tuna-portals.conf"
+  - install -Dm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service "%{install-root}%{datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service"
   - install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml"
   - install -Dm0755 packaging/marlin/tuna-geoclue-agent-policy "%{install-root}%{prefix}/libexec/tuna-geoclue-agent-policy"
   - install -d "%{install-root}%{datadir}/tuna-desktop/icons"
