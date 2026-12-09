@@ -41,6 +41,13 @@ class GccOverrideTests(unittest.TestCase):
         self.assertIn('#define TUNA_COLOR_FILTER_SCHEMA "org.tuna.shell.color-filter"', text)
         self.assertTrue(re.search(r'^\+.*g_settings_bind \(self->color_filter_settings, "enabled"', text, re.M))
 
+    def test_online_accounts_names_providers_it_has_no_strings_for(self) -> None:
+        # The Matrix provider showed as "Other" (tuna-desktop#1546).
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("panels/online-accounts/cc-online-account-provider-row.c", text)
+        self.assertTrue(re.search(r'^-.*C_\("Online Account", "Other"\), NULL \};$', text, re.M))
+        self.assertTrue(re.search(r"^\+ +provider_name = goa_provider_get_provider_name \(provider, NULL\);$", text, re.M))
+
 
 if __name__ == "__main__":
     unittest.main()

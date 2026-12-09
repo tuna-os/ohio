@@ -12,9 +12,22 @@
 #   Carried permanently: upstream GOA keeps providers to core GNOME apps.
 # - 0003 lets a provider revoke its tokens before Account.Remove deletes
 #   the account's configuration and credentials, which 0002 needs.
-# - 0004 makes the Matrix provider accept only https endpoints from a
-#   homeserver. Fold it into tuna/3.58 and drop this file when the fork
-#   exports it.
+# - 0004 adds the fork's goa-daemon end-to-end test for the Matrix provider
+#   (files under tuna/ only; not built or installed).
+# - 0005 makes the Matrix provider accept only https endpoints from a
+#   homeserver, or plain http on a loopback address the person typed.
+# - 0006 falls back to an icon that exists (chat-message-new-symbolic): no
+#   icon theme has goa-account-matrix or goa-account.
+# - 0007 refuses a whoami answer without a user id.
+# - 0008 fixes 0007's test, which had no main loop for its fake server.
+# - 0009 refreshes a short-lived token near its end rather than on every
+#   GetAccessToken: MAS's tokens last five minutes, as long as the old
+#   refresh margin.
+#
+# 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
+# the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
+# an Ohio VM (tuna-desktop docs/accounts-matrix-journey.md, #1546) and
+# landed in the fork with tuna-os/gnome-online-accounts#2.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves GOA to a new release, rebase tuna/3.58 onto it in
