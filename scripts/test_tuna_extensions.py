@@ -20,6 +20,7 @@ DEFAULTS = ROOT / "elements/tuna/extension-defaults.bst"
 DOCK = ROOT / "files/dconf/09-tuna-dock"
 BLUR = ROOT / "files/dconf/10-tuna-blur"
 CLIPBOARD = ROOT / "files/dconf/11-tuna-clipboard"
+SHAKE = ROOT / "files/dconf/12-tuna-shake-to-find"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
@@ -213,6 +214,20 @@ class TunaClipboard(unittest.TestCase):
             if path == CLIPBOARD:
                 continue
             self.assertNotIn("<Super>v'", path.read_text(), path.name)
+
+
+class TunaShakeToFindTests(unittest.TestCase):
+    """Shake to find the pointer: off in Tuna Desktop, on in Ohio."""
+
+    def test_shake_to_find_is_on(self) -> None:
+        sections = keyfile_sections(SHAKE)
+        self.assertEqual(sections["org/tuna/shell/pointer"]["shake-to-find"], "true")
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            '"%{install-root}%{sysconfdir}/dconf/db/distro.d/12-tuna-shake-to-find"',
+            DEFAULTS.read_text(),
+        )
 
 
 if __name__ == "__main__":
