@@ -205,6 +205,49 @@ class OfficeSuitePreinstallTests(unittest.TestCase):
                 self.assertNotIn(app, text, path)
 
 
+class CompassDefaultsTests(unittest.TestCase):
+    """Compass ships preinstalled with its key, grants and provider (tuna/compass.bst)."""
+
+    def keyfile(self) -> configparser.ConfigParser:
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string((ROOT / "files/dconf/13-tuna-compass").read_text())
+        return parser
+
+    def test_preinstall_comes_from_flatpark_only(self) -> None:
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string((ROOT / "files/tuna/compass/org.tunaos.compass.preinstall").read_text())
+        self.assertEqual(parser.sections(), ["Flatpak Preinstall org.tunaos.compass"])
+        self.assertEqual(parser["Flatpak Preinstall org.tunaos.compass"]["Branch"], "stable")
+        self.assertFalse(list((ROOT / "files/tuna/compass").glob("*.flatpakrepo")))
+
+    def test_launch_key_is_free_and_input_sources_moved(self) -> None:
+        keys = self.keyfile()["org/gnome/desktop/wm/keybindings"]
+        self.assertEqual(keys["switch-input-source"], "['<Shift><Super>space', 'XF86Keyboard']")
+        self.assertEqual(keys["switch-input-source-backward"], "['<Shift><Super><Alt>space']")
+        for value in keys.values():
+            self.assertNotIn("'<Super>space'", value)
+
+    def test_launcher_grant_and_search_provider(self) -> None:
+        parser = self.keyfile()
+        launcher = parser["org/tuna/shell/launcher"]
+        self.assertEqual(launcher["app-ids"], "['org.tunaos.compass']")
+        self.assertEqual(launcher["list-windows-allowed-clients"], "['org.tunaos.compass']")
+        providers = parser["org/gnome/desktop/search-providers"]
+        self.assertEqual(providers["enabled"], "['org.tunaos.compass.desktop']")
+        self.assertNotIn("ai", providers["enabled"].lower())
+
+    def test_elements_install_the_files_and_are_in_the_image(self) -> None:
+        element = (ROOT / "elements/tuna/compass.bst").read_text()
+        self.assertIn('%{datadir}/flatpak/preinstall.d/org.tunaos.compass.preinstall"', element)
+        self.assertIn("  - tuna/compass.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
+        self.assertIn(
+            'dconf/13-tuna-compass "%{install-root}%{sysconfdir}/dconf/db/distro.d/13-tuna-compass"',
+            (ROOT / "elements/tuna/extension-defaults.bst").read_text(),
+        )
+
+
 class TilingCompatibilityTests(unittest.TestCase):
     def check_metadata(
         self, versions: list[str], uuid: str = "tilingshell@ferrarodomenico.com"

@@ -1,0 +1,30 @@
+# Compass (tuna-os/compass), the keyboard-first launcher, as Ohio's default
+# (tuna-desktop docs/design/compass-integration.md, "Packaging" and
+# "Defaults"; tuna-os/ohio#104). The Flatpak itself is preinstalled from
+# FlatPark by tuna/compass.bst.
+#
+# Launch key. Owner decision: Compass takes <Super>space. Compass asks for it
+# through the GlobalShortcuts portal, which refuses a chord another binding
+# holds, so the input-source switch leaves it. A single-layout person never
+# presses it; the switch stays on <Shift><Super>space and XF86Keyboard, and
+# the backward switch on <Shift><Super><Alt>space. This file ships with the
+# Compass preinstall so the key never points at an app that is not there.
+[org/gnome/desktop/wm/keybindings]
+switch-input-source=['<Shift><Super>space', 'XF86Keyboard']
+switch-input-source-backward=['<Shift><Super><Alt>space']
+
+# Launcher placement and the window contract. Tuna floats and centres a
+# verified launcher toplevel whose app id is in app-ids (tuna-desktop#1686),
+# and serves org.tunaos.compass.Shell.Windows behind a list-windows grant
+# (tuna-desktop#1687). Ohio pre-grants it to Compass, so its window switcher
+# works without a first-use prompt. Keys this image's Tuna Desktop does not
+# know yet are ignored by dconf readers until those land.
+[org/tuna/shell/launcher]
+app-ids=['org.tunaos.compass']
+list-windows-allowed-clients=['org.tunaos.compass']
+
+# Compass's search provider (tuna-os/compass#482) ships DefaultDisabled; Ohio
+# switches it on in the overview. The local AI provider
+# (tuna-os/compass#483) is left off: it is not added here.
+[org/gnome/desktop/search-providers]
+enabled=['org.tunaos.compass.desktop']
