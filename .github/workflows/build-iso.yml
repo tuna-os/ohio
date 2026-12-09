@@ -287,12 +287,26 @@ jobs:
             if [ "$i" -eq 60 ]; then echo "WARNING: ready token not seen after 5m"; fi
             sleep 5
           done
+          # The branding contract unit (tuna/branding.bst, rendered from
+          # tunaos.toml) prints its verdict at boot; give it a minute.
+          for i in $(seq 1 12); do
+            sudo grep -qE "TUNAOS_BRANDING_(OK|FAIL)" /tmp/serial.log 2>/dev/null && break
+            sleep 5
+          done
           sudo python3 ohio/src/luks-unlock.py wait-live /tmp/qemu-monitor.sock /tmp/screenshot.ppm
           sudo convert /tmp/screenshot.ppm screenshot.png
           sudo chmod a+r /tmp/serial.log
           echo "quit" | sudo socat - UNIX-CONNECT:/tmp/qemu-monitor.sock || true
           sudo grep -qE "OHIO_LIVE_READY|Finished live-ready\.service" /tmp/serial.log || \
             { echo "ERROR: Live environment did not reach ready state"; sudo tail -50 /tmp/serial.log; exit 1; }
+          # The booted system must show the brand tunaos.toml gives it.
+          verdict="$(sudo grep -aoE "TUNAOS_BRANDING_(OK|FAIL)[^\r]*" /tmp/serial.log | tail -1 || true)"
+          echo "branding: ${verdict:-absent}"
+          if [[ "$verdict" != TUNAOS_BRANDING_OK* ]]; then
+            echo "ERROR: branding contract ${verdict:-printed no verdict}"
+            sudo grep -a -E "^\s+(ok|skip|FAIL):|Branding of" /tmp/serial.log | tail -20 || true
+            exit 1
+          fi
 
       - name: Upload ISO as artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -1,4 +1,5 @@
-# Ohio's TunaOS defaults (tuna/branding.bst). Sorted after common's
+# Ohio's TunaOS defaults (tuna/branding.bst). The accent is tunaos.toml's,
+# in the rendered zz1-tunaos-ohio-accent.gschema.override. Sorted after common's
 # zz0-bluefin-modifications and zz1-bluefin-gdm, so these keys win. Defaults
 # only, no locks: a user's own choice persists.
 
@@ -9,16 +10,11 @@
 picture-uri='file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'
 picture-uri-dark='file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'
 picture-options='zoom'
-primary-color='#0069DA'
 secondary-color='#000000'
 
 [org.gnome.desktop.screensaver]
 picture-uri='file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'
 picture-options='zoom'
-
-# Ohio's accent: TunaOS blue (#0069DA, GNOME's 'blue').
-[org.gnome.desktop.interface]
-accent-color='blue'
 
 # Run a Command's Ctrl+Return runs the line in the default terminal, through
 # xdg-terminal-exec (Blueshell).

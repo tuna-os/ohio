@@ -3,9 +3,9 @@
   "fallback_flatpaks": [],
   "images": [
     {
-      "name": "Ohio",
+      "name": "@SIBLING_NAME@",
       "imgref": "ghcr.io/tuna-os/ohio:testing",
-      "desc": "Ohio — GNOME OS with Tuna Desktop",
+      "desc": "@SIBLING_DESCRIPTION@",
       "bootloader": "systemd",
       "filesystem": "btrfs",
       "composefs": true,

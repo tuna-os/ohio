@@ -1,6 +1,9 @@
-# Ohio's TunaOS branding beyond the marks common.bst installs: the wallpaper,
-# fastfetch, the accent, the default terminal and the identity file TunaOS's
-# desktop scripts read. docs/branding.md lists each surface and its check.
+# Ohio's TunaOS branding beyond the marks common.bst installs. Everything that
+# tunaos.toml decides (fastfetch, /etc/issue, the accent, identity.env, the
+# project logo and the runtime branding check) is rendered by
+# scripts/render-branding.sh into files/branding/generated/rootfs/ and copied
+# first; then Ohio's drawn marks, the wallpaper and the default terminal.
+# docs/branding.md lists each surface and its check.
 #
 # The wallpaper is TunaOS's own art: albacore's anime painting, which TunaOS
 # uses for every image with the generic fish mark and blue accent that Ohio
@@ -12,6 +15,9 @@ kind: manual
 sources:
 - kind: local
   path: files/tuna/branding
+- kind: local
+  path: files/branding/generated/rootfs
+  directory: generated
 - kind: remote
   url: github-raw:tuna-os/tunaOS/cf4605166b0df249ed748cfdf3133d15e4994855/system_files/usr/share/backgrounds/tunaos/albacore.jpg
   ref: 01f96d5dfba7c2570937eadc71de12388ca11ddf927031786fdbfb0d7b48ea2c
@@ -38,13 +44,13 @@ config:
       "%{install-root}%{datadir}/glib-2.0/schemas/zz2-ohio-branding.gschema.override"
 
   - |
-    # fastfetch: Ohio's lettermark in its accent, read from /etc/xdg after
-    # the user's own config. neofetch runs fastfetch.
-    install -Dm644 ohio-fastfetch.txt "%{install-root}%{datadir}/tunaos/fastfetch/ohio.txt"
-    install -Dm644 fastfetch.jsonc "%{install-root}%{sysconfdir}/xdg/fastfetch/config.jsonc"
-    install -Dm644 tunaos-fastfetch.sh "%{install-root}%{sysconfdir}/profile.d/tunaos-fastfetch.sh"
-    install -Dm644 tunaos-fastfetch.fish \
-      "%{install-root}%{datadir}/fish/vendor_conf.d/tunaos-fastfetch.fish"
+    # tunaos.toml's: fastfetch and its lettermark, /etc/issue, the GNOME
+    # accent, identity.env, the project logo under os-release LOGO and the
+    # runtime check with its boot unit. The splash selection
+    # (plymouthd.defaults) goes into the junction's theme element instead
+    # (bluefin/plymouth-bluefin-theme.bst), so the initramfs carries it.
+    rm generated/usr/share/plymouth/plymouthd.defaults
+    cp -a generated/. "%{install-root}/"
 
   - |
     # Blueshell first for the Tuna session's desktop names
@@ -67,16 +73,3 @@ config:
     install -Dm644 ohio-lettermark-dark.svg "$pixmaps/tunaos-text.svg"
     install -Dm644 ohio-lettermark.svg "$pixmaps/tunaos-text-dark.svg"
 
-  - |
-    # The identity TunaOS's desktop scripts and checks read
-    # (tuna-os/tunaOS build_scripts/90-image-info.sh).
-    install -d "%{install-root}%{datadir}/tunaos"
-    cat > "%{install-root}%{datadir}/tunaos/identity.env" <<'EOF_IDENTITY'
-    TUNAOS_VARIANT='ohio'
-    TUNAOS_ACCENT='#0069DA'
-    TUNAOS_ACCENT_RGB='0,105,218'
-    TUNAOS_GNOME_ACCENT='blue'
-    TUNAOS_BASE='GNOME OS'
-    TUNAOS_HOMAGE='the blue of the TunaOS fish'
-    TUNAOS_PROJECT_NAME='TunaOS'
-    EOF_IDENTITY

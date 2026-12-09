@@ -1,15 +1,15 @@
 {
-  "name": "Ohio",
+  "name": "@SIBLING_NAME@",
   "id": "ohio",
-  "vendor": "TunaOS",
-  "home_url": "https://tunaos.org",
+  "vendor": "@TUNAOS_PROJECT_NAME@",
+  "home_url": "@SIBLING_HOME_URL@",
   "docs_url": "https://github.com/tuna-os/ohio#readme",
-  "support_url": "https://github.com/tuna-os/ohio/issues",
-  "default_hostname": "ohio",
+  "support_url": "@SIBLING_BUG_REPORT_URL@",
+  "default_hostname": "@SIBLING_DEFAULT_HOSTNAME@",
   "default_image": "ghcr.io/tuna-os/ohio:testing",
   "copy": {
     "welcome_title": "Welcome to {name}",
-    "welcome_subtitle": "GNOME OS with Tuna Desktop, by TunaOS.",
+    "welcome_subtitle": "Tuna Desktop on @SIBLING_BASE@, by @TUNAOS_PROJECT_NAME@.",
     "confirm_title": "Install {name}",
     "done_title": "{name} is installed"
   }
