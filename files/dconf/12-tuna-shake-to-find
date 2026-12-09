@@ -1,0 +1,10 @@
+# Tuna Desktop's shake to find the pointer (tuna-desktop
+# docs/shake-to-find.md, tuna-desktop#1647).
+#
+# Off in Tuna Desktop, as GNOME 51 has no such feature. Ohio turns it on:
+# a quick back-and-forth shake of the mouse briefly enlarges the pointer,
+# as Plasma's shake cursor does. Never while dragging, with the pointer
+# locked or confined by a game, or on the lock screen; users turn it off
+# with `gsettings set org.tuna.shell.pointer shake-to-find false`.
+[org/tuna/shell/pointer]
+shake-to-find=true

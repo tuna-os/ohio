@@ -10,6 +10,8 @@
 #   extensions are (files/dconf/09-tuna-dock, files/dconf/10-tuna-blur).
 # - Tuna's clipboard history, on and bound to Super+V
 #   (files/dconf/11-tuna-clipboard).
+# - Tuna's shake to find the pointer, on in Ohio though off in Tuna
+#   (files/dconf/12-tuna-shake-to-find).
 kind: manual
 
 sources:
@@ -36,4 +38,5 @@ config:
   - install -Dm644 dconf/09-tuna-dock "%{install-root}%{sysconfdir}/dconf/db/distro.d/09-tuna-dock"
   - install -Dm644 dconf/10-tuna-blur "%{install-root}%{sysconfdir}/dconf/db/distro.d/10-tuna-blur"
   - install -Dm644 dconf/11-tuna-clipboard "%{install-root}%{sysconfdir}/dconf/db/distro.d/11-tuna-clipboard"
+  - install -Dm644 dconf/12-tuna-shake-to-find "%{install-root}%{sysconfdir}/dconf/db/distro.d/12-tuna-shake-to-find"
   - install -Dm644 tuna-extensions/zz3-tuna-extensions.gschema.override "%{install-root}%{datadir}/glib-2.0/schemas/zz3-tuna-extensions.gschema.override"
