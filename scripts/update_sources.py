@@ -189,6 +189,8 @@ PINNED = {
                           "files/scripts/generate_blueshell_sources.py re-pins its Zig graph",
     "tuna/blueshell-zig.bst": "moves only with tuna/blueshell.bst, through "
                               "files/scripts/generate_blueshell_sources.py",
+    "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "
+                    "(patches/gtk); rebase the patches and move the release with each junction bump",
     "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
                                     "core/gnome-shell.bst builds: move it with each junction bump",
     "tuna/spiel/piper-voice-en-us-ljspeech-high.bst": "a new voice revision changes what users hear, "
