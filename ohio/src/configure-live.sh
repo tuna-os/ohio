@@ -19,17 +19,13 @@ set -exo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ── Branding ──────────────────────────────────────────────────────────────────
-# The image carries its brand, rendered from tunaos.toml (tuna/branding.bst):
-# the live hostname and the installer strings below come from it.
-shopt -s nullglob
-branding_env=(/usr/share/*/sibling-branding.env)
-shopt -u nullglob
-if [[ ${#branding_env[@]} -ne 1 ]]; then
-    echo "ERROR: expected one /usr/share/*/sibling-branding.env in the image, found ${#branding_env[@]}" >&2
-    exit 1
-fi
+# The live strings come from the brand rendered from tunaos.toml and checked in
+# under files/branding/generated (the Containerfile copies branding.env next to
+# this script), not from the payload: the payload can predate the branding.
+BRANDING_ENV="${SCRIPT_DIR}/branding.env"
+[[ -f "$BRANDING_ENV" ]] || { echo "ERROR: ${BRANDING_ENV} missing (build with --build-context branding=files/branding/generated)" >&2; exit 1; }
 # shellcheck source=/dev/null
-. "${branding_env[0]}"
+. "$BRANDING_ENV"
 
 # Fill the @SIBLING_*@ and @TUNAOS_PROJECT_NAME@ tokens of an installer file.
 render_branding() {

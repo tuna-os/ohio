@@ -64,6 +64,7 @@ container target base_image="":
 
     sudo podman build --cap-add sys_admin --security-opt label=disable \
         --layers \
+        --build-context branding=files/branding/generated \
         --build-arg BASE_IMAGE="$BASE_IMAGE" \
         --build-arg DEBUG={{debug}} \
         --build-arg INSTALLER_CHANNEL={{installer_channel}} \
