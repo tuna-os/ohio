@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Wed, 9 Dec 2026 12:00:00 +0000
+Subject: [PATCH] gdk: Let content providers mark their content sensitive
+
+Add GdkContentProvider:sensitive with gdk_content_provider_set_sensitive()
+and gdk_content_provider_get_sensitive(). A password manager sets it on
+the provider it hands to gdk_clipboard_set_content(); clipboard managers
+and clipboard history then neither keep nor show the content.
+
+On Wayland a sensitive clipboard also offers x-kde-passwordManagerHint
+with the value "secret", KDE's convention that Klipper honours and
+KeePassXC sets, and that Tuna Desktop's clipboard history reads. The
+type has no slash, so it bypasses gdk_intern_mime_type() and is matched
+and offered as is: Wayland compares types case-sensitively.
+
+Not covered here: X11, macOS (NSPasteboard's concealed type) and Windows
+(ExcludeClipboardContentFromMonitorProcessing), which an upstream
+version needs.
+
+Upstream-Status: Pending [proposal drafted, tuna-os/tuna-desktop#1556]
+---
+ gdk/gdkcontentprovider.c           | 97 ++++++++++++++++++++++++++++++
+ gdk/gdkcontentprovider.h           |  6 ++
+ gdk/wayland/gdkclipboard-wayland.c | 43 +++++++++++++
+ testsuite/gdk/clipboard.c          | 21 +++++++
+ 4 files changed, 167 insertions(+)
+
+diff --git a/gdk/gdkcontentprovider.c b/gdk/gdkcontentprovider.c
+index df0b2ed..bd769bc 100644
+--- a/gdk/gdkcontentprovider.c
++++ b/gdk/gdkcontentprovider.c
+@@ -44,12 +44,14 @@ typedef struct _GdkContentProviderPrivate GdkContentProviderPrivate;
+ struct _GdkContentProviderPrivate
+ {
+   GdkContentFormats *formats;
++  gboolean sensitive;
+ };
+ 
+ enum {
+   PROP_0,
+   PROP_FORMATS,
+   PROP_STORABLE_FORMATS,
++  PROP_SENSITIVE,
+   N_PROPERTIES
+ };
+ 
+@@ -147,6 +149,30 @@ gdk_content_provider_get_property (GObject    *gobject,
+       g_value_take_boxed (value, gdk_content_provider_ref_storable_formats (provider));
+       break;
+ 
++    case PROP_SENSITIVE:
++      g_value_set_boolean (value, gdk_content_provider_get_sensitive (provider));
++      break;
++
++    default:
++      G_OBJECT_WARN_INVALID_PROPERTY_ID (gobject, prop_id, pspec);
++      break;
++    }
++}
++
++static void
++gdk_content_provider_set_property (GObject      *gobject,
++                                   guint         prop_id,
++                                   const GValue *value,
++                                   GParamSpec   *pspec)
++{
++  GdkContentProvider *provider = GDK_CONTENT_PROVIDER (gobject);
++
++  switch (prop_id)
++    {
++    case PROP_SENSITIVE:
++      gdk_content_provider_set_sensitive (provider, g_value_get_boolean (value));
++      break;
++
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID (gobject, prop_id, pspec);
+       break;
+@@ -159,6 +185,7 @@ gdk_content_provider_class_init (GdkContentProviderClass *class)
+   GObjectClass *object_class = G_OBJECT_CLASS (class);
+ 
+   object_class->get_property = gdk_content_provider_get_property;
++  object_class->set_property = gdk_content_provider_set_property;
+ 
+   class->attach_clipboard = gdk_content_provider_real_attach_clipboard;
+   class->detach_clipboard = gdk_content_provider_real_detach_clipboard;
+@@ -192,6 +219,26 @@ gdk_content_provider_class_init (GdkContentProviderClass *class)
+                         G_PARAM_STATIC_NAME |
+                         G_PARAM_EXPLICIT_NOTIFY);
+ 
++  /**
++   * GdkContentProvider:sensitive:
++   *
++   * Whether the content is sensitive, such as a password.
++   *
++   * A clipboard holding sensitive content tells clipboard managers and
++   * clipboard history not to keep or show it. On Wayland and X11 the
++   * clipboard then also offers the `x-kde-passwordManagerHint` type with
++   * the value `secret`, the convention KDE's Klipper, KeePassXC and Tuna
++   * Desktop's clipboard history follow.
++   *
++   * Since: 4.24
++   */
++  properties[PROP_SENSITIVE] =
++    g_param_spec_boolean ("sensitive", NULL, NULL,
++                          FALSE,
++                          G_PARAM_READWRITE |
++                          G_PARAM_STATIC_NAME |
++                          G_PARAM_EXPLICIT_NOTIFY);
++
+   /**
+    * GdkContentProvider::content-changed:
+    *
+@@ -382,3 +429,53 @@ gdk_content_provider_detach_clipboard (GdkContentProvider *provider,
+ 
+   GDK_CONTENT_PROVIDER_GET_CLASS (provider)->detach_clipboard (provider, clipboard);
+ }
++
++/**
++ * gdk_content_provider_set_sensitive: (set-property sensitive)
++ * @provider: a `GdkContentProvider`
++ * @sensitive: whether the content is sensitive
++ *
++ * Marks the content as sensitive, such as a password, so clipboard
++ * managers and clipboard history neither keep nor show it.
++ *
++ * Set it before handing the provider to [method@Gdk.Clipboard.set_content].
++ *
++ * Since: 4.24
++ */
++void
++gdk_content_provider_set_sensitive (GdkContentProvider *provider,
++                                    gboolean            sensitive)
++{
++  GdkContentProviderPrivate *priv;
++
++  g_return_if_fail (GDK_IS_CONTENT_PROVIDER (provider));
++
++  priv = gdk_content_provider_get_instance_private (provider);
++  sensitive = !!sensitive;
++  if (priv->sensitive == sensitive)
++    return;
++
++  priv->sensitive = sensitive;
++  g_object_notify_by_pspec (G_OBJECT (provider), properties[PROP_SENSITIVE]);
++}
++
++/**
++ * gdk_content_provider_get_sensitive: (get-property sensitive)
++ * @provider: a `GdkContentProvider`
++ *
++ * Gets whether the content is marked sensitive.
++ *
++ * Returns: %TRUE if the content is sensitive
++ *
++ * Since: 4.24
++ */
++gboolean
++gdk_content_provider_get_sensitive (GdkContentProvider *provider)
++{
++  GdkContentProviderPrivate *priv;
++
++  g_return_val_if_fail (GDK_IS_CONTENT_PROVIDER (provider), FALSE);
++
++  priv = gdk_content_provider_get_instance_private (provider);
++  return priv->sensitive;
++}
+diff --git a/gdk/gdkcontentprovider.h b/gdk/gdkcontentprovider.h
+index 8b3ee4b..d46e6c8 100644
+--- a/gdk/gdkcontentprovider.h
++++ b/gdk/gdkcontentprovider.h
+@@ -96,4 +96,10 @@ gboolean                gdk_content_provider_get_value                  (GdkCont
+                                                                          GValue                 *value,
+                                                                          GError                **error);
+ 
++GDK_AVAILABLE_IN_4_24
++void                    gdk_content_provider_set_sensitive              (GdkContentProvider     *provider,
++                                                                         gboolean                sensitive);
++GDK_AVAILABLE_IN_4_24
++gboolean                gdk_content_provider_get_sensitive              (GdkContentProvider     *provider);
++
+ G_END_DECLS
+diff --git a/gdk/wayland/gdkclipboard-wayland.c b/gdk/wayland/gdkclipboard-wayland.c
+index cc27b69..e114687 100644
+--- a/gdk/wayland/gdkclipboard-wayland.c
++++ b/gdk/wayland/gdkclipboard-wayland.c
+@@ -26,6 +26,9 @@
+ #include "gdkdisplay-wayland.h"
+ #include "gdkprivate.h"
+ 
++#include <errno.h>
++#include <string.h>
++#include <unistd.h>
+ #include <glib-unix.h>
+ #include <gio/gunixinputstream.h>
+ #include <gio/gunixoutputstream.h>
+@@ -95,6 +98,21 @@ gdk_wayland_clipboard_write_done (GObject      *clipboard,
+     }
+ }
+ 
++/* KDE's convention for content a clipboard manager must not keep
++ * (Klipper's historymodel.cpp; KeePassXC sets it). The name has no
++ * slash, so it is matched before gdk_intern_mime_type() and offered
++ * as is: Wayland compares types case-sensitively. */
++#define SENSITIVE_HINT_MIME_TYPE "x-kde-passwordManagerHint"
++#define SENSITIVE_HINT_VALUE "secret"
++
++static gboolean
++gdk_wayland_clipboard_is_sensitive (GdkClipboard *clipboard)
++{
++  GdkContentProvider *content = gdk_clipboard_get_content (clipboard);
++
++  return content != NULL && gdk_content_provider_get_sensitive (content);
++}
++
+ static void
+ gdk_wayland_clipboard_data_source_send (void                  *data,
+                                         struct wl_data_source *source,
+@@ -108,6 +126,29 @@ gdk_wayland_clipboard_data_source_send (void                  *data,
+                      "%p: data source send request for %s on fd %d",
+                      source, mime_type, fd);
+ 
++  if (g_str_equal (mime_type, SENSITIVE_HINT_MIME_TYPE))
++    {
++      if (gdk_wayland_clipboard_is_sensitive (GDK_CLIPBOARD (cb)))
++        {
++          const char *hint = SENSITIVE_HINT_VALUE;
++          gsize len = strlen (hint);
++
++          while (len > 0)
++            {
++              gssize written = write (fd, hint, len);
++
++              if (written < 0 && errno == EINTR)
++                continue;
++              if (written <= 0)
++                break;
++              hint += written;
++              len -= written;
++            }
++        }
++      close (fd);
++      return;
++    }
++
+   mime_type = gdk_intern_mime_type (mime_type);
+   if (!mime_type)
+     {
+@@ -201,6 +242,8 @@ gdk_wayland_clipboard_claim (GdkClipboard       *clipboard,
+         {
+           wl_data_source_offer (source, mime_types[i]);
+         }
++      if (content != NULL && gdk_content_provider_get_sensitive (content))
++        wl_data_source_offer (source, SENSITIVE_HINT_MIME_TYPE);
+ 
+       device = gdk_seat_get_pointer (gdk_display_get_default_seat (GDK_DISPLAY (wayland_display)));
+ 
+diff --git a/testsuite/gdk/clipboard.c b/testsuite/gdk/clipboard.c
+index 8d0e891..77bd9a0 100644
+--- a/testsuite/gdk/clipboard.c
++++ b/testsuite/gdk/clipboard.c
+@@ -439,6 +439,26 @@ test_clipboard_buffer_to_string (void)
+   g_object_unref (buffer);
+ }
+ 
++static void
++test_content_provider_sensitive (void)
++{
++  GdkContentProvider *provider;
++  gboolean sensitive;
++
++  provider = gdk_content_provider_new_typed (G_TYPE_STRING, "hunter2");
++  g_assert_false (gdk_content_provider_get_sensitive (provider));
++
++  gdk_content_provider_set_sensitive (provider, TRUE);
++  g_assert_true (gdk_content_provider_get_sensitive (provider));
++  g_object_get (provider, "sensitive", &sensitive, NULL);
++  g_assert_true (sensitive);
++
++  g_object_set (provider, "sensitive", FALSE, NULL);
++  g_assert_false (gdk_content_provider_get_sensitive (provider));
++
++  g_object_unref (provider);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -447,6 +467,7 @@ main (int argc, char *argv[])
+   gtk_init ();
+ 
+   g_test_add_func ("/clipboard/basic", test_clipboard_basic);
++  g_test_add_func ("/clipboard/content-provider-sensitive", test_content_provider_sensitive);
+   g_test_add_func ("/clipboard/string", test_clipboard_string);
+   g_test_add_func ("/clipboard/text", test_clipboard_text);
+   g_test_add_func ("/clipboard/image", test_clipboard_image);
+-- 
+2.43.0
+

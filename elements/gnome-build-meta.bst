@@ -33,6 +33,10 @@ config:
     # carried from tuna-os/gnome-online-accounts (see the element)
     core-deps/gnome-online-accounts.bst: tuna/gnome-online-accounts.bst
 
+    # Ohio: GTK with GdkContentProvider:sensitive, so GTK password managers
+    # can keep copies out of clipboard history (see the element)
+    sdk/gtk.bst: tuna/gtk.bst
+
     # Override to track bootc ahead of gnome-build-meta upstream (gnome-50 is at v1.12.1)
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical
     gnomeos-deps/bootc.bst: gnomeos-deps/bootc.bst
