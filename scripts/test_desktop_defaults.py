@@ -330,8 +330,40 @@ class BazaarDefaultsTests(unittest.TestCase):
         self.assertIn("default-response-id: cancel", patch)
         self.assertIn("0009-bazaar-tuna-extensions-hook.patch", (ROOT / "elements/bluefin/common.bst").read_text())
 
+    def test_tuna_row_comes_first_with_store_apps(self) -> None:
+        patch = (ROOT / "patches/common/0010-bazaar-tuna-curated-row-first.patch").read_text()
+        added = [line for line in patch.splitlines() if line.startswith("+  - ")]
+        self.assertEqual(added, ["+  - /run/host/etc/bazaar/tuna-curated.yaml"])
+        self.assertIn("   - /run/host/etc/bazaar/curated.yaml", patch)
+        text = (ROOT / "files/tuna/bazaar/tuna-curated.yaml").read_text()
+        rows = re.findall(r"^- (\w[\w-]*):", text, re.M)
+        self.assertEqual(rows, ["banner", "section"])
+        self.assertIn("title: Tuna Recommends", text)
+        self.assertIn("uri: file:///run/host/etc/bazaar/tuna-banner.jpg", text)
+        apps = re.findall(r"^      - (\S+)$", text, re.M)
+        self.assertEqual(
+            apps,
+            ["org.tunaos.compass", "org.tunaos.letters", "org.tunaos.tables", "org.tunaos.decks", "ca.andyholmes.Valent"],
+        )
+        # Never the tuna-os remote: nothing here names a remote at all.
+        self.assertNotIn("flatpakrepo", text)
+
+    def test_hook_text_takes_the_os_name_from_os_release(self) -> None:
+        common = (ROOT / "elements/bluefin/common.bst").read_text()
+        self.assertIn("path: files/branding/generated/os-release", common)
+        self.assertIn("0010-bazaar-tuna-curated-row-first.patch", common)
+        self.assertIn('s/ on Bluefin / on ${OS_NAME} /g', common)
+        self.assertIn('s/@OS_NAME@/${OS_NAME}/g', common)
+        hook = (ROOT / "patches/common/0009-bazaar-tuna-extensions-hook.patch").read_text()
+        self.assertIn("Do Not Run on @OS_NAME@", hook)
+        self.assertNotIn("Ohio", "".join(l for l in hook.splitlines() if l.startswith("+")))
+        name = re.search(r'^NAME="([^"]+)"', (ROOT / "files/branding/generated/os-release").read_text(), re.M)
+        self.assertIsNotNone(name)
+
     def test_element_installs_the_files_and_is_in_the_image(self) -> None:
         element = (ROOT / "elements/tuna/bazaar.bst").read_text()
+        self.assertIn('%{sysconfdir}/bazaar/tuna-curated.yaml"', element)
+        self.assertIn('%{sysconfdir}/bazaar/tuna-banner.jpg"', element)
         self.assertIn('%{sysconfdir}/bazaar/tuna-hooks.sh"', element)
         self.assertIn('%{indep-libdir}/systemd/user-preset/10-ohio-bazaar.preset"', element)
         self.assertIn("enable bazaar.service", (ROOT / "files/tuna/bazaar/10-ohio-bazaar.preset").read_text())
