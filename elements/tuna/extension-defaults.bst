@@ -8,6 +8,8 @@
 #   ports read in place (BudsLink, Sync Folder Toggle).
 # - Tuna's built-in Dash to Dock and Blur my Shell, on as Dakota's
 #   extensions are (files/dconf/09-tuna-dock, files/dconf/10-tuna-blur).
+# - Tuna's clipboard history, on and bound to Super+V
+#   (files/dconf/11-tuna-clipboard).
 kind: manual
 
 sources:
@@ -33,4 +35,5 @@ config:
   - install -Dm644 dconf/08-dakota-extension-defaults "%{install-root}%{sysconfdir}/dconf/db/distro.d/08-dakota-extension-defaults"
   - install -Dm644 dconf/09-tuna-dock "%{install-root}%{sysconfdir}/dconf/db/distro.d/09-tuna-dock"
   - install -Dm644 dconf/10-tuna-blur "%{install-root}%{sysconfdir}/dconf/db/distro.d/10-tuna-blur"
+  - install -Dm644 dconf/11-tuna-clipboard "%{install-root}%{sysconfdir}/dconf/db/distro.d/11-tuna-clipboard"
   - install -Dm644 tuna-extensions/zz3-tuna-extensions.gschema.override "%{install-root}%{datadir}/glib-2.0/schemas/zz3-tuna-extensions.gschema.override"
