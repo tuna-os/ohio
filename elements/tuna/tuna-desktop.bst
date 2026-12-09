@@ -2111,6 +2111,12 @@ config:
       [ -e "$schema" ] || continue
       install -Dm0644 "$schema" "%{install-root}%{datadir}/tuna/extensions/schemas/$(basename "$schema")"
     done
+    # Extension icons (a hicolor tree the shell searches after the user's
+    # theme), e.g. the Tailscale logo for its status indicator (tuna-desktop#1649).
+    if [ -d share/tuna/extensions/icons ]; then
+      install -d "%{install-root}%{datadir}/tuna/extensions/icons"
+      cp -a share/tuna/extensions/icons/. "%{install-root}%{datadir}/tuna/extensions/icons/"
+    fi
 
 public:
   bst:
