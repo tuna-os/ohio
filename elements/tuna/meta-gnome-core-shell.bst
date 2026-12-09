@@ -3,6 +3,9 @@
 # and Mutter, which Tuna Desktop replaces. GDM, gnome-session and the
 # settings daemon stay: the login screen runs as GDM's gnome-login session
 # (tuna/greeter.bst). Keep in step with upstream's list at each junction bump.
+# No sushi: Dakota's gnome-build-meta patch 0006 removes it, so Dakota's cache
+# has no papers or sushi for this graph and Ohio built both (about 10 min of
+# core per junction bump, run 48148720021).
 kind: stack
 depends:
 - gnome-build-meta.bst:core/gdm.bst
@@ -23,7 +26,6 @@ depends:
 # Orca with its Spiel backend; also the junction's override of core/orca.bst.
 - tuna/orca.bst
 - gnome-build-meta.bst:core/rygel.bst
-- gnome-build-meta.bst:core/sushi.bst
 - gnome-build-meta.bst:core/tecla.bst
 - gnome-build-meta.bst:sdk/adwaita-icon-theme.bst
 - gnome-build-meta.bst:sdk/glib-networking.bst
