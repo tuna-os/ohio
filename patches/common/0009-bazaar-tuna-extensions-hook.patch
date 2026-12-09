@@ -1,0 +1,38 @@
+Upstream-Status: Inappropriate [Tuna Desktop specific]
+
+Tuna Desktop does not run GNOME Shell extensions; its Extensions app
+(tuna-extensions) replaces the extension managers, and bluefin/common.bst
+already drops Extension Manager's preinstall. Intercept installs of
+Extension Manager and GNOME's Extensions app in Bazaar, the way common's
+hooks redirect JetBrains IDEs and Steam, and offer Tuna's Extensions app.
+The hook script is tuna/bazaar.bst's /etc/bazaar/tuna-hooks.sh.
+Exit: never; Ohio-only.
+
+--- a/system_files/bluefin/etc/bazaar/bazaar.yaml
++++ b/system_files/bluefin/etc/bazaar/bazaar.yaml
+@@ -166,3 +166,25 @@ hooks:
+             string: "Open Control Center (Features)"
+             style: suggested
+     shell: exec python3 /run/host/etc/bazaar/hooks.py
++
++  # Tuna Desktop runs no GNOME Shell extensions: its own Extensions app
++  # (tuna-extensions) replaces the extension managers. Hook script:
++  # /etc/bazaar/tuna-hooks.sh (tuna-os/ohio elements/tuna/bazaar.bst).
++  - id: tuna-extensions
++    when: before-transaction
++    check-appid-regex: ^(com\.mattjakeman\.ExtensionManager|org\.gnome\.Extensions)$
++    dialogs:
++      - id: tuna-extensions-warning
++        title: >-
++          GNOME Shell Extensions Do Not Run on Ohio
++        body-use-markup: true
++        body: >-
++          Ohio's desktop is <b>Tuna Desktop</b>, which runs its own extensions instead of GNOME Shell's. Caffeine, AppIndicator, Dash to Dock, Blur my Shell and more are built in. Use the <b>Extensions</b> app to turn them on.
++        default-response-id: cancel
++        options:
++          - id: cancel
++            string: "Cancel"
++          - id: open-extensions
++            string: "Open Extensions"
++            style: suggested
++    shell: exec sh /run/host/etc/bazaar/tuna-hooks.sh

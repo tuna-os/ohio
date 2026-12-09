@@ -1,0 +1,8 @@
+# Bazaar is Ohio's store (tuna/bazaar.bst). Tuna Desktop's app menu offers
+# a Flatpak app's App Details and Uninstall… through it, as Dakota's default
+# Bazaar Companion extension does (tuna-desktop docs/extension-ports.md).
+# flatpak-store-pages turns that on (files/tuna-extensions); store-app-id
+# names Bazaar outright rather than trusting whichever app last claimed
+# appstream: URIs. A Tuna Desktop that does not know the key yet ignores it.
+[org/tuna/shell/app-menu]
+store-app-id='io.github.kolunmi.Bazaar'

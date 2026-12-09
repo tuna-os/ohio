@@ -21,6 +21,14 @@ sources:
 # ghcr.io/tuna-os/ohio that reads files/tuna/signing (installed below).
 - kind: patch
   path: patches/common/0007-policy-tuna-os-ohio-sigstore.patch
+# Bazaar handles Flatpak bundles, AppStream components and the appstream:,
+# flatpak: and flatpak+https: schemes: Ohio has no GNOME Software.
+- kind: patch
+  path: patches/common/0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch
+# A Bazaar hook that offers Tuna's Extensions app in place of GNOME Shell
+# extension managers (its script is tuna/bazaar.bst's tuna-hooks.sh).
+- kind: patch
+  path: patches/common/0009-bazaar-tuna-extensions-hook.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding

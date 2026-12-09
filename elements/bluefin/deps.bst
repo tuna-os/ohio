@@ -64,6 +64,8 @@ depends:
   # Text Editor as the plain-text default.
   - tuna/office-suite.bst
   - tuna/compass.bst
+  # Ohio's Bazaar hook and bazaar.service preset, on top of common's Bazaar.
+  - tuna/bazaar.bst
   - bluefin/bootc-install-config.bst
   - bluefin/composefs-loop-udisks-ignore.bst
   - bluefin/udev-groups.bst

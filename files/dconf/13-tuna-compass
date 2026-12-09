@@ -26,5 +26,9 @@ list-windows-allowed-clients=['org.tunaos.compass']
 # Compass's search provider (tuna-os/compass#482) ships DefaultDisabled; Ohio
 # switches it on in the overview. The local AI provider
 # (tuna-os/compass#483) is left off: it is not added here.
+# This value replaces common's schema default
+# (zz0-bluefin-modifications.gschema.override), which turns on Bazaar's and
+# Calculator's providers: Flatpak exports every search provider
+# DefaultDisabled, so those two must stay listed here as well.
 [org/gnome/desktop/search-providers]
-enabled=['org.tunaos.compass.desktop']
+enabled=['io.github.kolunmi.Bazaar.desktop', 'org.gnome.Calculator.desktop', 'org.tunaos.compass.desktop']

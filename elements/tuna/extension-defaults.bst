@@ -14,6 +14,8 @@
 #   (files/dconf/12-tuna-shake-to-find).
 # - Compass's launch key, launcher and window grants and search provider
 #   (files/dconf/13-tuna-compass; the app is tuna/compass.bst).
+# - Bazaar as the store behind the app menu's App Details and Uninstall…
+#   (files/dconf/14-tuna-bazaar; Ohio's Bazaar files are tuna/bazaar.bst).
 kind: manual
 
 sources:
@@ -42,4 +44,5 @@ config:
   - install -Dm644 dconf/11-tuna-clipboard "%{install-root}%{sysconfdir}/dconf/db/distro.d/11-tuna-clipboard"
   - install -Dm644 dconf/12-tuna-shake-to-find "%{install-root}%{sysconfdir}/dconf/db/distro.d/12-tuna-shake-to-find"
   - install -Dm644 dconf/13-tuna-compass "%{install-root}%{sysconfdir}/dconf/db/distro.d/13-tuna-compass"
+  - install -Dm644 dconf/14-tuna-bazaar "%{install-root}%{sysconfdir}/dconf/db/distro.d/14-tuna-bazaar"
   - install -Dm644 tuna-extensions/zz3-tuna-extensions.gschema.override "%{install-root}%{datadir}/glib-2.0/schemas/zz3-tuna-extensions.gschema.override"
