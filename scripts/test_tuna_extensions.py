@@ -19,6 +19,7 @@ OVERRIDE = ROOT / "files/tuna-extensions/zz3-tuna-extensions.gschema.override"
 DEFAULTS = ROOT / "elements/tuna/extension-defaults.bst"
 DOCK = ROOT / "files/dconf/09-tuna-dock"
 BLUR = ROOT / "files/dconf/10-tuna-blur"
+CLIPBOARD = ROOT / "files/dconf/11-tuna-clipboard"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
@@ -185,6 +186,33 @@ class TunaBlur(unittest.TestCase):
             '"%{install-root}%{sysconfdir}/dconf/db/distro.d/10-tuna-blur"',
             DEFAULTS.read_text(),
         )
+
+
+
+class TunaClipboard(unittest.TestCase):
+    """Owner decision (tuna-desktop#1556): Ohio turns Tuna's clipboard
+    history on and binds it to Super+V; GNOME's notification list keeps
+    Super+M."""
+
+    def test_the_history_is_on_with_super_v(self) -> None:
+        sections = keyfile_sections(CLIPBOARD)
+        clipboard = sections["org/tuna/shell/clipboard"]
+        self.assertEqual(clipboard["enabled"], "true")
+        self.assertEqual(clipboard["toggle-clipboard-history"], "['<Super>v']")
+        tray = sections["org/gnome/shell/keybindings"]["toggle-message-tray"]
+        self.assertEqual(tray, "['<Super>m']")
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            '"%{install-root}%{sysconfdir}/dconf/db/distro.d/11-tuna-clipboard"',
+            DEFAULTS.read_text(),
+        )
+
+    def test_no_other_keyfile_binds_super_v(self) -> None:
+        for path in sorted((ROOT / "files/dconf").iterdir()):
+            if path == CLIPBOARD:
+                continue
+            self.assertNotIn("<Super>v'", path.read_text(), path.name)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,18 @@
+# Tuna Desktop's clipboard history (tuna-desktop docs/design/clipboard-history.md,
+# tuna-os/tuna-desktop#1556), after GNOME's "Clipboard Feedback & History"
+# mockup. Tuna keeps it off by default, as GNOME 51 has none; Ohio turns it
+# on and binds it to Super+V, as Windows does.
+#
+# Super+V leaves GNOME's notification list (toggle-message-tray), which
+# keeps Super+M. Tuna's clipboard shortcut also wins over the same chord in
+# GNOME's bindings, so this holds where the org.gnome.shell schema is not
+# installed and Tuna falls back to GNOME 51's ['<Super>v', '<Super>m'].
+#
+# Keys this image's Tuna Desktop does not know yet are ignored by dconf
+# readers until the clipboard history ships (tuna-desktop#1665).
+[org/tuna/shell/clipboard]
+enabled=true
+toggle-clipboard-history=['<Super>v']
+
+[org/gnome/shell/keybindings]
+toggle-message-tray=['<Super>m']
