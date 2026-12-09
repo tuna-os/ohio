@@ -374,6 +374,56 @@ class BazaarDefaultsTests(unittest.TestCase):
         )
 
 
+class FlatpakRepoHandlerTests(unittest.TestCase):
+    """tuna/flatpakrepo-handler.bst: .flatpakrepo files, asked first (#109)."""
+
+    SCRIPT = ROOT / "files/tuna/flatpakrepo/ohio-flatpakrepo-handler"
+
+    def handler(self):
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("ohio_flatpakrepo_handler", str(self.SCRIPT))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def test_parse_reads_the_repo_group_only(self) -> None:
+        h = self.handler()
+        info = h.parse("[Flatpak Repo]\nTitle=FlatPark\nUrl=https://dl.flatpark.org/\nGPGKey=abc\n[Other]\nUrl=x\n")
+        self.assertEqual(info, {"Title": "FlatPark", "Url": "https://dl.flatpark.org/", "GPGKey": "abc"})
+        self.assertIsNone(h.parse("[Flatpak Ref]\nUrl=https://x/\n"))
+
+    def test_flatpark_and_flathub_are_allowed(self) -> None:
+        h = self.handler()
+        for url in ("https://dl.flatpark.org/", "https://dl.flathub.org/repo/"):
+            self.assertIsNone(h.refusal({"Url": url, "GPGKey": "abc"}), url)
+
+    def test_the_tuna_os_remote_and_unsigned_remotes_are_refused(self) -> None:
+        h = self.handler()
+        for url in ("https://tunaos.org/flatpak/", "https://www.tunaos.org/flatpak/repo"):
+            self.assertIn("FlatPark", h.refusal({"Url": url, "GPGKey": "abc"}), url)
+        self.assertIn("signing key", h.refusal({"Url": "https://example.org/repo/"}))
+        self.assertIsNotNone(h.refusal({"Url": "file:///tmp/repo", "GPGKey": "abc"}))
+
+    def test_remote_add_asks_flatpak_not_to_replace_an_existing_remote(self) -> None:
+        h = self.handler()
+        self.assertEqual(h.remote_name("/home/u/Downloads/flathub.flatpakrepo"), "flathub")
+        self.assertEqual(h.remote_name("/tmp/My Repo!.flatpakrepo"), "My-Repo")
+        self.assertEqual(
+            h.add_argv("/tmp/f.flatpakrepo", "f", False),
+            ["flatpak", "remote-add", "--if-not-exists", "--user", "--from", "f", "/tmp/f.flatpakrepo"],
+        )
+        self.assertIn("--system", h.add_argv("/tmp/f.flatpakrepo", "f", True))
+
+    def test_it_is_the_flatpakrepo_handler_and_in_the_image(self) -> None:
+        desktop = (ROOT / "files/tuna/flatpakrepo/org.tunaos.ohio.FlatpakRepo.desktop").read_text()
+        self.assertIn("MimeType=application/vnd.flatpak.repo;", desktop)
+        self.assertIn("Exec=/usr/libexec/ohio-flatpakrepo-handler %f", desktop)
+        self.assertIn("  - tuna/flatpakrepo-handler.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
+
+
 class TilingCompatibilityTests(unittest.TestCase):
     def check_metadata(
         self, versions: list[str], uuid: str = "tilingshell@ferrarodomenico.com"

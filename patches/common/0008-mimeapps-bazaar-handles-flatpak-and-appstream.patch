@@ -5,7 +5,8 @@ GNOME Software (elements/core/meta-gnome-core-apps.bst), so make Bazaar the
 default for everything its desktop file declares: Flatpak bundles,
 AppStream components, and the appstream:, flatpak: and flatpak+https:
 schemes. Tuna Desktop's App Details opens appstream:<id> with this handler.
-Bazaar declares no handler for .flatpakrepo files, so none is set here.
+Bazaar declares no handler for .flatpakrepo files; Ohio's own
+tuna/flatpakrepo-handler.bst is the only one installed for them.
 Exit: drop once common sets these defaults itself.
 
 --- a/system_files/bluefin/etc/xdg/mimeapps.list
