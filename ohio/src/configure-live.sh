@@ -17,6 +17,30 @@
 set -exo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ── Branding ──────────────────────────────────────────────────────────────────
+# The live strings come from the brand rendered from tunaos.toml and checked in
+# under files/branding/generated (the Containerfile copies branding.env next to
+# this script), not from the payload: the payload can predate the branding.
+BRANDING_ENV="${SCRIPT_DIR}/branding.env"
+[[ -f "$BRANDING_ENV" ]] || { echo "ERROR: ${BRANDING_ENV} missing (build with --build-context branding=files/branding/generated)" >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$BRANDING_ENV"
+
+# Fill the @SIBLING_*@ and @TUNAOS_PROJECT_NAME@ tokens of an installer file.
+render_branding() {
+    sed -e "s|@SIBLING_NAME@|${SIBLING_NAME}|g" \
+        -e "s|@SIBLING_DESCRIPTION@|${SIBLING_DESCRIPTION}|g" \
+        -e "s|@SIBLING_BASE@|${SIBLING_BASE}|g" \
+        -e "s|@SIBLING_HOME_URL@|${SIBLING_HOME_URL}|g" \
+        -e "s|@SIBLING_BUG_REPORT_URL@|${SIBLING_BUG_REPORT_URL}|g" \
+        -e "s|@SIBLING_DEFAULT_HOSTNAME@|${SIBLING_DEFAULT_HOSTNAME}|g" \
+        -e "s|@TUNAOS_PROJECT_NAME@|${TUNAOS_PROJECT_NAME}|g" "$1" > "$2"
+    if grep -q '@[A-Z_]*@' "$2"; then
+        echo "ERROR: unrendered branding token in $2" >&2
+        exit 1
+    fi
+}
 INSTALLER_APP_ID=$(tr -d '[:space:]' < "${SCRIPT_DIR}/installer-app-id")
 [[ "$INSTALLER_APP_ID" =~ ^[A-Za-z0-9_.-]+$ ]]
 LIVE_USER=liveuser
@@ -213,9 +237,9 @@ mkdir -p /var/fisherman-tmp
 # is not shipped: the GNOME frontend's recipe is its own ("steps"), bundled in
 # the Flatpak; fisherman's install source is media-input.json.
 mkdir -p /etc/bootc-installer /etc/tuna-installer
-cp "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/bootc-installer/images.json
-cp "$SCRIPT_DIR/etc/bootc-installer/branding.json" /etc/bootc-installer/branding.json
-cp "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/tuna-installer/images.json
+render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/bootc-installer/images.json
+render_branding "$SCRIPT_DIR/etc/bootc-installer/branding.json" /etc/bootc-installer/branding.json
+render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/tuna-installer/images.json
 touch /etc/bootc-installer/live-iso-mode
 
 # ── Installer autostart ───────────────────────────────────────────────────────
@@ -225,7 +249,7 @@ touch /etc/bootc-installer/live-iso-mode
 # no tuna-session.target, and ConditionUser keeps it to the live user.
 cat > /usr/lib/systemd/user/ohio-live-installer.service << UNITEOF
 [Unit]
-Description=Ohio installer (live session)
+Description=${SIBLING_INSTALLER_NAME} (live session)
 ConditionUser=${LIVE_USER}
 PartOf=tuna-session.target
 After=tuna-session.target
@@ -294,4 +318,4 @@ EOF
 
 # ── Live network defaults ─────────────────────────────────────────────────────
 mkdir -p /usr/lib/tmpfiles.d
-echo 'f /etc/hostname 0644 - - - ohio-live' > /usr/lib/tmpfiles.d/live-hostname.conf
+echo "f /etc/hostname 0644 - - - ${SIBLING_LIVE_HOSTNAME}" > /usr/lib/tmpfiles.d/live-hostname.conf

@@ -24,5 +24,17 @@
     ".github/workflows/sync-next.yml",
     ".github/workflows/track-next-junctions.yml",
     ".github/workflows/validate.yml"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The tunaOS commit whose tunaos.toml gives this image its brand. A bump whose brand is unchanged renders the same files and passes scripts/test_branding.py; one that changes the brand fails it until scripts/render-branding.sh is run.",
+      "managerFilePatterns": [
+        "/^branding/tunaos\\.pin$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) currentValue=(?<currentValue>\\S+)\\nTUNAOS_COMMIT=(?<currentDigest>[0-9a-f]{40})"
+      ]
+    }
   ]
 }

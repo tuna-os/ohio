@@ -7,11 +7,21 @@ scripts/branding-proof.sh, run by test-plain-install.yml.
 
 from pathlib import Path
 import json
+import os
 import re
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BRANDING = ROOT / "files/tuna/branding"
+GENERATED = ROOT / "files/branding/generated"
+
+
+def branding_env() -> dict[str, str]:
+    """tunaos.toml's values, as scripts/render-branding.sh rendered them."""
+    out = subprocess.run(["bash", "-c", f'set -a; . "{GENERATED}/branding.env"; env -0'],
+                         check=True, capture_output=True, text=True).stdout
+    return dict(item.split("=", 1) for item in out.split("\0") if "=" in item)
 WALLPAPER_URI = "'file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'"
 # tuna-os/tunaOS docs/branding/anime-wallpapers.json, albacore's jpeg_sha256.
 ALBACORE_SHA256 = "01f96d5dfba7c2570937eadc71de12388ca11ddf927031786fdbfb0d7b48ea2c"
@@ -54,7 +64,13 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertEqual(keys[("org.gnome.desktop.background", "picture-uri")], WALLPAPER_URI)
         self.assertEqual(keys[("org.gnome.desktop.background", "picture-uri-dark")], WALLPAPER_URI)
         self.assertEqual(keys[("org.gnome.desktop.screensaver", "picture-uri")], WALLPAPER_URI)
-        self.assertEqual(keys[("org.gnome.desktop.interface", "accent-color")], "'blue'")
+        # The accent is tunaos.toml's, in the rendered override that sorts
+        # before this one; this file no longer sets it.
+        self.assertNotIn(("org.gnome.desktop.interface", "accent-color"), keys)
+        accent = GENERATED / "rootfs/usr/share/glib-2.0/schemas/zz1-tunaos-ohio-accent.gschema.override"
+        self.assertIn(f"accent-color='{branding_env()['SIBLING_GNOME_ACCENT']}'", accent.read_text())
+        self.assertLess("zz1-bluefin-gdm.gschema.override", accent.name)
+        self.assertLess(accent.name, "zz2-ohio-branding.gschema.override")
         self.assertEqual(keys[("org.gnome.desktop.default-applications.terminal", "exec")],
                          "'xdg-terminal-exec'")
         self.assertIn("'org.tunaos.blueshell.desktop'", keys[("org.gnome.shell", "favorite-apps")])
@@ -83,22 +99,21 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertRegex(install, r"\n    url: github_files:tuna-os/blueshell/archive/[0-9a-f]{40}\.tar\.gz\n")
 
     def test_fastfetch_is_tunaos_layout_without_bluefin_aliases(self):
-        config = json.loads(re.sub(r"^\s*//.*$", "", (BRANDING / "fastfetch.jsonc").read_text(),
+        env = branding_env()
+        config = json.loads(re.sub(r"^\s*//.*$", "", (GENERATED / "rootfs/etc/xdg/fastfetch/config.jsonc").read_text(),
                                    flags=re.MULTILINE))
-        self.assertEqual(config["logo"]["source"], "/usr/share/tunaos/fastfetch/ohio.txt")
-        self.assertEqual(config["logo"]["color"]["1"], "38;2;0;105;218")
+        self.assertEqual(config["logo"]["source"], f"/usr/share/tunaos/fastfetch/{env['SIBLING_ID']}.txt")
+        self.assertEqual(config["logo"]["color"]["1"], "38;2;" + env["SIBLING_ACCENT_RGB"].replace(",", ";"))
         system = next(m for m in config["modules"] if isinstance(m, dict) and m["type"] == "os")
-        self.assertIn("part of TunaOS", system["format"])
-        logo = (BRANDING / "ohio-fastfetch.txt").read_text()
-        self.assertTrue(logo.startswith(" $1██████$2╗ $1██$2╗  $1██$2╗$1██$2╗ $1██████$2╗\n"))
+        self.assertIn(f"part of {env['TUNAOS_PROJECT_NAME']}", system["format"])
         install = element("tuna/branding.bst")
-        self.assertIn('"%{install-root}%{datadir}/tunaos/fastfetch/ohio.txt"', install)
-        self.assertIn('"%{install-root}%{sysconfdir}/xdg/fastfetch/config.jsonc"', install)
+        self.assertIn("path: files/branding/generated/rootfs", install)
+        self.assertIn('cp -a generated/. "%{install-root}/"', install)
         common = element("bluefin/common.bst")
         for alias in ("profile.d/ublue-fastfetch.sh", "vendor_conf.d/ublue-fastfetch.fish",
                       "%{bindir}/ublue-fastfetch"):
             self.assertIn(alias, common)
-        self.assertNotIn("alias fastfetch", (BRANDING / "tunaos-fastfetch.sh").read_text())
+        self.assertNotIn("alias fastfetch", (GENERATED / "rootfs/etc/profile.d/tunaos-fastfetch.sh").read_text())
 
     def test_boot_splash_is_ohio_branded_and_carried_by_the_initramfs(self):
         # `splash` (never `quiet`: CI's serial assertions read the boot text).
@@ -110,9 +125,10 @@ class BrandingSourceTests(unittest.TestCase):
         # watermark. The theme element replaces GNOME OS's Plymouth theme in
         # the junction, so the initramfs, which includes that element,
         # carries it.
-        defaults = (ROOT / "files/plymouth/plymouthd.defaults").read_text()
-        self.assertIn("Theme=bgrt", defaults)
+        defaults = (GENERATED / "rootfs/usr/share/plymouth/plymouthd.defaults").read_text()
+        self.assertIn(f"Theme={branding_env()['SIBLING_PLYMOUTH']}\n", defaults)
         theme = element("bluefin/plymouth-bluefin-theme.bst")
+        self.assertIn("path: files/branding/generated/rootfs/usr/share/plymouth/plymouthd.defaults", theme)
         self.assertIn('ohio-boot-logo.png "%{install-root}%{datadir}/plymouth/themes/spinner/watermark.png"', theme)
         self.assertIn("gnomeos-deps/plymouth-gnome-theme.bst: bluefin/plymouth-bluefin-theme.bst",
                       (ROOT / "elements/gnome-build-meta.bst").read_text())
@@ -123,8 +139,28 @@ class BrandingSourceTests(unittest.TestCase):
         text = (ROOT / "include/os-release.yml").read_text()
         self.assertNotIn("projectbluefin", text)
         self.assertNotIn('variant="Bluefin', text)
-        self.assertIn('LOGO: "tunaos"', text)
-        self.assertIn("ANSI_COLOR=", text)
+        self.assertIn("path: files/branding/generated/os-release", text)
+        rendered = (GENERATED / "os-release").read_text()
+        env = branding_env()
+        self.assertIn(f'NAME="{env["SIBLING_NAME"]}"\n', rendered)
+        self.assertIn(f'LOGO="{env["TUNAOS_PROJECT_ID"]}"\n', rendered)
+        self.assertIn("ANSI_COLOR=", rendered)
+
+    def test_no_hand_written_branding(self):
+        result = subprocess.run(["bash", str(ROOT / "scripts/check-branding-hardcodes.sh")],
+                                check=False, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipIf(os.environ.get("OHIO_OFFLINE") == "1", "fetches the pinned tunaOS commit")
+    def test_generated_branding_matches_the_pinned_config(self):
+        result = subprocess.run(["bash", str(ROOT / "scripts/render-branding.sh"), "--check"],
+                                check=False, capture_output=True, text=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_pin_is_renovate_tracked(self):
+        pin = (ROOT / "branding/tunaos.pin").read_text()
+        self.assertRegex(pin, r"(?m)^TUNAOS_COMMIT=[0-9a-f]{40}$")
+        self.assertIn("/^branding/tunaos\\\\.pin$/", (ROOT / "renovate.json").read_text())
 
 
 if __name__ == "__main__":

@@ -124,4 +124,5 @@ RUN --mount=type=bind,source=src,target=/src \
 # ── Live-environment configure layer ─────────────────────────────────────────
 COPY --from=fisherman-release /fisherman.tar.gz /tmp/fisherman.tar.gz
 COPY src/ /tmp/src/
+COPY --from=branding branding.env /tmp/src/branding.env
 RUN chmod +x /tmp/src/configure-live.sh && /tmp/src/configure-live.sh && rm -rf /tmp/src /tmp/flatpaks-list

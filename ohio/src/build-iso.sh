@@ -27,6 +27,12 @@ set -euo pipefail
 BOOT_TAR="${1:?Usage: build-iso.sh <boot-files-tar> <squashfs-img> <output-iso>}"
 SQUASHFS_SRC="${2:?Usage: build-iso.sh <boot-files-tar> <squashfs-img> <output-iso>}"
 OUTPUT_ISO="${3:?Usage: build-iso.sh <boot-files-tar> <squashfs-img> <output-iso>}"
+# The boot entry names the image as tunaos.toml does, "<PRETTY_NAME> (live)"
+# (scripts/render-branding.sh). The volume label stays OHIO_LIVE: the Ventoy
+# dracut module (dracut/95ohio-isofile) looks for it in the initramfs.
+BRANDING_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/files/branding/generated/branding.env"
+# shellcheck source=../../files/branding/generated/branding.env
+. "${BRANDING_ENV}"
 LABEL="OHIO_LIVE"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/iso-build.XXXXXX")
 # Expand WORK now: it is fixed for the life of the script.
@@ -93,7 +99,7 @@ EOF
 #                                last so it wins /dev/console on hardware where both UARTs exist
 #   Both consoles listed: Linux silently ignores the one that doesn't exist on the running arch.
 cat > "${ESP_STAGING}/loader/entries/ohio-live.conf" << EOF
-title   Ohio Live
+title   ${SIBLING_NAME} (live)
 linux   /images/pxeboot/vmlinuz
 initrd  /images/pxeboot/initrd.img
 options root=live:CDLABEL=${LABEL} rd.live.image rd.live.overlay.overlayfs=1 enforcing=0 splash console=ttyS0,115200n8 console=ttyAMA0,115200n8

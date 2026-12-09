@@ -11,10 +11,18 @@ depends:
 variables:
   strip-binaries: ""
 
+# The branding keys (NAME, PRETTY_NAME, ID, VARIANT, VENDOR_*, the URLs, LOGO,
+# ANSI_COLOR, CPE_NAME, DEFAULT_HOSTNAME) are tunaos.toml's, rendered by
+# scripts/render-branding.sh into files/branding/generated/. This file adds
+# only the technical keys, and the NVIDIA/gaming VARIANT of those builds.
+sources:
+  - kind: local
+    path: files/branding/generated/os-release
+  - kind: local
+    path: files/branding/generated/branding.env
+
 environment:
   IMAGE_NAME: "%{os-release-repo}"
-  IMAGE_VENDOR: "tuna-os"
-  IMAGE_REF: "ostree-image-signed:docker://ghcr.io/tuna-os/%{os-release-repo}"
   IMAGE_FLAVOR: "main"
   # image-info.json only: the real tag is known at runtime, not build time
   # (one digest is published as :testing and promoted to :stable), so
@@ -23,83 +31,64 @@ environment:
   VERSION_ID: "0"
   IMAGE_VERSION: "0"
 
-  IMAGE_PRETTY_NAME: "Ohio"
-  VENDOR_NAME: "TunaOS"
-  VENDOR_URL: "https://tunaos.org"
-  HOME_URL: "https://github.com/tuna-os/ohio"
-  DOCUMENTATION_URL: "https://tunaos.org/docs"
-  SUPPORT_URL: "https://github.com/tuna-os/ohio/issues"
-  BUG_SUPPORT_URL: "https://github.com/tuna-os/ohio/issues"
-  CODE_NAME: "Ohio"
-  ID: "ohio"
-  # TunaOS's identity contract (tuna-os/tunaOS docs/BRANDING.md): LOGO is
-  # the project id (tuna/branding.bst installs Ohio's mark under it),
-  # ANSI_COLOR is Ohio's accent #0069DA, and CPE_NAME is
-  # cpe:/o:<cpe_vendor>:<image name>-<project id>.
-  LOGO: "tunaos"
-  ANSI_COLOR: "38;2;0;105;218"
-  CPE_VENDOR: "jamesreilly"
-  PROJECT_ID: "tunaos"
-
 config:
   build-commands:
     - mkdir -p %{install-root}%{indep-libdir}/
     - |
-      cat >"%{install-root}%{indep-libdir}/os-release" <<EOF
-      NAME="${IMAGE_PRETTY_NAME}"
-      ID="${ID}"
-      ID_LIKE="org.gnome.os"
-      VERSION_CODENAME="${CODE_NAME}"
-      PRETTY_NAME="${IMAGE_PRETTY_NAME}"
-      VENDOR_NAME="${VENDOR_NAME}"
-      VENDOR_URL="${VENDOR_URL}"
-      BUG_REPORT_URL="${BUG_SUPPORT_URL}"
-      HOME_URL="${HOME_URL}"
-      DOCUMENTATION_URL="${DOCUMENTATION_URL}"
-      SUPPORT_URL="${SUPPORT_URL}"
-      LOGO=${LOGO}
-      ANSI_COLOR="${ANSI_COLOR}"
-      CPE_NAME="cpe:/o:${CPE_VENDOR}:${IMAGE_NAME}-${PROJECT_ID}"
-      DEFAULT_HOSTNAME="ohio"
-      IMAGE_ID="${IMAGE_NAME}"
-      IMAGE_NAME="${IMAGE_NAME}"
-      IMAGE_VENDOR="${IMAGE_VENDOR}"
-      IMAGE_REF="${IMAGE_REF}"
-      IMAGE_FLAVOR="${IMAGE_FLAVOR}"
-      VERSION_ID="${VERSION_ID}"
-      IMAGE_VERSION="${IMAGE_VERSION}"
-      EOF
-      mkdir -p %{install-root}%{sysconfdir}/
-      ln -sf ../usr/lib/os-release %{install-root}%{sysconfdir}/os-release
-
-    - |
+      . ./branding.env
+      # The registry and owner of the image tunaos.toml names (ghcr.io/tuna-os).
+      IMAGE_VENDOR="${SIBLING_IMAGE_VENDOR}"
+      IMAGE_REF="ostree-image-signed:docker://${SIBLING_IMAGE%/*}/${IMAGE_NAME}"
       case "${IMAGE_NAME}" in
         *-nvidia-gaming) variant="NVIDIA gaming" ;;
         *-nvidia) variant="NVIDIA" ;;
         *-gaming) variant="gaming" ;;
         *) variant="" ;;
       esac
-      if [ -n "${variant}" ]; then
-        variant_id="$(printf '%s' "${variant}" | tr 'A-Z ' 'a-z-')"
-        printf 'VARIANT="%s"\nVARIANT_ID=%s\n' "${variant}" "${variant_id}" \
-          >>"%{install-root}%{indep-libdir}/os-release"
-      fi
+      {
+        while IFS= read -r line; do
+          # A flavor names itself in VARIANT (the runtime check allows it).
+          case "${line}" in
+            VARIANT\=*|VARIANT_ID\=*) [ -n "${variant}" ] && continue ;;
+          esac
+          printf '%s\n' "${line}"
+        done <os-release
+        echo 'ID_LIKE="org.gnome.os"'
+        echo "VERSION_CODENAME=\"${SIBLING_NAME}\""
+        echo "IMAGE_ID=\"${IMAGE_NAME}\""
+        echo "IMAGE_NAME=\"${IMAGE_NAME}\""
+        echo "IMAGE_VENDOR=\"${IMAGE_VENDOR}\""
+        echo "IMAGE_REF=\"${IMAGE_REF}\""
+        echo "IMAGE_FLAVOR=\"${IMAGE_FLAVOR}\""
+        echo "VERSION_ID=\"${VERSION_ID}\""
+        echo "IMAGE_VERSION=\"${IMAGE_VERSION}\""
+        if [ -n "${variant}" ]; then
+          variant_id="$(printf '%s' "${variant}" | tr 'A-Z ' 'a-z-')"
+          printf 'VARIANT="%s"\nVARIANT_ID=%s\n' "${variant}" "${variant_id}"
+        fi
+      } >"%{install-root}%{indep-libdir}/os-release"
+      mkdir -p %{install-root}%{sysconfdir}/
+      ln -sf ../usr/lib/os-release %{install-root}%{sysconfdir}/os-release
 
     - |
       # umotd and uwelcome take the first NAME="..." match as the OS name, so
       # NAME= must precede PRETTY_NAME=, VENDOR_NAME= and IMAGE_NAME=. The
       # sandbox has only bash and coreutils, so no sed or grep here.
+      . ./branding.env
       first=""
       while IFS= read -r line; do
         case "${line}" in *NAME=\"*) first="${line}"; break ;; esac
       done <"%{install-root}%{indep-libdir}/os-release"
-      if [ "${first}" != "NAME=\"${IMAGE_PRETTY_NAME}\"" ]; then
+      if [ "${first}" != "NAME=\"${SIBLING_NAME}\"" ]; then
         echo "ERROR: os-release must list NAME= before any other *NAME= field" >&2
         exit 1
       fi
 
     - mkdir -p "%{install-root}%{datadir}/ublue-os"
     - |
+      . ./branding.env
+      IMAGE_VENDOR="${SIBLING_IMAGE_VENDOR}"
+      IMAGE_REF="ostree-image-signed:docker://${SIBLING_IMAGE%/*}/${IMAGE_NAME}"
       cat >"%{install-root}%{datadir}/ublue-os/image-info.json" <<EOF
       {
         "image-name": "${IMAGE_NAME}",

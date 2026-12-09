@@ -8,9 +8,10 @@
 #   - the wallpaper keys the session reads (picture-uri, picture-uri-dark and
 #     the lock screen's) resolve to /usr/share/backgrounds/tunaos/
 #     tunaos-default.jpg, and that file is TunaOS's albacore art;
-#   - the accent is TunaOS blue;
+#   - the accent is tunaos.toml's (gnome_accent);
 #   - plain `fastfetch`, in an interactive login shell, is not an alias and
-#     prints Ohio's lettermark and "Ohio · part of TunaOS";
+#     prints the image's lettermark and "<name> · part of <project>";
+#   - verify-sibling-branding (the boot-time contract) passes;
 #   - xdg-terminal-exec picks Blueshell.
 # It also screendumps the desktop, before any window opens, to
 # <out_dir>/desktop-wallpaper.png, and writes its log to
@@ -42,12 +43,12 @@ sleep 2
 [ -r "${WORK}/desktop.ppm" ] || sudo chown "$(id -u):$(id -g)" "${WORK}/desktop.ppm"
 convert "${WORK}/desktop.ppm" "$OUT_DIR/desktop-wallpaper.png"
 
-if ! "${SSH[@]}" test -r /usr/share/tunaos/identity.env; then
+if ! "${SSH[@]}" test -r /usr/share/tunaos/sibling-branding.env; then
     if [ "${OHIO_BRANDING_PROOF:-required}" = optional ]; then
         echo "::warning::the installed payload has no TunaOS branding yet; branding proof skipped" | tee "$LOG"
         exit 0
     fi
-    echo "OHIO_BRANDING_FAIL reason=no-identity-env (/usr/share/tunaos/identity.env)" | tee "$LOG" >&2
+    echo "OHIO_BRANDING_FAIL reason=no-sibling-branding (/usr/share/tunaos/sibling-branding.env)" | tee "$LOG" >&2
     exit 1
 fi
 
@@ -60,6 +61,8 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
 fails=0
 ok() { echo "  ok: $*"; }
 fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
+# tunaos.toml's values, as the image carries them (tuna/branding.bst).
+. /usr/share/tunaos/sibling-branding.env
 
 WALLPAPER=/usr/share/backgrounds/tunaos/tunaos-default.jpg
 ALBACORE_SHA256=01f96d5dfba7c2570937eadc71de12388ca11ddf927031786fdbfb0d7b48ea2c
@@ -73,7 +76,7 @@ done
 sum=$(sha256sum "$WALLPAPER" 2>/dev/null | cut -d' ' -f1)
 if [ "$sum" = "$ALBACORE_SHA256" ]; then ok "$WALLPAPER is TunaOS's albacore art"; else fail "$WALLPAPER sha256 ${sum:-missing}"; fi
 accent=$(gsettings get org.gnome.desktop.interface accent-color)
-if [ "$accent" = "'blue'" ]; then ok "accent-color = $accent"; else fail "accent-color = $accent"; fi
+if [ "$accent" = "'${SIBLING_GNOME_ACCENT}'" ]; then ok "accent-color = $accent"; else fail "accent-color = $accent"; fi
 
 # Plain fastfetch, the way a user types it: an interactive login shell.
 kind=$(bash -lic 'type -t fastfetch' 2>/dev/null </dev/null | tail -1)
@@ -82,9 +85,10 @@ if [ "$kind" = file ]; then ok "fastfetch is the binary, not an alias"; else fai
 out=$(bash -lic 'echo OHIO_FF_BEGIN; fastfetch --pipe; echo OHIO_FF_END' 2>/dev/null </dev/null |
     sed -n '/^OHIO_FF_BEGIN$/,/^OHIO_FF_END$/p')
 printf '%s\n' "$out" | sed 's/^/    | /'
-logo=$(sed -n 1p /usr/share/tunaos/fastfetch/ohio.txt | sed 's/\$[0-9]//g')
-if printf '%s\n' "$out" | grep -qF -- "$logo"; then ok "fastfetch draws Ohio's lettermark"; else fail "fastfetch drew no Ohio lettermark"; fi
-if printf '%s\n' "$out" | grep -q 'Ohio  ·  part of TunaOS'; then ok "fastfetch names Ohio, part of TunaOS"; else fail "fastfetch did not print 'Ohio  ·  part of TunaOS'"; fi
+logo=$(sed -n 1p "/usr/share/tunaos/fastfetch/${SIBLING_ID}.txt" | sed 's/\$[0-9]//g')
+if printf '%s\n' "$out" | grep -qF -- "$logo"; then ok "fastfetch draws the ${SIBLING_NAME} lettermark"; else fail "fastfetch drew no ${SIBLING_NAME} lettermark"; fi
+attribution="${SIBLING_NAME}  ·  part of ${TUNAOS_PROJECT_NAME}"
+if printf '%s\n' "$out" | grep -qF -- "$attribution"; then ok "fastfetch prints '$attribution'"; else fail "fastfetch did not print '$attribution'"; fi
 if printf '%s\n' "$out" | grep -qiwE 'bluefin|aurora|bazzite|ublue'; then fail "fastfetch names an upstream project"; fi
 
 for desktop in Tuna:GNOME GNOME ""; do
@@ -100,7 +104,12 @@ done
 [ "$LOGO" = tunaos ] && [ -e "/usr/share/pixmaps/$LOGO.svg" ] || fail "os-release LOGO=$LOGO has no /usr/share/pixmaps/$LOGO.svg"
 if grep -qi 'projectbluefin' /usr/lib/os-release; then fail "os-release names projectbluefin"; fi
 
-if [ "$fails" -eq 0 ]; then echo "OHIO_BRANDING_OK wallpaper=$WALLPAPER accent=blue terminal=org.tunaos.blueshell.desktop"
+# The image's own branding contract against tunaos.toml (verify-sibling-branding,
+# which tunaos-sibling-branding.service also runs at boot).
+if verdict=$(/usr/libexec/tunaos/verify-sibling-branding 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
+else printf '%s\n' "$verdict" | sed 's/^/    | /'; fail "$(printf '%s\n' "$verdict" | tail -1)"; fi
+
+if [ "$fails" -eq 0 ]; then echo "OHIO_BRANDING_OK wallpaper=$WALLPAPER accent=${SIBLING_GNOME_ACCENT} terminal=org.tunaos.blueshell.desktop"
 else echo "OHIO_BRANDING_FAIL failures=$fails"; exit 1; fi
 GUEST
 cat "$LOG"

@@ -1,0 +1,3 @@
+# Generated from tunaos.toml ([[sibling_images]] ohio branding.gnome_accent).
+[org.gnome.desktop.interface]
+accent-color='blue'
