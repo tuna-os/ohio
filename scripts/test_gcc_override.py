@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""GNOME Settings with the patches Ohio carries (tuna/gnome-control-center.bst)."""
+
+from pathlib import Path
+import re
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ELEMENT = ROOT / "elements/tuna/gnome-control-center.bst"
+PATCHES = ROOT / "patches/gnome-control-center"
+
+
+class GccOverrideTests(unittest.TestCase):
+    def test_the_junction_replaces_gnome_build_metas_element(self) -> None:
+        junction = (ROOT / "elements/gnome-build-meta.bst").read_text()
+        self.assertIn("    core/gnome-control-center.bst: tuna/gnome-control-center.bst\n", junction)
+
+    def test_the_element_builds_the_release_with_the_patch_queue(self) -> None:
+        element = ELEMENT.read_text()
+        self.assertRegex(
+            element,
+            r"url: gnome_downloads:gnome-control-center/\d+/gnome-control-center-\d+\.\d+\.tar\.xz",
+        )
+        self.assertIn("- kind: patch_queue\n  path: patches/gnome-control-center\n", element)
+
+    def test_every_patch_says_where_it_stands_upstream(self) -> None:
+        patches = sorted(PATCHES.glob("*.patch"))
+        self.assertTrue(patches)
+        for number, patch in enumerate(patches, 1):
+            self.assertTrue(patch.name.startswith(f"{number:04d}-"), patch.name)
+            self.assertRegex(
+                patch.read_text(),
+                r"\nUpstream-Status: (Submitted|Pending|Inappropriate|Accepted|Backport)",
+                patch.name,
+            )
+
+    def test_the_seeing_page_offers_tunas_color_filter(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("panels/universal-access/cc-ua-seeing-page.blp", text)
+        self.assertIn('#define TUNA_COLOR_FILTER_SCHEMA "org.tuna.shell.color-filter"', text)
+        self.assertTrue(re.search(r'^\+.*g_settings_bind \(self->color_filter_settings, "enabled"', text, re.M))
+
+
+if __name__ == "__main__":
+    unittest.main()

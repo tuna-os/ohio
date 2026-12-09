@@ -182,6 +182,11 @@ PINNED = {
     # past commit 8a89846d (see the element's header).
     "gnomeos-deps/thermald.bst": "fixes a renamed upstream tag; drop it, not update it, once the junction moves",
     # Ohio's TunaOS branding and terminal (docs/branding.md).
+    # Override of gnome-build-meta's core/gnome-control-center.bst (see the
+    # element's header): Color Filters patch queue on the same 51.1 release.
+    "tuna/gnome-control-center.bst": "the release gnome-build-meta's core/gnome-control-center.bst "
+                                     "builds, plus a patch queue: rebase the patches and move it "
+                                     "with each junction bump",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
                          "a new wallpaper is a branding decision",
     "tuna/blueshell.bst": "Blueshell's last release predates its app id: a bump picks a "

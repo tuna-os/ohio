@@ -37,6 +37,10 @@ config:
     # can keep copies out of clipboard history (see the element)
     sdk/gtk.bst: tuna/gtk.bst
 
+    # Ohio: Settings with Tuna Desktop's colour filter rows on the Seeing
+    # page (see the element)
+    core/gnome-control-center.bst: tuna/gnome-control-center.bst
+
     # Override to track bootc ahead of gnome-build-meta upstream (gnome-50 is at v1.12.1)
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical
     gnomeos-deps/bootc.bst: gnomeos-deps/bootc.bst
