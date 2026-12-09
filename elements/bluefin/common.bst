@@ -105,6 +105,30 @@ config:
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
 
+    # GNOME's Extension Manager installs GNOME Shell extensions, which Tuna
+    # Desktop cannot run; Tuna's own Extensions app replaces it. Drop
+    # common's preinstall and its Brewfile entry, and fail if upstream
+    # renames either so the removal can't silently stop working.
+    EM_PRE="%{install-root}%{datadir}/flatpak/preinstall.d/com.mattjakeman.ExtensionManager.preinstall"
+    EM_BREW="%{install-root}%{datadir}/ublue-os/homebrew/system-flatpaks.Brewfile"
+    if [ ! -f "$EM_PRE" ] || [ "$(sed -n '/"com\.mattjakeman\.ExtensionManager"/p' "$EM_BREW" | wc -l)" != 1 ]; then
+      echo "ERROR: common's Extension Manager preinstall or Brewfile entry changed upstream; re-fit the removal" >&2
+      exit 1
+    fi
+    rm -f "$EM_PRE"
+    sed -i '/"com\.mattjakeman\.ExtensionManager"/d' "$EM_BREW"
+    # The logo menu's "Extensions" entry and the Utilities folder open Tuna's
+    # Extensions app (org.tuna.Extensions, `tuna-extensions`) instead.
+    EM_MENU="%{install-root}%{sysconfdir}/dconf/db/distro.d/04-bluefin-custom-command-menu"
+    EM_FOLDERS="%{install-root}%{sysconfdir}/dconf/db/distro.d/01-bluefin-folders"
+    if [ "$(sed -n '\#/usr/bin/flatpak run com\.mattjakeman\.ExtensionManager#p' "$EM_MENU" | wc -l)" != 1 ] ||
+       [ "$(sed -n "/'com\.mattjakeman\.ExtensionManager\.desktop'/p" "$EM_FOLDERS" | wc -l)" != 1 ]; then
+      echo "ERROR: common's Extension Manager menu or folder entry changed upstream; re-fit the replacement" >&2
+      exit 1
+    fi
+    sed -i 's#/usr/bin/flatpak run com\.mattjakeman\.ExtensionManager#/usr/bin/tuna-extensions#' "$EM_MENU"
+    sed -i "s#'com\.mattjakeman\.ExtensionManager\.desktop'#'org.tuna.Extensions.desktop'#" "$EM_FOLDERS"
+
     # policy.json requires ghcr.io/tuna-os/ohio to be signed by this key
     # (0007-policy-tuna-os-ohio-sigstore.patch). A wrong or missing key stops
     # updates on every machine, so refuse to build without a real PEM key.
