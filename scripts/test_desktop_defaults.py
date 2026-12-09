@@ -280,6 +280,7 @@ class BazaarDefaultsTests(unittest.TestCase):
         self.assertEqual(menu["store-app-id"], "'io.github.kolunmi.Bazaar'")
         override = (ROOT / "files/tuna-extensions/zz3-tuna-extensions.gschema.override").read_text()
         self.assertIn("flatpak-store-pages=true", override)
+        self.assertEqual(self.keyfile("14-tuna-bazaar")["org/tuna/shell/updates"]["enabled"], "true")
 
     def test_bazaar_handles_what_its_desktop_file_declares(self) -> None:
         patch = (ROOT / "patches/common/0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch").read_text()

@@ -6,3 +6,9 @@
 # appstream: URIs. A Tuna Desktop that does not know the key yet ignores it.
 [org/tuna/shell/app-menu]
 store-app-id='io.github.kolunmi.Bazaar'
+
+# Tuna's update indicator (tuna-os/tuna-desktop#1713): a top-bar icon and a
+# Quick Settings tile while Flatpak or system image updates wait; the tile
+# opens Bazaar. Off in Tuna (GNOME has none), on in Ohio.
+[org/tuna/shell/updates]
+enabled=true
