@@ -1,0 +1,25 @@
+# Ohio's row on Bazaar's curated page, listed ahead of Bluefin's
+# (patches/common/0010-bazaar-tuna-curated-row-first.patch). Every app is
+# on a remote the image configures: the org.tunaos ones on FlatPark, Valent
+# on Flathub. Schema: gitlab.gnome.org/World/bazaar src/curated-types.vala.
+rows:
+- banner:
+    height: 400
+    image:
+      # TunaOS's albacore wallpaper (tuna/branding.bst), copied under
+      # /etc/bazaar because the Flatpak only sees the host's /etc.
+      uri: file:///run/host/etc/bazaar/tuna-banner.jpg
+      fit: cover
+      can-shrink: true
+      alt: "TunaOS albacore wallpaper"
+- section:
+    title: Tuna Recommends
+    subtitle:
+      string: Apps made for Tuna Desktop
+    appids:
+      list:
+      - org.tunaos.compass
+      - org.tunaos.letters
+      - org.tunaos.tables
+      - org.tunaos.decks
+      - ca.andyholmes.Valent

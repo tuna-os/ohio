@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Add Software Source
+Comment=Add the Flatpak remote a .flatpakrepo file describes
+Exec=/usr/libexec/ohio-flatpakrepo-handler %f
+Icon=system-software-install
+Terminal=false
+NoDisplay=true
+MimeType=application/vnd.flatpak.repo;
+Categories=GTK;System;

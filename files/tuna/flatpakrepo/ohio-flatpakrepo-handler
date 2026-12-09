@@ -1,0 +1,158 @@
+#!/usr/bin/python3 -I
+"""Add the Flatpak remote a .flatpakrepo file describes, after asking.
+
+Ohio has no GNOME Software, and Bazaar declares no handler for
+application/vnd.flatpak.repo (tuna-os/ohio#109). This stopgap shows the
+remote's title, address and signing key, asks whether to add it for the
+person or for everyone, and runs
+
+    flatpak remote-add --if-not-exists <--user|--system> --from <file> <name>
+
+It refuses a remote without a GPG key, and it never adds the tuna-os
+remote (tunaos.org/flatpak): TunaOS Flatpaks come from FlatPark.
+Drop it once Bazaar handles .flatpakrepo itself.
+"""
+
+import re
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+GROUP = "Flatpak Repo"
+# Owner rule: the tuna-os remote is never added, anywhere.
+FORBIDDEN = (("tunaos.org", "/flatpak"),)
+
+
+def parse(text):
+    """The [Flatpak Repo] keys of a .flatpakrepo file (None if not one)."""
+    keys = {}
+    group = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1]
+            continue
+        if group == GROUP and "=" in line:
+            key, value = line.split("=", 1)
+            keys[key.strip()] = value.strip()
+    return keys if keys.get("Url") else None
+
+
+def refusal(info):
+    """Why this remote may not be added, or None."""
+    url = urlparse(info.get("Url", ""))
+    if url.scheme not in ("https", "http", "oci+https"):
+        return "The file does not name a web address for the remote."
+    host = (url.hostname or "").lower()
+    for forbidden_host, prefix in FORBIDDEN:
+        if (host == forbidden_host or host.endswith("." + forbidden_host)) and url.path.startswith(prefix):
+            return "This remote is not used on TunaOS. TunaOS apps come from FlatPark."
+    if not info.get("GPGKey"):
+        return "The remote has no signing key, so its apps could not be verified."
+    return None
+
+
+def remote_name(path):
+    """The remote's name: the file's name without .flatpakrepo, as GNOME Software does."""
+    stem = Path(path).name
+    if stem.endswith(".flatpakrepo"):
+        stem = stem[: -len(".flatpakrepo")]
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", stem).strip("-.") or "remote"
+    return name
+
+
+def add_argv(path, name, system):
+    return [
+        "flatpak",
+        "remote-add",
+        "--if-not-exists",
+        "--system" if system else "--user",
+        "--from",
+        name,
+        str(path),
+    ]
+
+
+def main(argv):
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gio, GLib
+
+    if len(argv) < 2:
+        print("usage: ohio-flatpakrepo-handler FILE", file=sys.stderr)
+        return 2
+    path = Gio.File.new_for_commandline_arg(argv[1]).get_path() or argv[1]
+    app = Adw.Application(application_id="org.tunaos.ohio.FlatpakRepo",
+                          flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def message(heading, body):
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.add_response("close", "Close")
+        dialog.connect("response", lambda *_: app.release())
+        dialog.present(None)
+
+    def run_add(system):
+        name = remote_name(path)
+        process = Gio.Subprocess.new(
+            add_argv(path, name, system),
+            Gio.SubprocessFlags.STDERR_PIPE,
+        )
+
+        def done(proc, result):
+            _, _, err = proc.communicate_utf8_finish(result)
+            if proc.get_successful():
+                message("Software Source Added",
+                        f"Apps from “{name}” now show up in the app store.")
+            else:
+                message("Could Not Add the Software Source", (err or "").strip() or "flatpak failed.")
+
+        process.communicate_utf8_async(None, None, done)
+
+    def activate(_app):
+        app.hold()
+        try:
+            info = parse(Path(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            info = None
+        if info is None:
+            message("Not a Software Source", "The file is not a Flatpak repository description.")
+            return
+        reason = refusal(info)
+        title = info.get("Title") or remote_name(path)
+        if reason:
+            message(f"“{title}” Was Not Added", reason)
+            return
+        lines = [f"Address: {info['Url']}"]
+        if info.get("Homepage"):
+            lines.append(f"Website: {info['Homepage']}")
+        if info.get("Comment"):
+            lines.append(info["Comment"])
+        lines.append("Only add sources you trust: their apps can be installed on this computer.")
+        dialog = Adw.AlertDialog(heading=f"Add “{title}” as a Software Source?",
+                                 body="\n".join(lines))
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("user", "Add for Me")
+        dialog.add_response("system", "Add for Everyone")
+        dialog.set_response_appearance("user", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+
+        def answered(_dialog, response):
+            if response in ("user", "system"):
+                run_add(response == "system")
+            else:
+                app.release()
+
+        dialog.connect("response", answered)
+        dialog.present(None)
+
+    app.connect("activate", activate)
+    return app.run([argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,19 @@
+Upstream-Status: Inappropriate [Ohio specific]
+
+Bazaar concatenates its curated files in order. List Ohio's
+/etc/bazaar/tuna-curated.yaml (tuna/bazaar.bst: a TunaOS banner and a
+"Tuna Recommends" row) ahead of Bluefin's curated page, which follows
+unchanged.
+Exit: never; Ohio-only.
+
+--- a/system_files/bluefin/etc/bazaar/bazaar.yaml
++++ b/system_files/bluefin/etc/bazaar/bazaar.yaml
+@@ -2,6 +2,8 @@ yaml-blocklist-paths:
+   - /run/host/etc/bazaar/blocklist.yaml
+ 
+ curated-config-paths:
++  # Ohio's own row first (tuna/bazaar.bst), then common's page.
++  - /run/host/etc/bazaar/tuna-curated.yaml
+   - /run/host/etc/bazaar/curated.yaml
+ 
+ hide-auto-update-options: true

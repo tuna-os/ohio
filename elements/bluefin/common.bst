@@ -29,6 +29,9 @@ sources:
 # extension managers (its script is tuna/bazaar.bst's tuna-hooks.sh).
 - kind: patch
   path: patches/common/0009-bazaar-tuna-extensions-hook.patch
+# Ohio's curated row (tuna/bazaar.bst) ahead of Bluefin's page.
+- kind: patch
+  path: patches/common/0010-bazaar-tuna-curated-row-first.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -42,6 +45,11 @@ sources:
 - kind: local
   path: files/tuna/signing
   directory: ohio-signing
+# The image's os-release (rendered from tunaos.toml), for the OS name in
+# Bazaar's hook dialogs.
+- kind: local
+  path: files/branding/generated/os-release
+  directory: ohio-os-release
 - kind: remote
   url: github-raw:projectbluefin/artwork/de74de65647f9109594345fd30966136d70fa458/assets/vector/logos/bluefin/bluefin-logo-light.svg
   ref: d336d743082bded58c561c2c53baf1896dae87d7346224d9d06512e6c247cf74
@@ -136,6 +144,24 @@ config:
     fi
     sed -i 's#/usr/bin/flatpak run com\.mattjakeman\.ExtensionManager#/usr/bin/tuna-extensions#' "$EM_MENU"
     sed -i "s#'com\.mattjakeman\.ExtensionManager\.desktop'#'org.tuna.Extensions.desktop'#" "$EM_FOLDERS"
+
+    # Bazaar's hook dialogs name the OS: common's say "on Bluefin" and
+    # Ohio's own (0009) "@OS_NAME@". Both take NAME from the os-release the
+    # image ships (files/branding/generated/os-release), so a rename in
+    # tunaos.toml follows. Fail if upstream drops the phrase or any
+    # "Bluefin" survives, so the rebrand cannot silently stop.
+    OS_NAME="$(. ohio-os-release/os-release && printf '%s' "${NAME}")"
+    BAZAAR_YAML="%{install-root}%{sysconfdir}/bazaar/bazaar.yaml"
+    if [ -z "${OS_NAME}" ] || [ "$(sed -n '/ on Bluefin /p' "${BAZAAR_YAML}" | wc -l)" -lt 1 ]; then
+      echo "ERROR: common's Bazaar hook text changed upstream or os-release has no NAME; re-fit the rebrand" >&2
+      exit 1
+    fi
+    sed -i -e "s/ on Bluefin / on ${OS_NAME} /g" -e "s/@OS_NAME@/${OS_NAME}/g" "${BAZAAR_YAML}"
+    if [ "$(sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" | wc -l)" != 0 ]; then
+      sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" >&2
+      echo "ERROR: Bazaar hook text above still names Bluefin; extend the rebrand" >&2
+      exit 1
+    fi
 
     # policy.json requires ghcr.io/tuna-os/ohio to be signed by this key
     # (0007-policy-tuna-os-ohio-sigstore.patch). A wrong or missing key stops

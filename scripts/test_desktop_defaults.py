@@ -280,6 +280,7 @@ class BazaarDefaultsTests(unittest.TestCase):
         self.assertEqual(menu["store-app-id"], "'io.github.kolunmi.Bazaar'")
         override = (ROOT / "files/tuna-extensions/zz3-tuna-extensions.gschema.override").read_text()
         self.assertIn("flatpak-store-pages=true", override)
+        self.assertEqual(self.keyfile("14-tuna-bazaar")["org/tuna/shell/updates"]["enabled"], "true")
 
     def test_bazaar_handles_what_its_desktop_file_declares(self) -> None:
         patch = (ROOT / "patches/common/0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch").read_text()
@@ -330,8 +331,40 @@ class BazaarDefaultsTests(unittest.TestCase):
         self.assertIn("default-response-id: cancel", patch)
         self.assertIn("0009-bazaar-tuna-extensions-hook.patch", (ROOT / "elements/bluefin/common.bst").read_text())
 
+    def test_tuna_row_comes_first_with_store_apps(self) -> None:
+        patch = (ROOT / "patches/common/0010-bazaar-tuna-curated-row-first.patch").read_text()
+        added = [line for line in patch.splitlines() if line.startswith("+  - ")]
+        self.assertEqual(added, ["+  - /run/host/etc/bazaar/tuna-curated.yaml"])
+        self.assertIn("   - /run/host/etc/bazaar/curated.yaml", patch)
+        text = (ROOT / "files/tuna/bazaar/tuna-curated.yaml").read_text()
+        rows = re.findall(r"^- (\w[\w-]*):", text, re.M)
+        self.assertEqual(rows, ["banner", "section"])
+        self.assertIn("title: Tuna Recommends", text)
+        self.assertIn("uri: file:///run/host/etc/bazaar/tuna-banner.jpg", text)
+        apps = re.findall(r"^      - (\S+)$", text, re.M)
+        self.assertEqual(
+            apps,
+            ["org.tunaos.compass", "org.tunaos.letters", "org.tunaos.tables", "org.tunaos.decks", "ca.andyholmes.Valent"],
+        )
+        # Never the tuna-os remote: nothing here names a remote at all.
+        self.assertNotIn("flatpakrepo", text)
+
+    def test_hook_text_takes_the_os_name_from_os_release(self) -> None:
+        common = (ROOT / "elements/bluefin/common.bst").read_text()
+        self.assertIn("path: files/branding/generated/os-release", common)
+        self.assertIn("0010-bazaar-tuna-curated-row-first.patch", common)
+        self.assertIn('s/ on Bluefin / on ${OS_NAME} /g', common)
+        self.assertIn('s/@OS_NAME@/${OS_NAME}/g', common)
+        hook = (ROOT / "patches/common/0009-bazaar-tuna-extensions-hook.patch").read_text()
+        self.assertIn("Do Not Run on @OS_NAME@", hook)
+        self.assertNotIn("Ohio", "".join(l for l in hook.splitlines() if l.startswith("+")))
+        name = re.search(r'^NAME="([^"]+)"', (ROOT / "files/branding/generated/os-release").read_text(), re.M)
+        self.assertIsNotNone(name)
+
     def test_element_installs_the_files_and_is_in_the_image(self) -> None:
         element = (ROOT / "elements/tuna/bazaar.bst").read_text()
+        self.assertIn('%{sysconfdir}/bazaar/tuna-curated.yaml"', element)
+        self.assertIn('%{sysconfdir}/bazaar/tuna-banner.jpg"', element)
         self.assertIn('%{sysconfdir}/bazaar/tuna-hooks.sh"', element)
         self.assertIn('%{indep-libdir}/systemd/user-preset/10-ohio-bazaar.preset"', element)
         self.assertIn("enable bazaar.service", (ROOT / "files/tuna/bazaar/10-ohio-bazaar.preset").read_text())
@@ -340,6 +373,56 @@ class BazaarDefaultsTests(unittest.TestCase):
             'dconf/14-tuna-bazaar "%{install-root}%{sysconfdir}/dconf/db/distro.d/14-tuna-bazaar"',
             (ROOT / "elements/tuna/extension-defaults.bst").read_text(),
         )
+
+
+class FlatpakRepoHandlerTests(unittest.TestCase):
+    """tuna/flatpakrepo-handler.bst: .flatpakrepo files, asked first (#109)."""
+
+    SCRIPT = ROOT / "files/tuna/flatpakrepo/ohio-flatpakrepo-handler"
+
+    def handler(self):
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("ohio_flatpakrepo_handler", str(self.SCRIPT))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def test_parse_reads_the_repo_group_only(self) -> None:
+        h = self.handler()
+        info = h.parse("[Flatpak Repo]\nTitle=FlatPark\nUrl=https://dl.flatpark.org/\nGPGKey=abc\n[Other]\nUrl=x\n")
+        self.assertEqual(info, {"Title": "FlatPark", "Url": "https://dl.flatpark.org/", "GPGKey": "abc"})
+        self.assertIsNone(h.parse("[Flatpak Ref]\nUrl=https://x/\n"))
+
+    def test_flatpark_and_flathub_are_allowed(self) -> None:
+        h = self.handler()
+        for url in ("https://dl.flatpark.org/", "https://dl.flathub.org/repo/"):
+            self.assertIsNone(h.refusal({"Url": url, "GPGKey": "abc"}), url)
+
+    def test_the_tuna_os_remote_and_unsigned_remotes_are_refused(self) -> None:
+        h = self.handler()
+        for url in ("https://tunaos.org/flatpak/", "https://www.tunaos.org/flatpak/repo"):
+            self.assertIn("FlatPark", h.refusal({"Url": url, "GPGKey": "abc"}), url)
+        self.assertIn("signing key", h.refusal({"Url": "https://example.org/repo/"}))
+        self.assertIsNotNone(h.refusal({"Url": "file:///tmp/repo", "GPGKey": "abc"}))
+
+    def test_remote_add_asks_flatpak_not_to_replace_an_existing_remote(self) -> None:
+        h = self.handler()
+        self.assertEqual(h.remote_name("/home/u/Downloads/flathub.flatpakrepo"), "flathub")
+        self.assertEqual(h.remote_name("/tmp/My Repo!.flatpakrepo"), "My-Repo")
+        self.assertEqual(
+            h.add_argv("/tmp/f.flatpakrepo", "f", False),
+            ["flatpak", "remote-add", "--if-not-exists", "--user", "--from", "f", "/tmp/f.flatpakrepo"],
+        )
+        self.assertIn("--system", h.add_argv("/tmp/f.flatpakrepo", "f", True))
+
+    def test_it_is_the_flatpakrepo_handler_and_in_the_image(self) -> None:
+        desktop = (ROOT / "files/tuna/flatpakrepo/org.tunaos.ohio.FlatpakRepo.desktop").read_text()
+        self.assertIn("MimeType=application/vnd.flatpak.repo;", desktop)
+        self.assertIn("Exec=/usr/libexec/ohio-flatpakrepo-handler %f", desktop)
+        self.assertIn("  - tuna/flatpakrepo-handler.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
 
 
 class TilingCompatibilityTests(unittest.TestCase):
