@@ -50,8 +50,9 @@ variables:
   # (/usr/lib/...) rather than left to pkg-config auto-detection.
   #
   # The asound.state dir defaults to /var/lib/alsa (machine-local /var on this
-  # image-based OS) which is correct, so it is not overridden. The optional
-  # tools are disabled to keep build-deps and footprint minimal.
+  # image-based OS) which is correct, so it is not overridden; the tmpfiles.d
+  # entry installed below creates it. The optional tools are disabled to keep
+  # build-deps and footprint minimal.
   conf-local: >-
     --sbindir=%{bindir}
     --with-systemdsystemunitdir=%{indep-libdir}/systemd/system
@@ -80,3 +81,15 @@ config:
   - rm -rf "%{install-root}%{mandir}"
   - rm -rf "%{install-root}%{datadir}/locale"
   - rm -rf "%{install-root}%{libdir}/alsa-topology"
+  # alsactl keeps the mixer state in /var/lib/alsa/asound.state, and nothing
+  # creates that directory: an image's /var reaches a machine only at its
+  # first install, never on update. Without it `alsactl store` at shutdown
+  # fails ("Cannot open /var/lib/alsa/asound.state for writing"), so no state
+  # is ever saved and every boot's restore finds no state and falls back to
+  # the generic init: 90-alsa-restore.rules logs "alsactl restore N failed
+  # with exit code 99" for each card and the user's mixer levels are lost.
+  - |
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf"
+    cat > "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf" <<'EOF'
+    d /var/lib/alsa 0755 root root -
+    EOF
