@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@ef19ece528e65fb547144b1832718444a68b3b74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@c9124dc40f55618f51a2a4c9e9c7fd6bfdc4df67  # feat/early-chunks (test only)  # zizmor: ignore[ref-version-mismatch,unpinned-uses] test branch
     permissions:
       contents: read
       packages: write
@@ -98,6 +98,7 @@ jobs:
       # core only what two chunks share and spreads the rest out
       # (tuna-os/bst-ci#155).
       plan_strategy: single_owner
+      early_chunks: true
 
   build_final:
     needs: multirunner
