@@ -81,6 +81,7 @@ Dakota packages curated GNOME Shell extensions built from source or upstream rep
 - **Pure bootc Compliance**: Extensions must rely only on system services and pure bootc APIs. No dependencies on `rpm-ostree` or mutable package installers.
 - **Schema Compilation**: Extensions with custom GSettings must include compiled schemas (`gschemas.compiled`) in their directory or rely on Dakota's root schema compiler during OCI assembly.
 - **Disabled Binaries Strip**: Set `variables: { strip-binaries: "" }` in extension manual elements since extension JS/CSS files do not contain ELF binaries.
+- **Distro dconf Replaces Schema Overrides**: a key set in a `files/dconf/` keyfile (the distro database) replaces, never merges with, the value a `*.gschema.override` gives it, common's `zz0-bluefin-modifications` included. Before setting a list key such as `org/gnome/desktop/search-providers enabled` or `org/gnome/shell favorite-apps`, carry over every entry common's override lists, and keep the key in exactly one keyfile.
 
 ## Common Rationalizations
 

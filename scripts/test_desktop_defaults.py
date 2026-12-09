@@ -235,7 +235,7 @@ class CompassDefaultsTests(unittest.TestCase):
         self.assertEqual(launcher["app-ids"], "['org.tunaos.compass']")
         self.assertEqual(launcher["list-windows-allowed-clients"], "['org.tunaos.compass']")
         providers = parser["org/gnome/desktop/search-providers"]
-        self.assertEqual(providers["enabled"], "['org.tunaos.compass.desktop']")
+        self.assertIn("'org.tunaos.compass.desktop'", providers["enabled"])
         self.assertNotIn("ai", providers["enabled"].lower())
 
     def test_elements_install_the_files_and_are_in_the_image(self) -> None:
@@ -244,6 +244,100 @@ class CompassDefaultsTests(unittest.TestCase):
         self.assertIn("  - tuna/compass.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
         self.assertIn(
             'dconf/13-tuna-compass "%{install-root}%{sysconfdir}/dconf/db/distro.d/13-tuna-compass"',
+            (ROOT / "elements/tuna/extension-defaults.bst").read_text(),
+        )
+
+
+class BazaarDefaultsTests(unittest.TestCase):
+    """Bazaar is Ohio's store: its handlers, provider, hook and service (tuna/bazaar.bst)."""
+
+    BAZAAR = "io.github.kolunmi.Bazaar.desktop"
+
+    def keyfile(self, name: str) -> configparser.ConfigParser:
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string((ROOT / "files/dconf" / name).read_text())
+        return parser
+
+    def test_search_providers_keep_commons_bazaar_and_calculator(self) -> None:
+        # The distro dconf value replaces common's schema default
+        # (enabled=['io.github.kolunmi.Bazaar.desktop', 'org.gnome.Calculator.desktop']),
+        # and Flatpak exports every provider DefaultDisabled.
+        enabled = ast.literal_eval(
+            self.keyfile("13-tuna-compass")["org/gnome/desktop/search-providers"]["enabled"]
+        )
+        for provider in (self.BAZAAR, "org.gnome.Calculator.desktop", "org.tunaos.compass.desktop"):
+            self.assertIn(provider, enabled)
+        others = [
+            path.name
+            for path in (ROOT / "files/dconf").iterdir()
+            if path.name != "13-tuna-compass" and "search-providers" in path.read_text()
+        ]
+        self.assertEqual(others, [])
+
+    def test_the_app_menu_uses_bazaar(self) -> None:
+        menu = self.keyfile("14-tuna-bazaar")["org/tuna/shell/app-menu"]
+        self.assertEqual(menu["store-app-id"], "'io.github.kolunmi.Bazaar'")
+        override = (ROOT / "files/tuna-extensions/zz3-tuna-extensions.gschema.override").read_text()
+        self.assertIn("flatpak-store-pages=true", override)
+
+    def test_bazaar_handles_what_its_desktop_file_declares(self) -> None:
+        patch = (ROOT / "patches/common/0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch").read_text()
+        added = {
+            line[1:].split("=", 1)[0]
+            for line in patch.splitlines()
+            if line.startswith("+") and not line.startswith("+++") and line.endswith("=" + self.BAZAAR)
+        }
+        self.assertEqual(
+            added,
+            {
+                "application/vnd.flatpak",
+                "application/x-freedesktop-appstream-component",
+                "x-scheme-handler/appstream",
+                "x-scheme-handler/flatpak",
+                "x-scheme-handler/flatpak+https",
+            },
+        )
+        self.assertIn("0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch", (ROOT / "elements/bluefin/common.bst").read_text())
+
+    def test_the_hook_answers_every_stage(self) -> None:
+        script = ROOT / "files/tuna/bazaar/tuna-hooks.sh"
+
+        def stage(name: str, **env: str) -> str:
+            result = subprocess.run(
+                ["sh", str(script)],
+                env={"PATH": os.environ["PATH"], "BAZAAR_HOOK_STAGE": name, **env},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return result.stdout.strip()
+
+        self.assertEqual(stage("setup", BAZAAR_TS_TYPE="install"), "ok")
+        self.assertEqual(stage("setup", BAZAAR_TS_TYPE="update"), "pass")
+        self.assertEqual(stage("setup", BAZAAR_TS_TYPE="removal"), "pass")
+        self.assertEqual(stage("setup-dialog"), "ok")
+        self.assertEqual(stage("teardown-dialog", BAZAAR_HOOK_DIALOG_RESPONSE_ID="open-extensions"), "ok")
+        self.assertEqual(stage("teardown-dialog", BAZAAR_HOOK_DIALOG_RESPONSE_ID="cancel"), "abort")
+        self.assertEqual(stage("catch"), "abort")
+        self.assertEqual(stage("teardown"), "deny")
+
+    def test_the_hook_is_wired_to_its_dialog_and_script(self) -> None:
+        patch = (ROOT / "patches/common/0009-bazaar-tuna-extensions-hook.patch").read_text()
+        self.assertIn("+  - id: tuna-extensions\n", patch)
+        self.assertIn("+    shell: exec sh /run/host/etc/bazaar/tuna-hooks.sh\n", patch)
+        self.assertIn("+          - id: open-extensions\n", patch)
+        self.assertIn("default-response-id: cancel", patch)
+        self.assertIn("0009-bazaar-tuna-extensions-hook.patch", (ROOT / "elements/bluefin/common.bst").read_text())
+
+    def test_element_installs_the_files_and_is_in_the_image(self) -> None:
+        element = (ROOT / "elements/tuna/bazaar.bst").read_text()
+        self.assertIn('%{sysconfdir}/bazaar/tuna-hooks.sh"', element)
+        self.assertIn('%{indep-libdir}/systemd/user-preset/10-ohio-bazaar.preset"', element)
+        self.assertIn("enable bazaar.service", (ROOT / "files/tuna/bazaar/10-ohio-bazaar.preset").read_text())
+        self.assertIn("  - tuna/bazaar.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
+        self.assertIn(
+            'dconf/14-tuna-bazaar "%{install-root}%{sysconfdir}/dconf/db/distro.d/14-tuna-bazaar"',
             (ROOT / "elements/tuna/extension-defaults.bst").read_text(),
         )
 

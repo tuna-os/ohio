@@ -1,0 +1,6 @@
+# Bazaar's background service (common's /usr/lib/systemd/user/bazaar.service:
+# `bazaar --no-window` in the graphical session) keeps the store warm, so it
+# opens at once and finishes queued installs after its window closes.
+# gnome-build-meta's global-preset-all.service applies user presets on first
+# boot.
+enable bazaar.service

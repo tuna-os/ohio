@@ -1,0 +1,24 @@
+Upstream-Status: Inappropriate [Ohio has no GNOME Software]
+
+Bluefin makes Bazaar the default only for .flatpakref files. Ohio ships no
+GNOME Software (elements/core/meta-gnome-core-apps.bst), so make Bazaar the
+default for everything its desktop file declares: Flatpak bundles,
+AppStream components, and the appstream:, flatpak: and flatpak+https:
+schemes. Tuna Desktop's App Details opens appstream:<id> with this handler.
+Bazaar declares no handler for .flatpakrepo files, so none is set here.
+Exit: drop once common sets these defaults itself.
+
+--- a/system_files/bluefin/etc/xdg/mimeapps.list
++++ b/system_files/bluefin/etc/xdg/mimeapps.list
+@@ -1,6 +1,11 @@
+ [Default Applications]
+ application/pdf=org.gnome.Papers.desktop
+ application/vnd.flatpak.ref=io.github.kolunmi.Bazaar.desktop
++application/vnd.flatpak=io.github.kolunmi.Bazaar.desktop
++application/x-freedesktop-appstream-component=io.github.kolunmi.Bazaar.desktop
++x-scheme-handler/appstream=io.github.kolunmi.Bazaar.desktop
++x-scheme-handler/flatpak=io.github.kolunmi.Bazaar.desktop
++x-scheme-handler/flatpak+https=io.github.kolunmi.Bazaar.desktop
+ application/vnd.appimage=noop.desktop
+ image/avif=org.gnome.Loupe.desktop
+ image/bmp=org.gnome.Loupe.desktop
