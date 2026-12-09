@@ -94,10 +94,10 @@ index df0b2ed..bd769bc 100644
 +   * Whether the content is sensitive, such as a password.
 +   *
 +   * A clipboard holding sensitive content tells clipboard managers and
-+   * clipboard history not to keep or show it. On Wayland and X11 the
-+   * clipboard then also offers the `x-kde-passwordManagerHint` type with
-+   * the value `secret`, the convention KDE's Klipper, KeePassXC and Tuna
-+   * Desktop's clipboard history follow.
++   * clipboard history not to keep or show it. On Wayland the clipboard
++   * then also offers the `x-kde-passwordManagerHint` type with the value
++   * `secret`, the convention KDE's Klipper, KeePassXC and Tuna Desktop's
++   * clipboard history follow. Other backends (X11, macOS, Windows) ignore it.
 +   *
 +   * Since: 4.24
 +   */
