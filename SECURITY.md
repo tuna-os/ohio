@@ -60,3 +60,36 @@ cosign verify-blob --bundle ohio-live-latest.iso.bundle \
   --certificate-identity https://github.com/tuna-os/ohio/.github/workflows/build-iso.yml@refs/heads/testing \
   "sha256:${sha}"
 ```
+
+## Update Trust Key and Recovery
+
+An installed Ohio accepts `ghcr.io/tuna-os/ohio` only when the image carries a
+cosign signature from the key in `/usr/lib/pki/containers/tuna-os.pub`
+(`/etc/containers/policy.json`, scope `ghcr.io/tuna-os/ohio`). The private half
+is the repository secret `COSIGN_PRIVATE_KEY` (password in `COSIGN_PASSWORD`).
+GitHub never shows a secret again, so a lost or overwritten secret means nobody
+can sign an image that installed machines accept.
+
+The owner must keep an offline copy of that key and its password, and must not
+run `cosign generate-key-pair github://tuna-os/ohio` again: it overwrites both
+secrets. A second, offline backup key (listed through `keyPaths`, the way the
+policy already trusts `ghcr.io/ublue-os`) is tracked in
+[#82](https://github.com/tuna-os/ohio/issues/82); until it ships, a machine
+that trusts only the old key recovers by hand.
+
+### Recover a machine after the signing key changes
+
+Do this on each machine, with a new public key you have verified out of band
+with the owner (a key fetched over the same channel as the image proves
+nothing):
+
+1. Copy the new key to `/etc/pki/containers/tuna-os-new.pub`.
+2. In `/etc/containers/policy.json`, under `ghcr.io/tuna-os/ohio`, set
+   `keyPath` to `/etc/pki/containers/tuna-os-new.pub`. Do not change the
+   `ghcr.io/ublue-os` scope or add `insecureAcceptAnything`.
+3. Run `sudo bootc upgrade` and reboot.
+
+The new image ships the new key at `/usr/lib/pki/containers/tuna-os.pub`. After
+that boot, restore `keyPath` to that path and delete the temporary file. If
+`/etc/containers/policy.json` was edited, bootc keeps your edit across
+upgrades, so restore it deliberately rather than waiting for it to revert.
