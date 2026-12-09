@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@c9124dc40f55618f51a2a4c9e9c7fd6bfdc4df67  # feat/early-chunks (test only)  # zizmor: ignore[ref-version-mismatch,unpinned-uses] test branch
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@15b6f18807177004f25f279e249e06e65d3c3dc4  # feat/early-chunks (test only)  # zizmor: ignore[ref-version-mismatch,unpinned-uses] test branch
     permissions:
       contents: read
       packages: write
