@@ -17,6 +17,8 @@ DEPS = ROOT / "elements/bluefin/deps.bst"
 VALIDATOR = ROOT / "elements/bluefin/shell-extensions/disable-ext-validator.bst"
 OVERRIDE = ROOT / "files/tuna-extensions/zz3-tuna-extensions.gschema.override"
 DEFAULTS = ROOT / "elements/tuna/extension-defaults.bst"
+DOCK = ROOT / "files/dconf/09-tuna-dock"
+BLUR = ROOT / "files/dconf/10-tuna-blur"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
@@ -112,6 +114,77 @@ class TunaExtensionPorts(unittest.TestCase):
         self.assertIn("/libexec/tuna-extensions/", element)
         self.assertIn("%{datadir}/tuna/extensions/", element)
         self.assertIn("glib-compile-schemas --strict %{datadir}/tuna/extensions/schemas", element)
+
+
+class TunaDock(unittest.TestCase):
+    """Dakota ships Dash to Dock on; Ohio ships Tuna's dock on (#1507:
+    an image's enabled-extensions default no longer turns it on)."""
+
+    def section(self) -> dict[str, str]:
+        keys, inside = {}, False
+        for line in DOCK.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                inside = line == "[org/gnome/shell/extensions/dash-to-dock]"
+            elif inside and "=" in line and not line.startswith("#"):
+                key, value = line.split("=", 1)
+                keys[key] = value
+        return keys
+
+    def test_the_dock_is_on_with_dakotas_dock(self) -> None:
+        keys = self.section()
+        self.assertEqual(keys.get("enabled"), "true")
+        # Dakota's effective dock: the extension's defaults.
+        for key, value in {
+            "dock-position": "'BOTTOM'",
+            "intellihide": "true",
+            "autohide": "true",
+            "dash-max-icon-size": "48",
+            "show-trash": "true",
+        }.items():
+            self.assertEqual(keys.get(key), value, key)
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            '"%{install-root}%{sysconfdir}/dconf/db/distro.d/09-tuna-dock"',
+            DEFAULTS.read_text(),
+        )
+
+
+def keyfile_sections(path: Path) -> dict[str, dict[str, str]]:
+    sections: dict[str, dict[str, str]] = {}
+    current = None
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            current = sections.setdefault(line.strip("[]"), {})
+        elif current is not None and "=" in line and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            current[key] = value
+    return sections
+
+
+class TunaBlur(unittest.TestCase):
+    """Dakota ships Blur my Shell on; Ohio ships Tuna's shell blur on with
+    Dakota's effective look."""
+
+    def test_the_blur_is_on_with_dakotas_parts_and_look(self) -> None:
+        sections = keyfile_sections(BLUR)
+        blur = sections["org/tuna/shell/blur"]
+        self.assertEqual(blur["enabled"], "true")
+        for part in ("panel", "dash", "quick-settings"):
+            self.assertEqual(blur[part], "true", part)
+        # Blur my Shell does not override the bar's background next to
+        # windows by default.
+        self.assertEqual(blur["panel-opaque-near-windows"], "false")
+        look = sections["org/gnome/shell/extensions/blur-my-shell"]
+        self.assertEqual((look["sigma"], look["brightness"]), ("30", "0.6"))
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            '"%{install-root}%{sysconfdir}/dconf/db/distro.d/10-tuna-blur"',
+            DEFAULTS.read_text(),
+        )
 
 
 if __name__ == "__main__":
