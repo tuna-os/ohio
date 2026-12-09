@@ -1,0 +1,76 @@
+# Overrides gnome-build-meta's core/gnome-control-center.bst (see the
+# junction in elements/gnome-build-meta.bst): the same 51.1 release with
+# the patches Ohio carries in patches/gnome-control-center/:
+#
+# - 0001 adds Tuna Desktop's colour-vision filter rows ("Color Filters" and
+#   "Filter") to Accessibility > Seeing, writing org.tuna.shell.color-filter
+#   (tuna-desktop docs/color-filters.md, tuna-desktop#1643). GNOME has no
+#   such setting (gnome-shell#6569, gnome-control-center#2416); the rows stay
+#   hidden where the schema is missing. Carried until GNOME has its own
+#   colour filter setting, then replaced by it.
+#
+# Keep the source and dependencies in step with upstream's element; when
+# gnome-build-meta moves Settings to a new release, rebase the patches onto
+# it. The build tools are freedesktop-sdk's meson stack in place of GNOME's
+# recc wrapper.
+kind: meson
+
+sources:
+- kind: tar
+  url: gnome_downloads:gnome-control-center/51/gnome-control-center-51.1.tar.xz
+  ref: 1054976c2f1977f770ba134b872f547c89db7005e4422f09a96d521379c083cb
+- kind: git_repo
+  url: gnome:libgxdp.git
+  directory: subprojects/libgxdp
+  ref: df896e3412b749947bc6f62a91a1aac8e6b6d19b
+- kind: patch_queue
+  path: patches/gnome-control-center
+
+build-depends:
+- freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
+# These two are more like runtime deps of the tests suite
+- gnome-build-meta.bst:core-deps/setxkbmap.bst
+- gnome-build-meta.bst:core-deps/xvfb.bst
+- gnome-build-meta.bst:sdk/gtk-doc.bst
+- gnome-build-meta.bst:sdk/blueprint-compiler.bst
+
+runtime-depends:
+- gnome-build-meta.bst:core-deps/power-profiles-daemon.bst
+
+depends:
+- gnome-build-meta.bst:core-deps/NetworkManager.bst
+- gnome-build-meta.bst:core-deps/boltd.bst
+- gnome-build-meta.bst:core-deps/colord-gtk.bst
+- gnome-build-meta.bst:core-deps/colord.bst
+- gnome-build-meta.bst:core-deps/gnome-online-accounts.bst
+- gnome-build-meta.bst:core-deps/gsound.bst
+- gnome-build-meta.bst:core-deps/ibus-daemon.bst
+- gnome-build-meta.bst:core-deps/libgtop.bst
+- gnome-build-meta.bst:core-deps/libnma.bst
+- gnome-build-meta.bst:core-deps/malcontent.bst
+- gnome-build-meta.bst:core-deps/system-config-printer.bst
+- gnome-build-meta.bst:core-deps/udisks2.bst
+- gnome-build-meta.bst:core-deps/upower.bst
+- gnome-build-meta.bst:core/gnome-bluetooth.bst
+- gnome-build-meta.bst:core/gnome-color-manager.bst
+- gnome-build-meta.bst:core/gnome-desktop.bst
+- gnome-build-meta.bst:core/gnome-settings-daemon.bst
+- gnome-build-meta.bst:core/tecla.bst
+- gnome-build-meta.bst:sdk/adwaita-icon-theme.bst
+- gnome-build-meta.bst:sdk/gdk-pixbuf.bst
+- gnome-build-meta.bst:sdk/glib.bst
+- gnome-build-meta.bst:sdk/gsettings-desktop-schemas.bst
+- gnome-build-meta.bst:sdk/gtk.bst
+- gnome-build-meta.bst:sdk/libadwaita.bst
+- gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/accountsservice.bst
+- gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/samba.bst
+- freedesktop-sdk.bst:components/gstreamer.bst
+- freedesktop-sdk.bst:components/libwacom.bst
+- freedesktop-sdk.bst:components/modemmanager.bst
+- freedesktop-sdk.bst:components/pwquality.bst
+- freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+
+variables:
+  meson-local: >-
+    -Ddocumentation=true
+    -Dmalcontent=true

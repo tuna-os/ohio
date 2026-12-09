@@ -1,0 +1,185 @@
+From 9631614ea7519cdbed62241bee2ba02fb6adb304 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 12:44:56 +0000
+Subject: [PATCH] universal-access: Add Tuna Desktop's color filter rows to
+ Seeing
+
+Tuna Desktop's compositor draws colour-vision filters (protanopia,
+deuteranopia and tritanopia correction and simulation, and grayscale)
+from org.tuna.shell.color-filter (tuna-desktop#1643,
+docs/color-filters.md). GNOME has no such setting (gnome-shell#6569 and
+gnome-control-center#2416 are requests), so Ohio carries this patch to
+offer it beside High Contrast on the Seeing page:
+
+- "Color Filters" switches org.tuna.shell.color-filter enabled;
+- "Filter" picks its filter, the combo positions following the
+  org.tuna.shell.ColorFilter enum.
+
+Both rows stay hidden where the schema is not installed.
+
+Upstream-Status: Inappropriate [Tuna Desktop setting; GNOME has no colour filters yet]
+
+---
+ panels/universal-access/cc-ua-seeing-page.blp | 26 +++++++
+ panels/universal-access/cc-ua-seeing-page.c   | 73 +++++++++++++++++++
+ 2 files changed, 99 insertions(+)
+
+diff --git a/panels/universal-access/cc-ua-seeing-page.blp b/panels/universal-access/cc-ua-seeing-page.blp
+index 8fc9dee..638196c 100644
+--- a/panels/universal-access/cc-ua-seeing-page.blp
++++ b/panels/universal-access/cc-ua-seeing-page.blp
+@@ -45,6 +45,32 @@ template $CcUaSeeingPage: Adw.NavigationPage {
+           use-underline: true;
+         }
+ 
++        Adw.SwitchRow color_filter_row {
++          visible: false;
++          title: _("Co_lor Filters");
++          subtitle: _("Correct or simulate color blindness, or show the screen in grayscale");
++          use-underline: true;
++        }
++
++        Adw.ComboRow color_filter_type_row {
++          visible: false;
++          title: _("_Filter");
++          use-underline: true;
++          sensitive: bind color_filter_row.active;
++
++          model: StringList {
++            strings [
++              _("Protanopia Correction"),
++              _("Deuteranopia Correction"),
++              _("Tritanopia Correction"),
++              _("Protanopia Simulation"),
++              _("Deuteranopia Simulation"),
++              _("Tritanopia Simulation"),
++              _("Grayscale"),
++            ]
++          };
++        }
++
+         Adw.SwitchRow status_shapes_row {
+           title: _("_On/Off Shapes");
+           subtitle: _("Use shapes to indicate state in addition to or instead of color");
+diff --git a/panels/universal-access/cc-ua-seeing-page.c b/panels/universal-access/cc-ua-seeing-page.c
+index a415fd2..2be00f4 100644
+--- a/panels/universal-access/cc-ua-seeing-page.c
++++ b/panels/universal-access/cc-ua-seeing-page.c
+@@ -48,6 +48,8 @@ struct _CcUaSeeingPage {
+     AdwNavigationPage parent_instance;
+ 
+     AdwSwitchRow *high_contrast_row;
++    AdwSwitchRow *color_filter_row;
++    AdwComboRow *color_filter_type_row;
+     AdwSwitchRow *status_shapes_row;
+     AdwSwitchRow *reduced_motion_row;
+     CcListRow *text_size_row;
+@@ -71,6 +73,7 @@ struct _CcUaSeeingPage {
+     GSettings *interface_settings;
+     GSettings *application_settings;
+     GSettings *a11y_interface_settings;
++    GSettings *color_filter_settings;
+ };
+ 
+ G_DEFINE_FINAL_TYPE (CcUaSeeingPage, cc_ua_seeing_page, ADW_TYPE_NAVIGATION_PAGE)
+@@ -275,6 +278,70 @@ configure_screen_reader_activated_cb (CcUaSeeingPage *self)
+                        NULL);
+ }
+ 
++/* Tuna Desktop's colour-vision filters (org.tuna.shell.color-filter, drawn by
++ * the compositor; tuna-desktop docs/color-filters.md). The combo row's
++ * positions follow the org.tuna.shell.ColorFilter enum, whose values start
++ * at 1. */
++#define TUNA_COLOR_FILTER_SCHEMA "org.tuna.shell.color-filter"
++
++static gboolean
++get_color_filter_mapping (GValue *value, GVariant *variant, gpointer user_data)
++{
++    GSettings *settings = user_data;
++    int filter = g_settings_get_enum (settings, "filter");
++
++    g_value_set_uint (value, filter > 0 ? (guint) (filter - 1) : 0);
++
++    return TRUE;
++}
++
++static GVariant *
++set_color_filter_mapping (const GValue *value, const GVariantType *expected_type, gpointer user_data)
++{
++    GSettings *settings = user_data;
++    g_autoptr(GSettingsSchema) schema = NULL;
++    g_autoptr(GSettingsSchemaKey) key = NULL;
++    g_autoptr(GVariant) range = NULL;
++    g_autoptr(GVariant) nicks = NULL;
++    const char *type;
++    guint position = g_value_get_uint (value);
++
++    g_object_get (settings, "settings-schema", &schema, NULL);
++    key = g_settings_schema_get_key (schema, "filter");
++    range = g_settings_schema_key_get_range (key);
++    g_variant_get (range, "(&sv)", &type, &nicks);
++
++    if (g_strcmp0 (type, "enum") != 0 || position >= g_variant_n_children (nicks))
++        return NULL;
++
++    return g_variant_get_child_value (nicks, position);
++}
++
++static void
++setup_color_filter (CcUaSeeingPage *self)
++{
++    GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++    g_autoptr(GSettingsSchema) schema = NULL;
++
++    if (source)
++        schema = g_settings_schema_source_lookup (source, TUNA_COLOR_FILTER_SCHEMA, TRUE);
++
++    /* Only where Tuna Desktop's compositor draws the filter. */
++    if (!schema || !g_settings_schema_has_key (schema, "enabled") || !g_settings_schema_has_key (schema, "filter"))
++        return;
++
++    self->color_filter_settings = g_settings_new (TUNA_COLOR_FILTER_SCHEMA);
++
++    g_settings_bind (self->color_filter_settings, "enabled", self->color_filter_row, "active",
++                     G_SETTINGS_BIND_DEFAULT);
++    g_settings_bind_with_mapping (self->color_filter_settings, "filter", self->color_filter_type_row, "selected",
++                                  G_SETTINGS_BIND_DEFAULT, get_color_filter_mapping, set_color_filter_mapping,
++                                  self->color_filter_settings, NULL);
++
++    gtk_widget_set_visible (GTK_WIDGET (self->color_filter_row), TRUE);
++    gtk_widget_set_visible (GTK_WIDGET (self->color_filter_type_row), TRUE);
++}
++
+ static void
+ cc_ua_seeing_page_dispose (GObject *object)
+ {
+@@ -284,6 +351,7 @@ cc_ua_seeing_page_dispose (GObject *object)
+     g_clear_object (&self->interface_settings);
+     g_clear_object (&self->application_settings);
+     g_clear_object (&self->a11y_interface_settings);
++    g_clear_object (&self->color_filter_settings);
+ 
+     G_OBJECT_CLASS (cc_ua_seeing_page_parent_class)->dispose (object);
+ }
+@@ -300,6 +368,8 @@ cc_ua_seeing_page_class_init (CcUaSeeingPageClass *klass)
+                                                                "universal-access/cc-ua-seeing-page.ui");
+ 
+     gtk_widget_class_bind_template_child (widget_class, CcUaSeeingPage, high_contrast_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSeeingPage, color_filter_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSeeingPage, color_filter_type_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaSeeingPage, status_shapes_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaSeeingPage, reduced_motion_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaSeeingPage, text_size_row);
+@@ -346,6 +416,9 @@ cc_ua_seeing_page_init (CcUaSeeingPage *self)
+     g_settings_bind (self->a11y_interface_settings, KEY_HIGH_CONTRAST, self->high_contrast_row, "active",
+                      G_SETTINGS_BIND_DEFAULT);
+ 
++    /* Color filters (Tuna Desktop) */
++    setup_color_filter (self);
++
+     /* Switch shapes */
+     g_settings_bind (self->a11y_interface_settings, KEY_STATUS_SHAPES, self->status_shapes_row, "active",
+                      G_SETTINGS_BIND_DEFAULT);
+-- 
+2.43.0
+
