@@ -1,0 +1,1 @@
+Settings lists the Matrix sign-in as "Matrix" with an icon, not as "Other" with an empty space, and Matrix accounts no longer refresh their access token on every use against servers that issue five-minute tokens.

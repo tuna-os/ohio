@@ -40,6 +40,11 @@ class GoaOverrideTests(unittest.TestCase):
         self.assertIn('<interface name="org.gnome.OnlineAccounts.Matrix">', text)
         # The PKCE verifier no longer comes from a time-seeded PRNG (GOA#468).
         self.assertTrue(re.search(r"^-  rand = g_rand_new_with_seed \(time \(NULL\)\);$", text, re.M))
+        # Found by the Matrix account journey in an Ohio VM (tuna-desktop#1546):
+        # an icon name that exists, and no refresh on every call for MAS's
+        # five-minute tokens.
+        self.assertIn('"chat-message-new-symbolic"', text)
+        self.assertIn("goa_matrix_refresh_margin (lifetime)", text)
 
 
 if __name__ == "__main__":

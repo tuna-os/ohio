@@ -1,24 +1,29 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From fe4b23150562b440f17eee0c4a20cfa5df3d9c47 Mon Sep 17 00:00:00 2001
 From: TunaOS contributors <noreply@tuna-os.invalid>
 Date: Tue, 8 Dec 2026 13:00:00 +0000
-Subject: [PATCH 5/5] matrix: Refuse a whoami answer without a user id
+Subject: [PATCH 7/9] matrix: Refuse a whoami answer without a user id
 
 goa_matrix_whoami() returned success with a NULL user id when the
 homeserver's reply had no user_id. Sign-in then took that NULL as the
 account identity whenever no expected user was set. Treat a missing or
 empty user_id as invalid data, so the identity always comes from the
 server's answer. An offline test serves a whoami reply without user_id.
+This is Ohio's patches/gnome-online-accounts/0005 (tuna-os/ohio#93),
+moved into the fork.
 
 Upstream-Status: Inappropriate [Matrix provider is carried only here]
 
 Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017iWXsCQc8dhQ5auWMSWAkx
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
 ---
- src/goabackend/goamatrixauth.c    | 12 +++++++++++-
- src/goabackend/test-matrix-auth.c | 41 +++++++++++++++++++++++++++++++++++++++
+ src/goabackend/goamatrixauth.c    | 12 ++++++++-
+ src/goabackend/test-matrix-auth.c | 41 +++++++++++++++++++++++++++++++
  2 files changed, 52 insertions(+), 1 deletion(-)
 
 diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
-index 535d581..18571a1 100644
+index 535d581e..18571a1b 100644
 --- a/src/goabackend/goamatrixauth.c
 +++ b/src/goabackend/goamatrixauth.c
 @@ -718,6 +718,7 @@ goa_matrix_whoami (SoupSession   *session,
@@ -49,7 +54,7 @@ index 535d581..18571a1 100644
      *out_device_id = dup_string_member (response, "device_id");
  
 diff --git a/src/goabackend/test-matrix-auth.c b/src/goabackend/test-matrix-auth.c
-index cfbb5ef..5717d33 100644
+index cfbb5ef8..5717d33e 100644
 --- a/src/goabackend/test-matrix-auth.c
 +++ b/src/goabackend/test-matrix-auth.c
 @@ -175,6 +175,46 @@ test_loopback_refuses_a_foreign_state (void)

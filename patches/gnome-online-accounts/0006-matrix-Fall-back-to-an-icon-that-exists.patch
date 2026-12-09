@@ -1,0 +1,41 @@
+From 2fa3dfe4d10f4db481a19e0a5ed5fc2448c110b7 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Wed, 9 Dec 2026 03:02:35 +0000
+Subject: [PATCH 6/9] matrix: Fall back to an icon that exists
+
+The provider asked for goa-account-matrix, then goa-account. Neither is
+in any icon theme: GOA ships only the branded goa-account-* icons of its
+own providers. GNOME Settings then shows an empty space where the
+provider's icon goes, in the provider list and at the top of the
+account dialog (seen in an Ohio VM, tuna-os/tuna-desktop#1546).
+
+Keep goa-account-matrix first, for a theme or a later commit that ships
+one, and fall back to Adwaita's chat-message-new-symbolic, which Settings
+draws in a circle as it does for the IMAP, WebDAV and Kerberos rows.
+
+Upstream-Status: Inappropriate [Matrix provider is carried only here]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017iWXsCQc8dhQ5auWMSWAkx
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ src/goabackend/goamatrixprovider.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/goabackend/goamatrixprovider.c b/src/goabackend/goamatrixprovider.c
+index 3ad5d5ef..bba481ff 100644
+--- a/src/goabackend/goamatrixprovider.c
++++ b/src/goabackend/goamatrixprovider.c
+@@ -85,7 +85,11 @@ static GIcon *
+ get_provider_icon (GoaProvider *provider,
+                    GoaObject   *object)
+ {
+-  const char *names[] = { "goa-account-matrix", "goa-account", NULL };
++  /* No icon theme has goa-account-matrix or goa-account: without a name
++   * that exists, Settings shows an empty space for the provider and the
++   * account. Fall back to a chat glyph Adwaita has.
++   */
++  const char *names[] = { "goa-account-matrix", "chat-message-new-symbolic", NULL };
+ 
+   return g_themed_icon_new_from_names ((char **) names, -1);
+ }

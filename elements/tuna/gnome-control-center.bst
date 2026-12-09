@@ -8,6 +8,11 @@
 #   such setting (gnome-shell#6569, gnome-control-center#2416); the rows stay
 #   hidden where the schema is missing. Carried until GNOME has its own
 #   colour filter setting, then replaced by it.
+# - 0002 names an Online Accounts provider that Settings has no strings for
+#   after the provider itself, rather than "Other": the Matrix provider in
+#   Ohio's GNOME Online Accounts showed as an "Other" row (tuna-desktop
+#   #1546, docs/accounts/2026-12-09-matrix-journey). Carried for as long as
+#   that provider is.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto

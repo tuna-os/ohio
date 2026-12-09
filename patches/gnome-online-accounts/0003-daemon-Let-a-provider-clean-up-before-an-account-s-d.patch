@@ -1,7 +1,7 @@
 From 4311d4b449614745f74385cc97c4e307a0f05483 Mon Sep 17 00:00:00 2001
 From: James Reilly <jreilly1821@gmail.com>
 Date: Sat, 5 Dec 2026 17:01:18 +0000
-Subject: [PATCH 3/3] daemon: Let a provider clean up before an account's data
+Subject: [PATCH 3/9] daemon: Let a provider clean up before an account's data
  is deleted
 
 Account.Remove deleted the key-file group and the keyring credentials
@@ -180,6 +180,3 @@ index 587ce1b8..6879390e 100644
    return TRUE; /* invocation was handled */
  }
  
--- 
-2.43.0
-
