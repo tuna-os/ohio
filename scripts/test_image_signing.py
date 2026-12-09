@@ -76,10 +76,13 @@ class PolicyScopeTests(unittest.TestCase):
         self.assertLess(first, ours)
 
     def test_the_update_ref_falls_under_the_scope(self) -> None:
-        # IMAGE_REF stays as it is; the scope has to cover the repo it names.
-        self.assertIn('IMAGE_REF: "ostree-image-signed:docker://ghcr.io/tuna-os/%{os-release-repo}"',
+        # IMAGE_REF is built from the image tunaos.toml names (branding.env's
+        # SIBLING_IMAGE); the scope has to cover the repo it resolves to.
+        self.assertIn('IMAGE_REF="ostree-image-signed:docker://${SIBLING_IMAGE%/*}/${IMAGE_NAME}"',
                       OS_RELEASE.read_text())
         self.assertIn("os-release-repo: ohio\n", (ROOT / "elements/oci/os-release.bst").read_text())
+        branding = (ROOT / "files/branding/generated/branding.env").read_text()
+        self.assertIn(f"SIBLING_IMAGE={UPDATE_REPO}\n", branding)
         self.assertEqual(requirements({"": ACCEPT, **added_scope()}, UPDATE_REPO), added_scope()[SCOPE])
 
 
