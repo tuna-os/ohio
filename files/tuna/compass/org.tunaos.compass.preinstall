@@ -1,0 +1,11 @@
+# Compass (tuna-os/compass), installed once on first boot by
+# flatpak-preinstall.service from FlatPark, the GPG-signed remote the image
+# already carries (/usr/share/flatpak/remotes.d/flatpark.flatpakrepo, from
+# projectbluefin/common). Never from the tuna-os remote: Compass is the same
+# package on every desktop and FlatPark is its only source (tuna-desktop
+# docs/design/compass-integration.md, "Packaging"). A person who uninstalls
+# it keeps it uninstalled: flatpak preinstall never puts back an app that was
+# removed.
+[Flatpak Preinstall org.tunaos.compass]
+Branch=stable
+IsRuntime=false

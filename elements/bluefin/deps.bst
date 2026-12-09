@@ -63,6 +63,7 @@ depends:
   # The TunaOS office suite as preinstalled Flatpaks from FlatPark, and GNOME
   # Text Editor as the plain-text default.
   - tuna/office-suite.bst
+  - tuna/compass.bst
   - bluefin/bootc-install-config.bst
   - bluefin/composefs-loop-udisks-ignore.bst
   - bluefin/udev-groups.bst
