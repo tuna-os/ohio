@@ -181,6 +181,14 @@ enable STAGING_MEDIA
 # audit's bucket regexes, hence listed here explicitly.
 module INTEL_SKL_INT3472
 
+# HID sensor hubs expose vendor sensors as custom sensors (usage 0x2000e1,
+# HID-SENSOR-2000e1.N platform devices). Without hid-sensor-custom nothing
+# binds them; with it, the ones it recognises are handed on to drivers that
+# are already built: Lenovo LISS ambient light and human presence to
+# hid-sensor-als and hid-sensor-prox, and the Intel ISH hinge to
+# HID_SENSOR_CUSTOM_INTEL_HINGE, which cannot bind without this.
+module HID_SENSOR_CUSTOM_SENSOR
+
 enable ATH10K_DEBUGFS
 module ATH10K_SDIO
 enable FUSION
