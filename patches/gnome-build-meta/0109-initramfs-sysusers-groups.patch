@@ -1,0 +1,57 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta's generate-initramfs creates the initramfs' sysusers.d groups at build time itself.
+Subject: initramfs: create the sysusers.d groups at build time
+
+The initramfs ships /usr/lib/sysusers.d/basic.conf and tpm2-tss.conf but
+its /etc/group, copied from the build sandbox, holds only root.
+systemd-sysusers.service is enabled in the initrd but never runs there:
+ConditionNeedsUpdate= is always false in an initrd. So in every boot
+systemd-tmpfiles and udev in the initrd cannot resolve adm, wheel, tss,
+utmp, systemd-journal, disk, video, tty, kvm and the rest:
+
+  systemd-tmpfiles: Failed to parse ACL "d:group:adm:r-x,...": Invalid argument
+  systemd-tmpfiles: Failed to parse ACL "default:group:tss:rwx": Invalid argument
+  systemd-tmpfiles: tpm2-tss-fapi.conf:6: Failed to resolve group 'tss'
+  systemd-udevd: 50-udev-default.rules:54 Failed to resolve group 'video'
+
+and skips those ACLs and ownerships. Run systemd-sysusers against the
+initramfs tree once every module has installed its files, and install
+systemd-journal.conf, which systemd.conf's journal lines need. The
+initramfs keeps shipping no shadow database.
+
+diff --git a/files/gnomeos/generate-initramfs/generate-initramfs.sh b/files/gnomeos/generate-initramfs/generate-initramfs.sh
+index c9a71027..7708601a 100644
+--- a/files/gnomeos/generate-initramfs/generate-initramfs.sh
++++ b/files/gnomeos/generate-initramfs/generate-initramfs.sh
+@@ -11,5 +11,18 @@ for mod in /usr/share/generate-initramfs/modules/*; do
+     /usr/libexec/generate-initramfs/run-module.sh "${root}" "${kernelver}" "${mod}" "${libdirs[@]}"
+ done
+ 
++# systemd-sysusers.service never runs in the initrd (ConditionNeedsUpdate= is
++# always false there), so the groups and users named by the sysusers.d files
++# the modules installed are created here. Without them systemd-tmpfiles and
++# udev in the initrd cannot resolve adm, wheel, tss, disk, video and the rest,
++# and skip those lines and ACLs.
++systemd-sysusers --root "${root}"
++# The GIDs need not match the booted system's /etc/group: udev forgets its
++# initrd database at switch-root (initrd-udevadm-cleanup-db.service) and the
++# real root's coldplug applies the system's own groups to every device again.
++# The initramfs has no shadow database, so drop the one sysusers wrote along
++# with its backups and lock file.
++rm -f "${root}"/etc/{passwd,group,shadow,gshadow}- "${root}"/etc/{shadow,gshadow} "${root}/etc/.pwd.lock"
++
+ ldconfig -r "${root}"
+ depmod -a -b "${root}/usr" "${kernelver}"
+diff --git a/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh b/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
+index 96224def..5f733271 100644
+--- a/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
++++ b/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
+@@ -194,7 +194,7 @@ install() {
+ 
+     install_files /etc/passwd /etc/group
+ 
+-    install_files /usr/lib/sysusers.d/basic.conf
++    install_files /usr/lib/sysusers.d/basic.conf /usr/lib/sysusers.d/systemd-journal.conf
+     install_files /usr/lib/tmpfiles.d/systemd.conf
+     install_files /usr/lib/tmpfiles.d/20-systemd-stub.conf
+ 
