@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@ef19ece528e65fb547144b1832718444a68b3b74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -85,6 +85,14 @@ jobs:
       # (run 47541377923: chunk0 alone wrote 782k objects in 6 minutes;
       # the restore took 46 of the final job's 79 minutes). tuna-os/bst-ci#152.
       delta_chunk_archives: true
+      # Start the part of each chunk that needs nothing from core beside
+      # core (bst-ci#160): the kernel waited 109 min for core on run
+      # 48148720021 though a remote had all it needed.
+      early_chunks: true
+      # Push each CAS archive as 8 layers that restore in parallel: one
+      # stream reached 58 MB/s, eight 220 MB/s (bst-ci#152). The restore in
+      # scripts/cas-restore-stream.sh reads them at the same bst-ci commit.
+      cas_shards: '8'
       # Plan only the elements that no remote cache in buildstream-ci.conf
       # has. Ohio's estimate (run 47568039440) found 1,136 of 1,206 on the
       # public caches, so core gets the other 70 and no chunk runs, where
@@ -137,11 +145,14 @@ jobs:
         env:
           MATRIX_KEYS: ${{ needs.multirunner.outputs.matrix_keys }}
           CACHE_KEYS: ${{ needs.multirunner.outputs.cache_keys }}
+          # The core archive's tag: its cache key when an earlier run built
+          # the same core and this run skipped it (bst-ci#168), else latest.
+          CORE_TAG: ${{ needs.multirunner.outputs.core_tag || 'latest' }}
         run: |
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
           BASE="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}"
-          scripts/cas-restore-stream.sh "${BASE}-core:latest" \
+          scripts/cas-restore-stream.sh "${BASE}-core:${CORE_TAG}" \
             || echo "::warning::core CAS unavailable; build_final rebuilds it"
           echo "$MATRIX_KEYS" | jq -r '.[]' | while read -r chunk; do
             CACHE_KEY=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
