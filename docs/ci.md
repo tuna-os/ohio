@@ -250,7 +250,8 @@ checking to the unchanged `promote-stable.yml`.
 | `promote-stable.yml` already failed twice for the candidate | stop with an error; a person looks |
 | Otherwise | dispatch `promote-stable.yml` with `target_sha` and `dry_run=false` |
 
-`promote-stable.yml` then verifies the keyless signature, refuses to move
+`promote-stable.yml` then verifies the keyless signature and the key signature
+(`files/tuna/signing/tuna-os.pub`) that installed systems require, refuses to move
 `:stable` backwards, and runs the full gates on the exact digest: live ISO
 build and boot, plain install, LUKS install. Only when all three pass does
 skopeo copy the digest to `:stable` and `:stable-YYYYMMDD`, followed by the
