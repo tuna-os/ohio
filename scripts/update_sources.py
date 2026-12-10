@@ -198,6 +198,8 @@ PINNED = {
                     "(patches/gtk); rebase the patches and move the release with each junction bump",
     "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
                                     "core/gnome-shell.bst builds: move it with each junction bump",
+    "tuna/bazaar.bst": "its banner is the albacore wallpaper pinned by commit and checksum from "
+                       "tuna-os/tunaOS; a new banner is a branding decision",
     "tuna/spiel/piper-voice-en-us-ljspeech-high.bst": "a new voice revision changes what users hear, "
     "and its MODEL_CARD licence chain has to be checked again (piper1-gpl docs/COMMERCIAL_USE.md)",
 }
