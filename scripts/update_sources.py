@@ -187,6 +187,8 @@ PINNED = {
     "tuna/gnome-control-center.bst": "the release gnome-build-meta's core/gnome-control-center.bst "
                                      "builds, plus a patch queue: rebase the patches and move it "
                                      "with each junction bump",
+    "tuna/bazaar.bst": "the curated page's banner is the albacore wallpaper tuna/branding.bst "
+                       "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
                          "a new wallpaper is a branding decision",
     "tuna/blueshell.bst": "Blueshell's last release predates its app id: a bump picks a "
