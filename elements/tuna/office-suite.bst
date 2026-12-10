@@ -9,6 +9,10 @@
 #   comes from Flathub.
 # - tuna-mimeapps.list (read before mimeapps.list in a Tuna:GNOME session)
 #   makes Text Editor the text/plain default, since Letters claims it too.
+# - org.tunaos.suite.thumbnailer is the host-side thumbnailer entry:
+#   Flatpak does not export thumbnailers/, so Files would otherwise show
+#   no previews for suite documents. Its Exec reaches suite-convert in
+#   the preinstalled Letters Flatpak.
 kind: manual
 
 sources:
@@ -27,3 +31,4 @@ config:
   - install -Dm0644 org.tunaos.office.preinstall "%{install-root}%{datadir}/flatpak/preinstall.d/org.tunaos.office.preinstall"
   - install -Dm0644 org.gnome.TextEditor.preinstall "%{install-root}%{datadir}/flatpak/preinstall.d/org.gnome.TextEditor.preinstall"
   - install -Dm0644 tuna-mimeapps.list "%{install-root}%{datadir}/applications/tuna-mimeapps.list"
+  - install -Dm0644 org.tunaos.suite.thumbnailer "%{install-root}%{datadir}/thumbnailers/org.tunaos.suite.thumbnailer"
