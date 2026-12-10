@@ -29,11 +29,11 @@ index a8d86bc1..aba7c456 100644
  - buildsystems/meson.bst
 diff --git a/patches/oo7-pam/0001-pam-Don-t-log-the-authentication-token-s-length.patch b/patches/oo7-pam/0001-pam-Don-t-log-the-authentication-token-s-length.patch
 new file mode 100644
-index 00000000..9e468d29
+index 00000000..00000000
 --- /dev/null
 +++ b/patches/oo7-pam/0001-pam-Don-t-log-the-authentication-token-s-length.patch
-@@ -0,0 +1,124 @@
-+From 01473828cb189d540f1ad2464acd7a4426cfc8a4 Mon Sep 17 00:00:00 2001
+@@ -0,0 +1,121 @@
++From 53341004bf12cd8d8fe8f778d931f21b149341b5 Mon Sep 17 00:00:00 2001
 +From: Claude <noreply@anthropic.com>
 +Date: Fri, 4 Dec 2026 17:06:18 +0000
 +Subject: [PATCH] pam: Don't log the authentication token's length
@@ -55,7 +55,7 @@ index 00000000..9e468d29
 + 1 file changed, 17 insertions(+), 23 deletions(-)
 +
 +diff --git a/pam/src/lib.rs b/pam/src/lib.rs
-+index 4e693b9..e1bdef7 100644
++index 17ae797..ba90f34 100644
 +--- a/pam/src/lib.rs
 ++++ b/pam/src/lib.rs
 +@@ -76,11 +76,7 @@ unsafe fn get_auth_token_internal(
@@ -116,19 +116,19 @@ index 00000000..9e468d29
 +         let subscriber = tracing_subscriber::registry().with(layer);
 +         let _ = tracing::subscriber::set_global_default(subscriber);
 +     }
-+@@ -246,10 +245,7 @@ pub unsafe extern "C" fn pam_sm_open_session(
-+     }
++@@ -253,10 +252,7 @@ pub unsafe extern "C" fn pam_sm_open_session(
++         &Zeroizing::new(password_cstr.to_bytes().to_vec())
++     } else {
++         let password = unsafe { &*(password_ptr as *const Zeroizing<Vec<u8>>) };
++-        tracing::debug!(
++-            "Retrieved stashed password of length {} bytes",
++-            password.len()
++-        );
+++        tracing::debug!("Retrieved the stashed authentication token");
++         password
++     };
 + 
-+     let password = unsafe { &*(password_ptr as *const Zeroizing<Vec<u8>>) };
-+-    tracing::debug!(
-+-        "Retrieved stashed password of length {} bytes",
-+-        password.len()
-+-    );
-++    tracing::debug!("Retrieved the stashed authentication token");
-+ 
-+     // Get username and UID
-+     let username = match unsafe { get_user(pamh) } {
-+@@ -309,7 +305,10 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
++@@ -316,7 +312,10 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
 +     _argv: *mut *const c_char,
 + ) -> c_int {
 +     if let Ok(layer) = tracing_journald::layer() {
@@ -140,7 +140,7 @@ index 00000000..9e468d29
 +         let subscriber = tracing_subscriber::registry().with(layer);
 +         let _ = tracing::subscriber::set_global_default(subscriber);
 +     }
-+@@ -365,12 +364,7 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
++@@ -372,12 +371,7 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
 +             return PAM_SUCCESS;
 +         }
 + 
@@ -154,6 +154,3 @@ index 00000000..9e468d29
 + 
 +         let message = PamMessage::change_password(
 +             username.clone(),
-+-- 
-+2.43.0
-+
