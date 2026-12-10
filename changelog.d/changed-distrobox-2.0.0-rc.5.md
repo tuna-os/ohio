@@ -1,0 +1,1 @@
+Distrobox is now 2.0.0-rc.5, as in Dakota: `distrobox version` reports the release, and boxes and exported launchers made with the shell-based Distrobox keep working, because `distrobox-init`, `distrobox-export` and `distrobox-host-exec` are installed on the host again.
