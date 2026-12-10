@@ -1,0 +1,26 @@
+# Causes of gnome-build-meta and freedesktop-sdk cache misses against Dakota
+# that Ohio accepts. tuna-os/bst-ci alignment_check.py fails a pull request on
+# any other cause (estimate-build.yml, alignment_fatal). Each entry says why
+# Ohio's graph differs from Dakota's; remove it when the reason goes away.
+
+# Matrix provider and the PKCE fix, carried from tuna-os/gnome-online-accounts
+# (#52). About 35 min of core per junction bump: gvfs, evolution-data-server,
+# gnome-control-center, gnome-builder and calls depend on it.
+tuna/gnome-online-accounts.bst
+
+# GNOME core without GNOME Shell and Mutter; Tuna Desktop replaces them.
+tuna/meta-gnome-core-shell.bst
+
+# gnome-build-meta patch 0108: oo7-pam without the authtok length limit.
+gnome-build-meta.bst:core-deps/oo7-pam.bst
+
+# gnome-build-meta patch 0107 (initramfs gsc proxy and regdb), and the boot
+# chain that is Ohio's own: kernel modules, plymouth theme, os-release.
+gnome-build-meta.bst:gnomeos/generate-initramfs.bst
+bluefin/unsigned-modules.bst
+bluefin/plymouth-bluefin-theme.bst
+oci/os-release.bst
+
+# thermal_daemon renamed its v2.15.x tags to v2.5.x; the override tracks the
+# new tag name for the same commit.
+gnomeos-deps/thermald.bst
