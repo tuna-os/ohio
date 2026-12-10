@@ -198,6 +198,37 @@ class OfficeSuitePreinstallTests(unittest.TestCase):
         deps = (ROOT / "elements/bluefin/deps.bst").read_text()
         self.assertIn("  - tuna/office-suite.bst\n", deps)
 
+    def test_thumbnailer_entry_reaches_suite_convert_in_the_letters_flatpak(self) -> None:
+        # Flatpak does not export thumbnailers/, so the entry is host-side
+        # and its Exec goes through the preinstalled Letters app, whose
+        # package exposes suite-convert in /app/bin.
+        entry = self.parse(self.SOURCE / "org.tunaos.suite.thumbnailer")[
+            "Thumbnailer Entry"
+        ]
+        self.assertEqual(entry["TryExec"], "flatpak")
+        self.assertEqual(
+            entry["Exec"],
+            "flatpak run --command=suite-convert org.tunaos.letters "
+            "--to png --size %s --page 1 %i %o",
+        )
+        self.assertEqual(
+            set(entry["MimeType"].rstrip(";").split(";")),
+            {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.oasis.opendocument.text",
+                "text/markdown",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.oasis.opendocument.spreadsheet",
+                "text/csv",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.oasis.opendocument.presentation",
+            },
+        )
+        element = (ROOT / "elements/tuna/office-suite.bst").read_text()
+        self.assertIn(
+            '%{datadir}/thumbnailers/org.tunaos.suite.thumbnailer"', element
+        )
+
     def test_no_file_type_default_points_at_the_pre_alpha_suite(self) -> None:
         for path in ROOT.joinpath("files").rglob("*mimeapps.list"):
             text = path.read_text()

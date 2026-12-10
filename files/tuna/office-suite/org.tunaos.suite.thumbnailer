@@ -1,0 +1,12 @@
+[Thumbnailer Entry]
+# File-manager thumbnails for suite documents, drawn by the headless
+# converter in the Letters Flatpak (tuna-desktop
+# docs/design/accounts-collab-office.md, phase 1): the first page as a
+# PNG %s pixels wide. Flatpak does not export thumbnailers/, so the
+# entry lives host-side here and reaches suite-convert through the
+# installed app; the FlatPark package exposes it as
+# /app/bin/suite-convert. Slides are a Typst re-drawing, so a
+# presentation thumbnail is approximate (as upstream's entry notes).
+TryExec=flatpak
+Exec=flatpak run --command=suite-convert org.tunaos.letters --to png --size %s --page 1 %i %o
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;text/markdown;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.oasis.opendocument.spreadsheet;text/csv;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.oasis.opendocument.presentation;
