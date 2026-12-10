@@ -8,8 +8,26 @@
 # gnome-control-center, gnome-builder and calls depend on it.
 tuna/gnome-online-accounts.bst
 
+# GTK with GdkContentProvider:sensitive (patches/gtk, #99), so GTK password
+# managers can keep their copies out of clipboard history. Everything built
+# on GTK 4 gets a new key: 84 junction elements, about 250 min, WebKitGTK
+# the largest. Carried until GTK ships an equivalent API.
+tuna/gtk.bst
+
+# Settings with Tuna Desktop's colour filter rows and the name of an Online
+# Accounts provider it has no strings for (patches/gnome-control-center,
+# #101). Mutter depends on it, and GNOME Shell on Mutter.
+tuna/gnome-control-center.bst
+
 # GNOME core without GNOME Shell and Mutter; Tuna Desktop replaces them.
 tuna/meta-gnome-core-shell.bst
+
+# The same file as Dakota's: a stack of Nautilus and Disks. Those two have
+# new keys because of tuna/gtk.bst, so this stack has one too, and the three
+# elements above it (core, gnome-mimeapps, gnomeos-deps/deps) are the three
+# that tuna/meta-gnome-core-shell.bst already costs. Remove it with
+# tuna/gtk.bst.
+core/meta-gnome-core-apps.bst
 
 # gnome-build-meta patch 0108: oo7-pam without the authtok length limit.
 gnome-build-meta.bst:core-deps/oo7-pam.bst
