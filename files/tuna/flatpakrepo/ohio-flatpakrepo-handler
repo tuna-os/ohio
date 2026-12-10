@@ -3,24 +3,40 @@
 
 Ohio has no GNOME Software, and Bazaar declares no handler for
 application/vnd.flatpak.repo (tuna-os/ohio#109). This stopgap shows the
-remote's title, address and signing key, asks whether to add it for the
-person or for everyone, and runs
+remote's name, title, address and signing key fingerprint, asks whether to
+add it for the person or for everyone, and runs
 
-    flatpak remote-add --if-not-exists <--user|--system> --from <file> <name>
+    flatpak remote-add <--user|--system> --from <name> <copy>
 
-It refuses a remote without a GPG key, and it never adds the tuna-os
-remote (tunaos.org/flatpak): TunaOS Flatpaks come from FlatPark.
+<copy> is a private file written from the values the question showed. The
+file that was opened is read once and never given to flatpak, which reads
+key files by other rules than this program and would read the file again
+after the answer: either way it could add something the person never saw.
+
+It refuses a remote without a GPG key it can read, and it never adds the
+tuna-os remote (tunaos.org/flatpak): TunaOS Flatpaks come from FlatPark.
+A remote whose name is taken is left as it is; flatpak says so.
 Drop it once Bazaar handles .flatpakrepo itself.
 """
 
+import base64
+import binascii
+import hashlib
+import os
 import re
 import sys
+import tempfile
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
 
 GROUP = "Flatpak Repo"
 # Owner rule: the tuna-os remote is never added, anywhere.
 FORBIDDEN = (("tunaos.org", "/flatpak"),)
+# A key flatpak reads. Title[de] and the like are not written to the copy, so
+# flatpak takes the Title the question showed in every language.
+KEY = re.compile(r"[A-Za-z0-9-]+\Z")
+PUBLIC_KEY_PACKET = 6
 
 
 def parse(text):
@@ -40,9 +56,65 @@ def parse(text):
     return keys if keys.get("Url") else None
 
 
+def key_fingerprints(gpg_key):
+    """The fingerprints of the OpenPGP keys in a GPGKey value.
+
+    None unless the value is base64 of whole packets with at least one
+    version 4 public key and no public key of another version.
+    """
+    try:
+        data = base64.b64decode(gpg_key, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    prints = []
+    pos = 0
+    while pos < len(data):
+        head = data[pos]
+        if not head & 0x80:
+            return None
+        if head & 0x40:  # new packet format
+            tag = head & 0x3F
+            first = data[pos + 1] if pos + 1 < len(data) else 255
+            if first < 192:
+                length, start = first, pos + 2
+            elif first < 224 and pos + 2 < len(data):
+                length, start = ((first - 192) << 8) + data[pos + 2] + 192, pos + 3
+            elif first == 255 and pos + 5 < len(data):
+                length, start = int.from_bytes(data[pos + 2:pos + 6], "big"), pos + 6
+            else:  # cut short, or a partial length: no key packet has one
+                return None
+        else:  # old packet format
+            tag = (head >> 2) & 0x0F
+            size = 1 << (head & 0x03)
+            if size == 8 or pos + size >= len(data):  # indeterminate length, or cut short
+                return None
+            length, start = int.from_bytes(data[pos + 1:pos + 1 + size], "big"), pos + 1 + size
+        body = data[start:start + length]
+        if len(body) != length:
+            return None
+        if tag == PUBLIC_KEY_PACKET:
+            if body[:1] != b"\x04" or length > 0xFFFF:
+                return None
+            # RFC 9580, 5.5.4.2: SHA-1 of 0x99, the two-octet length, the packet.
+            digest = hashlib.sha1(b"\x99" + length.to_bytes(2, "big") + body).hexdigest().upper()
+            prints.append(" ".join(digest[i:i + 4] for i in range(0, 40, 4)))
+        pos = start + length
+    return prints or None
+
+
 def refusal(info):
     """Why this remote may not be added, or None."""
-    url = urlparse(info.get("Url", ""))
+    # A control character or line separator cuts or hides text in the
+    # question, and key-file readers disagree on where such a line ends.
+    for value in info.values():
+        if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in value):
+            return "The file has characters that cannot be shown, so what it adds could not be checked."
+    address = info.get("Url", "")
+    # Printable ASCII only: a look-alike letter, a space or a hidden
+    # character in the address is refused rather than shown.
+    if not all("!" <= ch <= "~" for ch in address):
+        return "The file does not name a web address for the remote."
+    url = urlparse(address)
     if url.scheme not in ("https", "http", "oci+https"):
         return "The file does not name a web address for the remote."
     host = (url.hostname or "").lower()
@@ -51,7 +123,30 @@ def refusal(info):
             return "This remote is not used on TunaOS. TunaOS apps come from FlatPark."
     if not info.get("GPGKey"):
         return "The remote has no signing key, so its apps could not be verified."
+    if key_fingerprints(info["GPGKey"]) is None:
+        return "The remote's signing key could not be read, so its apps could not be verified."
     return None
+
+
+def repofile(info):
+    """The file flatpak is given: the keys parse() found and nothing else.
+
+    A backslash is doubled, so flatpak reads back the value as written
+    rather than an escape.
+    """
+    lines = [f"[{GROUP}]"]
+    for key, value in info.items():
+        if KEY.match(key):
+            lines.append(f"{key}={value.replace(chr(92), chr(92) * 2)}")
+    return "\n".join(lines) + "\n"
+
+
+def staged(text):
+    """The path of a new file only this person can read, holding text."""
+    handle, path = tempfile.mkstemp(prefix="ohio-flatpakrepo-", suffix=".flatpakrepo")
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        out.write(text)
+    return path
 
 
 def remote_name(path):
@@ -63,11 +158,24 @@ def remote_name(path):
     return name
 
 
+def question(info, name):
+    """The lines of the question: what flatpak is about to add."""
+    lines = [f"Name: {name}", f"Address: {info['Url']}"]
+    lines += [f"Signing key: {fingerprint}" for fingerprint in key_fingerprints(info["GPGKey"])]
+    if info.get("Homepage"):
+        lines.append(f"Website: {info['Homepage']}")
+    if info.get("Comment"):
+        lines.append(info["Comment"])
+    lines.append("Only add sources you trust: their apps can be installed on this computer.")
+    return lines
+
+
 def add_argv(path, name, system):
+    # No --if-not-exists: with it flatpak does not leave a remote of that
+    # name alone, it takes the filter from the file and drops the remote's own.
     return [
         "flatpak",
         "remote-add",
-        "--if-not-exists",
         "--system" if system else "--user",
         "--from",
         name,
@@ -95,15 +203,17 @@ def main(argv):
         dialog.connect("response", lambda *_: app.release())
         dialog.present(None)
 
-    def run_add(system):
+    def run_add(info, system):
         name = remote_name(path)
+        copy = staged(repofile(info))
         process = Gio.Subprocess.new(
-            add_argv(path, name, system),
+            add_argv(copy, name, system),
             Gio.SubprocessFlags.STDERR_PIPE,
         )
 
         def done(proc, result):
             _, _, err = proc.communicate_utf8_finish(result)
+            os.unlink(copy)
             if proc.get_successful():
                 message("Software Source Added",
                         f"Apps from “{name}” now show up in the app store.")
@@ -126,14 +236,8 @@ def main(argv):
         if reason:
             message(f"“{title}” Was Not Added", reason)
             return
-        lines = [f"Address: {info['Url']}"]
-        if info.get("Homepage"):
-            lines.append(f"Website: {info['Homepage']}")
-        if info.get("Comment"):
-            lines.append(info["Comment"])
-        lines.append("Only add sources you trust: their apps can be installed on this computer.")
         dialog = Adw.AlertDialog(heading=f"Add “{title}” as a Software Source?",
-                                 body="\n".join(lines))
+                                 body="\n".join(question(info, remote_name(path))))
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("user", "Add for Me")
         dialog.add_response("system", "Add for Everyone")
@@ -143,7 +247,7 @@ def main(argv):
 
         def answered(_dialog, response):
             if response in ("user", "system"):
-                run_add(response == "system")
+                run_add(info, response == "system")
             else:
                 app.release()
 

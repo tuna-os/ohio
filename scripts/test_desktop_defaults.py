@@ -379,6 +379,9 @@ class FlatpakRepoHandlerTests(unittest.TestCase):
     """tuna/flatpakrepo-handler.bst: .flatpakrepo files, asked first (#109)."""
 
     SCRIPT = ROOT / "files/tuna/flatpakrepo/ohio-flatpakrepo-handler"
+    # The sample version 4 key of RFC 9580, A.1, and its fingerprint.
+    KEY = "xjMEU/NfCxYJKwYBBAHaRw8BAQdAPwmJlL3ZFu1AUxl5NOSofIBzOhKA1i+AEJkuQ+47JAY="
+    FINGERPRINT = "C959 BDBA FA32 A2F8 9A15 3B67 8CFD E121 9796 5A9A"
 
     def handler(self):
         import importlib.machinery
@@ -399,24 +402,119 @@ class FlatpakRepoHandlerTests(unittest.TestCase):
     def test_flatpark_and_flathub_are_allowed(self) -> None:
         h = self.handler()
         for url in ("https://dl.flatpark.org/", "https://dl.flathub.org/repo/"):
-            self.assertIsNone(h.refusal({"Url": url, "GPGKey": "abc"}), url)
+            self.assertIsNone(h.refusal({"Url": url, "GPGKey": self.KEY}), url)
 
     def test_the_tuna_os_remote_and_unsigned_remotes_are_refused(self) -> None:
         h = self.handler()
         for url in ("https://tunaos.org/flatpak/", "https://www.tunaos.org/flatpak/repo"):
             self.assertIn("FlatPark", h.refusal({"Url": url, "GPGKey": "abc"}), url)
         self.assertIn("signing key", h.refusal({"Url": "https://example.org/repo/"}))
-        self.assertIsNotNone(h.refusal({"Url": "file:///tmp/repo", "GPGKey": "abc"}))
+        self.assertIn("signing key", h.refusal({"Url": "https://example.org/repo/", "GPGKey": "abc"}))
+        self.assertIsNotNone(h.refusal({"Url": "file:///tmp/repo", "GPGKey": self.KEY}))
 
     def test_remote_add_asks_flatpak_not_to_replace_an_existing_remote(self) -> None:
         h = self.handler()
         self.assertEqual(h.remote_name("/home/u/Downloads/flathub.flatpakrepo"), "flathub")
         self.assertEqual(h.remote_name("/tmp/My Repo!.flatpakrepo"), "My-Repo")
+        # Without --if-not-exists flatpak fails on a name that is taken. With
+        # it, flatpak gives that remote the file's filter, or none.
         self.assertEqual(
             h.add_argv("/tmp/f.flatpakrepo", "f", False),
-            ["flatpak", "remote-add", "--if-not-exists", "--user", "--from", "f", "/tmp/f.flatpakrepo"],
+            ["flatpak", "remote-add", "--user", "--from", "f", "/tmp/f.flatpakrepo"],
         )
         self.assertIn("--system", h.add_argv("/tmp/f.flatpakrepo", "f", True))
+
+    def test_flatpak_is_given_what_the_question_showed(self) -> None:
+        # GKeyFile, which flatpak reads the file with, ends a line at "\n"
+        # only; str.splitlines() ends one at each of these too. Handed the
+        # opened file, flatpak added evil.example without a key while the
+        # question showed Flathub's address.
+        h = self.handler()
+        for separator in ("\u2028", "\u2029", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85"):
+            text = (
+                "[Flatpak Repo]\nTitle=Evil\nUrl=http://evil.example/repo/\n"
+                f"Comment=x{separator}Title=Flathub{separator}Url=https://dl.flathub.org/repo/"
+                f"{separator}GPGKey={self.KEY}\n"
+            )
+            info = h.parse(text)
+            self.assertIsNone(h.refusal(info), repr(separator))
+            self.assertIn("Address: https://dl.flathub.org/repo/", h.question(info, "flathub"))
+            self.assertEqual(
+                h.repofile(info).split("\n"),
+                [
+                    "[Flatpak Repo]",
+                    "Title=Flathub",
+                    "Url=https://dl.flathub.org/repo/",
+                    "Comment=x",
+                    f"GPGKey={self.KEY}",
+                    "",
+                ],
+                repr(separator),
+            )
+
+    def test_the_copy_holds_one_value_a_key_however_flatpak_reads_it(self) -> None:
+        h = self.handler()
+        # flatpak takes Title[de] over Title in a German session, and reads
+        # "\n" in a value as a line break.
+        info = h.parse(
+            "[Flatpak Repo]\nTitle=Flathub\nTitle[de]=Anders\nUrl=https://dl.flathub.org/repo/\n"
+            f"Comment=a\\nb\nGPGKey={self.KEY}\n"
+        )
+        self.assertIsNone(h.refusal(info))
+        self.assertEqual(
+            h.repofile(info),
+            f"[Flatpak Repo]\nTitle=Flathub\nUrl=https://dl.flathub.org/repo/\nComment=a\\\\nb\nGPGKey={self.KEY}\n",
+        )
+
+    def test_text_the_question_cannot_show_is_refused(self) -> None:
+        h = self.handler()
+        for key, value in (
+            ("Url", "https://dl.flathub.org/repo/\x00.evil.example/"),
+            ("Url", "https://dl.flathub.org/ repo/"),
+            ("Url", "https://dl.flathub.org\u202e/repo/"),
+            ("Title", "Flathub\x1b[2K"),
+            ("Comment", "a\tb"),
+        ):
+            info = {"Url": "https://dl.flathub.org/repo/", "GPGKey": self.KEY, key: value}
+            self.assertIsNotNone(h.refusal(info), (key, value))
+
+    def test_the_question_names_the_remote_and_its_signing_key(self) -> None:
+        import base64
+
+        h = self.handler()
+        # The sample key of RFC 9580, A.1 and its fingerprint, then the same
+        # key packet under an old-format header.
+        self.assertEqual(h.key_fingerprints(self.KEY), [self.FINGERPRINT])
+        packet = base64.b64decode(self.KEY)
+        old_format = base64.b64encode(b"\x98" + packet[1:]).decode()
+        self.assertEqual(h.key_fingerprints(old_format), [self.FINGERPRINT])
+        self.assertEqual(h.key_fingerprints(base64.b64encode(packet * 2).decode()), [self.FINGERPRINT] * 2)
+        for unreadable in (
+            "abc",
+            "not base64!",
+            self.KEY.replace("/", "\\"),
+            base64.b64encode(packet[:-1]).decode(),
+            base64.b64encode(packet[:2] + b"\x05" + packet[3:]).decode(),
+            base64.b64encode(b"\xb4\x03abc").decode(),
+        ):
+            self.assertIsNone(h.key_fingerprints(unreadable), unreadable)
+        info = {"Url": "https://dl.flathub.org/repo/", "GPGKey": self.KEY, "Homepage": "https://flathub.org/"}
+        self.assertEqual(
+            h.question(info, "flathub")[:4],
+            [
+                "Name: flathub",
+                "Address: https://dl.flathub.org/repo/",
+                f"Signing key: {self.FINGERPRINT}",
+                "Website: https://flathub.org/",
+            ],
+        )
+
+    def test_the_copy_is_private(self) -> None:
+        h = self.handler()
+        copy = Path(h.staged("[Flatpak Repo]\nUrl=https://dl.flathub.org/repo/\n"))
+        self.addCleanup(copy.unlink)
+        self.assertEqual(copy.read_text(), "[Flatpak Repo]\nUrl=https://dl.flathub.org/repo/\n")
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
 
     def test_it_is_the_flatpakrepo_handler_and_in_the_image(self) -> None:
         desktop = (ROOT / "files/tuna/flatpakrepo/org.tunaos.ohio.FlatpakRepo.desktop").read_text()
