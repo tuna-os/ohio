@@ -17,7 +17,7 @@ sources:
 - kind: git_repo
   url: github:OHF-Voice/piper1-gpl.git
   track: v*
-  ref: v1.9.0-0-g6383ff2c30fcae15d2a6a32aab6e9ebb5cd82d84
+  ref: v1.9.1-0-gf75591b90419460f8ae6414389ebe313b6cfbe73
 # The commit libpiper/CMakeLists.txt pins (ExternalProject espeak_ng_external).
 - kind: git_repo
   directory: _deps/espeak-ng
