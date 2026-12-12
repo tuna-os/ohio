@@ -474,9 +474,62 @@ class FlatpakRepoHandlerTests(unittest.TestCase):
             ("Url", "https://dl.flathub.org\u202e/repo/"),
             ("Title", "Flathub\x1b[2K"),
             ("Comment", "a\tb"),
+            # Format characters: a direction override turns the text round,
+            # a zero-width space pads it. Then a private-use character.
+            ("Title", "\u202ebuhtalF"),
+            ("Comment", "Flat\u200bhub"),
+            ("Homepage", "https://flathub.org/\u2066"),
+            ("Subset", "\ue000"),
         ):
             info = {"Url": "https://dl.flathub.org/repo/", "GPGKey": self.KEY, key: value}
             self.assertIsNotNone(h.refusal(info), (key, value))
+        # A key flatpak is not given is not a reason to refuse: Persian is
+        # written with U+200C, and neither value below goes anywhere.
+        info = {
+            "Url": "https://dl.flathub.org/repo/",
+            "GPGKey": self.KEY,
+            "Title[fa]": "می\u200cخواهم",
+            "Description": "a\tb",
+        }
+        self.assertIsNone(h.refusal(info))
+        self.assertEqual(h.repofile(info), f"[Flatpak Repo]\nUrl=https://dl.flathub.org/repo/\nGPGKey={self.KEY}\n")
+
+    def test_flatpak_is_not_given_keys_the_question_has_no_line_for(self) -> None:
+        # flatpak acts on each of these. Filter is the worst: flatpak copies
+        # the file it names to <installation>/repo/<remote>.filter, as root
+        # for "Add for Everyone", where every user can read it.
+        h = self.handler()
+        info = h.parse(
+            "[Flatpak Repo]\nVersion=1\nTitle=Flathub\nUrl=https://dl.flathub.org/repo/\n"
+            "Filter=/etc/shadow\nSignatureLookaside=https://evil.example/sigs\n"
+            "AuthenticatorName=org.example.Authenticator\nAuthenticatorInstall=true\n"
+            "Description=d\nIcon=https://evil.example/i.svg\nDefaultBranch=beta\n"
+            "CollectionID=org.example.A\nDeployCollectionID=org.example.B\n"
+            "DeploySideloadCollectionID=org.example.C\nSomethingNew=x\n"
+            "Homepage=https://flathub.org/\nComment=c\nSubset=verified\nNoDeps=true\n"
+            f"GPGKey={self.KEY}\n"
+        )
+        self.assertIsNone(h.refusal(info))
+        self.assertEqual(
+            h.repofile(info).split("\n"),
+            [
+                "[Flatpak Repo]",
+                "Version=1",
+                "Title=Flathub",
+                "Url=https://dl.flathub.org/repo/",
+                "Homepage=https://flathub.org/",
+                "Comment=c",
+                "Subset=verified",
+                "NoDeps=true",
+                f"GPGKey={self.KEY}",
+                "",
+            ],
+        )
+        # Every value flatpak gets that says what is added is in the question.
+        shown = "\n".join([info["Title"]] + h.question(info, "flathub"))
+        for key in ("Title", "Url", "Homepage", "Comment"):
+            self.assertIn(info[key], shown, key)
+        self.assertIn(self.FINGERPRINT, shown)
 
     def test_the_question_names_the_remote_and_its_signing_key(self) -> None:
         import base64
@@ -515,6 +568,27 @@ class FlatpakRepoHandlerTests(unittest.TestCase):
         self.addCleanup(copy.unlink)
         self.assertEqual(copy.read_text(), "[Flatpak Repo]\nUrl=https://dl.flathub.org/repo/\n")
         self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+
+    def test_a_copy_flatpak_was_not_started_on_is_removed(self) -> None:
+        h = self.handler()
+        info = {"Url": "https://dl.flathub.org/repo/", "GPGKey": self.KEY}
+        seen = []
+
+        def no_flatpak(argv):
+            seen.append(argv)
+            self.assertTrue(Path(argv[-1]).is_file())
+            raise FileNotFoundError("flatpak")
+
+        with self.assertRaises(FileNotFoundError):
+            h.started(info, "flathub", False, no_flatpak)
+        self.assertEqual(seen[0][:-1], ["flatpak", "remote-add", "--user", "--from", "flathub"])
+        self.assertFalse(Path(seen[0][-1]).exists())
+
+        # Started: the copy stays for flatpak to read, and is the caller's to remove.
+        process, copy = h.started(info, "flathub", True, lambda argv: argv)
+        self.addCleanup(os.unlink, copy)
+        self.assertEqual(process, ["flatpak", "remote-add", "--system", "--from", "flathub", copy])
+        self.assertEqual(Path(copy).read_text(), h.repofile(info))
 
     def test_it_is_the_flatpakrepo_handler_and_in_the_image(self) -> None:
         desktop = (ROOT / "files/tuna/flatpakrepo/org.tunaos.ohio.FlatpakRepo.desktop").read_text()

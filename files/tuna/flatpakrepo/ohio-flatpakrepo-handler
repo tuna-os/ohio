@@ -8,10 +8,12 @@ add it for the person or for everyone, and runs
 
     flatpak remote-add <--user|--system> --from <name> <copy>
 
-<copy> is a private file written from the values the question showed. The
-file that was opened is read once and never given to flatpak, which reads
-key files by other rules than this program and would read the file again
-after the answer: either way it could add something the person never saw.
+<copy> is a private file written from the values the question showed, and
+from three keys that can only make flatpak offer less or refuse the file.
+The file that was opened is read once and never given to flatpak, which
+reads key files by other rules than this program, would read the file again
+after the answer, and acts on keys the question has no line for: any of the
+three could add something the person never saw.
 
 It refuses a remote without a GPG key it can read, and it never adds the
 tuna-os remote (tunaos.org/flatpak): TunaOS Flatpaks come from FlatPark.
@@ -33,9 +35,19 @@ from urllib.parse import urlparse
 GROUP = "Flatpak Repo"
 # Owner rule: the tuna-os remote is never added, anywhere.
 FORBIDDEN = (("tunaos.org", "/flatpak"),)
-# A key flatpak reads. Title[de] and the like are not written to the copy, so
-# flatpak takes the Title the question showed in every language.
-KEY = re.compile(r"[A-Za-z0-9-]+\Z")
+# The keys flatpak is given. Title, Url, GPGKey, Homepage and Comment are in
+# the question. Version can only make flatpak refuse the file; Subset and
+# NoDeps can only make the remote offer less. No other key is passed on:
+# - Filter names a file on this computer, and flatpak keeps a copy of that
+#   file, readable by everyone, beside the remote. For "Add for Everyone" the
+#   copy is made as root.
+# - SignatureLookaside, AuthenticatorName and AuthenticatorInstall say where
+#   signatures and logins come from and what gets installed for them.
+# - Description, Icon, DefaultBranch and the collection ids are read by
+#   flatpak from the remote itself, under the key the question showed.
+# - Title[de] and the like: flatpak takes the Title the question showed in
+#   every language.
+COPIED = ("Version", "Title", "Url", "GPGKey", "Homepage", "Comment", "Subset", "NoDeps")
 PUBLIC_KEY_PACKET = 6
 
 
@@ -105,10 +117,15 @@ def key_fingerprints(gpg_key):
 def refusal(info):
     """Why this remote may not be added, or None."""
     # A control character or line separator cuts or hides text in the
-    # question, and key-file readers disagree on where such a line ends.
-    for value in info.values():
-        if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in value):
-            return "The file has characters that cannot be shown, so what it adds could not be checked."
+    # question, and key-file readers disagree on where such a line ends. A
+    # format character (a direction override, a zero-width space) or one
+    # with no meaning yet reorders or pads it. Only the keys flatpak is
+    # given are looked at: the others go nowhere.
+    for key in COPIED:
+        for ch in info.get(key, ""):
+            category = unicodedata.category(ch)
+            if category.startswith("C") or category in ("Zl", "Zp"):
+                return "The file has characters that cannot be shown, so what it adds could not be checked."
     address = info.get("Url", "")
     # Printable ASCII only: a look-alike letter, a space or a hidden
     # character in the address is refused rather than shown.
@@ -129,14 +146,14 @@ def refusal(info):
 
 
 def repofile(info):
-    """The file flatpak is given: the keys parse() found and nothing else.
+    """The file flatpak is given: the COPIED keys parse() found and nothing else.
 
     A backslash is doubled, so flatpak reads back the value as written
     rather than an escape.
     """
     lines = [f"[{GROUP}]"]
     for key, value in info.items():
-        if KEY.match(key):
+        if key in COPIED:
             lines.append(f"{key}={value.replace(chr(92), chr(92) * 2)}")
     return "\n".join(lines) + "\n"
 
@@ -147,6 +164,19 @@ def staged(text):
     with os.fdopen(handle, "w", encoding="utf-8") as out:
         out.write(text)
     return path
+
+
+def started(info, name, system, start):
+    """flatpak, started on a private copy of info, and the path of the copy.
+
+    A copy flatpak was never started on is removed here: nothing else would.
+    """
+    copy = staged(repofile(info))
+    try:
+        return start(add_argv(copy, name, system)), copy
+    except BaseException:
+        os.unlink(copy)
+        raise
 
 
 def remote_name(path):
@@ -205,11 +235,14 @@ def main(argv):
 
     def run_add(info, system):
         name = remote_name(path)
-        copy = staged(repofile(info))
-        process = Gio.Subprocess.new(
-            add_argv(copy, name, system),
-            Gio.SubprocessFlags.STDERR_PIPE,
-        )
+        try:
+            process, copy = started(
+                info, name, system,
+                lambda argv: Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDERR_PIPE),
+            )
+        except GLib.Error as error:
+            message("Could Not Add the Software Source", error.message or "flatpak could not be started.")
+            return
 
         def done(proc, result):
             _, _, err = proc.communicate_utf8_finish(result)
