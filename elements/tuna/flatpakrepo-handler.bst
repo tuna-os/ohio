@@ -1,9 +1,10 @@
 # Opens .flatpakrepo files (application/vnd.flatpak.repo), which nothing in
 # Ohio handles: there is no GNOME Software, and Bazaar declares no handler
 # (tuna-os/ohio#109; upstream request drafted for gitlab.gnome.org/World/bazaar).
-# It asks first, refuses unsigned remotes and the tuna-os remote, then runs
-# `flatpak remote-add --if-not-exists --from`. Drop it once Bazaar handles
-# these files.
+# It asks first, showing the remote's name, address and signing key
+# fingerprint, refuses unsigned remotes and the tuna-os remote, then runs
+# `flatpak remote-add --from` on its own copy of what it showed. Drop it once
+# Bazaar handles these files.
 kind: manual
 
 sources:
