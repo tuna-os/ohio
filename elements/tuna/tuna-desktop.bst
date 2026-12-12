@@ -9,7 +9,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-932-g6c2410812f271e340b399c8e1fc71ee541ad9132
+  ref: v1.0.0-beta.4-961-g72cd622fbbc5cb1a415abffe78ff90a2021899c6
 - kind: cargo2
   url: crates:crates
   ref:
