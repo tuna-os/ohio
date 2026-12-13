@@ -11,7 +11,12 @@ moving to an image with it, and every update after that.
 
 from pathlib import Path
 import json
+import os
+import pty
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 
 
@@ -21,6 +26,7 @@ ELEMENT = ROOT / "elements/bluefin/common.bst"
 SIGNING = ROOT / "files/tuna/signing"
 WORKFLOW = ROOT / ".github/workflows/build-ohio.yml"
 OS_RELEASE = ROOT / "include/os-release.yml"
+SYSTEM_JUST = ROOT / "files/just-overrides/system.just"
 
 SCOPE = "ghcr.io/tuna-os/ohio"
 KEY_PATH = "/usr/lib/pki/containers/tuna-os.pub"
@@ -118,6 +124,143 @@ class ShippedFilesTests(unittest.TestCase):
         self.assertIn(
             'cosign verify --key files/tuna/signing/tuna-os.pub --new-bundle-format=false "$ref"', sign_final
         )
+
+
+# Stands in for gum, sudo and systemctl. gum answers from $ANSWERS (one line
+# per question: the start of the option to choose, or yes/no for confirm) and
+# records what it offered; sudo and systemctl record their arguments.
+STUB = r"""
+import json, os, sys
+root = os.path.dirname(os.path.abspath(sys.argv[0]))
+tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+with open(os.path.join(root, "calls.jsonl"), "a") as log:
+    log.write(json.dumps([tool] + args) + "\n")
+if tool != "gum":
+    sys.exit(0)
+answers = os.path.join(root, "answers")
+lines = open(answers).read().splitlines()
+answer, rest = lines[0], lines[1:]
+open(answers, "w").write("".join(line + "\n" for line in rest))
+if args[0] == "confirm":
+    sys.exit(0 if answer == "yes" else 1)
+options = [a for a in args[1:] if not a.startswith("--")]
+print(next(o for o in options if o.startswith(answer)))
+"""
+
+
+class StreamSwitcherTests(unittest.TestCase):
+    """`ujust rebase-helper` only moves a machine between Ohio's streams.
+
+    A ref outside the ghcr.io/tuna-os/ohio scope falls to the policy's ""
+    default, which checks no signature, so the helper must never hand one
+    to bootc (tuna-os/ohio#194). The recipe runs as written, on a terminal,
+    with stand-ins for gum, sudo and systemctl.
+    """
+
+    BOOTED = "/run/ublue-os/booted-image"
+
+    def recipe(self) -> str:
+        lines = SYSTEM_JUST.read_text().splitlines()
+        start = lines.index("rebase-helper:") + 1
+        body = []
+        for line in lines[start:]:
+            if line.strip() and not line.startswith("    "):
+                break
+            body.append(line[4:])
+        script = "\n".join(body) + "\n"
+        # No just interpolation, so bash runs what just would run.
+        self.assertNotIn("{{", script)
+        return script
+
+    def run_helper(self, booted: str, answers: list) -> tuple:
+        """Returns (exit status, calls, terminal output)."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for tool in ("gum", "sudo", "systemctl"):
+                stub = root / tool
+                stub.write_text(f"#!{sys.executable}\n" + STUB)
+                stub.chmod(0o700)
+            (root / "answers").write_text("".join(a + "\n" for a in answers))
+            (root / "calls.jsonl").write_text("")
+            script = self.recipe()
+            # The only change to the recipe: where it reads the booted ref.
+            self.assertEqual(script.count(self.BOOTED), 2)
+            if booted:
+                (root / "booted-image").write_text(booted + "\n")
+            (root / "helper").write_text(script.replace(self.BOOTED, str(root / "booted-image")))
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"])
+            master, slave = pty.openpty()
+            try:
+                result = subprocess.run(["bash", str(root / "helper")], cwd=root, env=env,
+                                        stdin=slave, stdout=slave, stderr=slave, timeout=60)
+                os.set_blocking(master, False)
+                try:
+                    output = os.read(master, 1 << 16).decode()
+                except BlockingIOError:
+                    output = ""
+            finally:
+                os.close(master)
+                os.close(slave)
+            calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+        return result.returncode, calls, output
+
+    @staticmethod
+    def switches(calls: list) -> list:
+        return [call[3] for call in calls if call[:3] == ["sudo", "bootc", "switch"]]
+
+    @staticmethod
+    def offered(calls: list, header: str) -> list:
+        for call in calls:
+            if call[:2] == ["gum", "choose"] and f"--header={header}" in call:
+                return [a for a in call[2:] if not a.startswith("--")]
+        return []
+
+    def assert_checked_by_ohios_key(self, ref: str) -> None:
+        repo, _, tag = ref.rpartition(":")
+        self.assertIn(tag, ("stable", "testing"), ref)
+        reqs = requirements({"": ACCEPT, **added_scope()}, repo)
+        self.assertEqual(reqs, added_scope()[SCOPE], f"{ref} is outside the signed scope")
+
+    def test_an_ohio_machine_switches_to_another_ohio_stream(self) -> None:
+        status, calls, output = self.run_helper(
+            "ghcr.io/tuna-os/ohio:stable", ["Switch stream", "testing", "yes", "no"])
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.switches(calls), ["ghcr.io/tuna-os/ohio:testing"])
+        self.assertRegex(output, r"Current image: ghcr\.io/tuna-os/ohio:stable\r?\n")
+
+    def test_every_stream_on_offer_is_one_the_policy_checks(self) -> None:
+        # From a ref the helper does not know (a branch image, another
+        # project's image), so no stream is "already" the current one.
+        for booted in ("ghcr.io/tuna-os/ohio:branch-fix", "ghcr.io/projectbluefin/dakota:stable", ""):
+            _, calls, _ = self.run_helper(booted, ["Switch stream", "stable", "no"])
+            streams = self.offered(calls, "Choose a stream")
+            self.assertEqual([s.split(":")[0] for s in streams], ["stable", "testing"])
+            for stream in streams:
+                with self.subTest(booted=booted, stream=stream):
+                    status, calls, output = self.run_helper(
+                        booted, ["Switch stream", stream, "yes", "no"])
+                    self.assertEqual(status, 0, output)
+                    targets = self.switches(calls)
+                    self.assertEqual(len(targets), 1, output)
+                    self.assert_checked_by_ohios_key(targets[0])
+
+    def test_the_menu_offers_streams_and_rollback_only(self) -> None:
+        _, calls, _ = self.run_helper("ghcr.io/tuna-os/ohio:stable", ["Cancel"])
+        self.assertEqual(self.offered(calls, "What would you like to do?"),
+                         ["Switch stream", "Roll back to the previous deployment", "Cancel"])
+        self.assertEqual(self.switches(calls), [])
+
+    def test_the_current_stream_and_a_declined_question_change_nothing(self) -> None:
+        for answers in (["Switch stream", "stable"], ["Switch stream", "testing", "no"]):
+            status, calls, output = self.run_helper("ghcr.io/tuna-os/ohio:stable", answers)
+            self.assertEqual(status, 0, output)
+            self.assertEqual([c for c in calls if c[0] == "sudo"], [], answers)
+
+    def test_rollback_still_rolls_back(self) -> None:
+        status, calls, output = self.run_helper(
+            "ghcr.io/tuna-os/ohio:stable", ["Roll back", "yes", "no"])
+        self.assertEqual(status, 0, output)
+        self.assertEqual([c for c in calls if c[0] == "sudo"], [["sudo", "bootc", "rollback"]])
 
 
 class UpdateTests(unittest.TestCase):
