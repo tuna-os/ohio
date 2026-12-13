@@ -1,4 +1,4 @@
-Upstream-Status: Pending
+Upstream-Status: Inappropriate
 
 Origin: Fedora (Tomasz Torcz <ttorcz@fedoraproject.org>)
 Bug-Report: https://sourceforge.net/p/nicstat/bugs/1/
@@ -6,7 +6,10 @@ Bug-Fedora: https://bugzilla.redhat.com/show_bug.cgi?id=2145035
 
 Fix integer overflow on 10G+ interfaces and read 32-bit speed via
 ethtool_cmd_speed() for 100G+ interfaces.
-Exit: Drop when upstream nicstat releases > 1.95 with ethtool_cmd_speed().
+Permanent: upstream nicstat is dead at 1.95 (2014); no release > 1.95
+exists or is coming, so the old exit (drop when upstream releases >
+1.95 with ethtool_cmd_speed()) can never fire. Fedora carries its own
+fix (rhbz#2145035). Keep carrying this patch.
 
 --- a/nicstat.c
 +++ b/nicstat.c
