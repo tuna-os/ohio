@@ -46,12 +46,12 @@ if ! "${SSH[@]}" test -e /usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.
     fi
 fi
 
-for helper in initramfs-list.py pam-auth-check.py; do
+for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
 done
 
 # shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -194,6 +194,24 @@ else
         ok "the session blurs behind the bar ($blurred)"
     else
         fail "the session never blurred the bar: $(journal --grep 'tuna-shell-gtk: shell blur' | tail -2 | tr '\n' ' ')"
+    fi
+fi
+
+echo "Desktop entries"
+if [ -f /usr/share/applications/cups.desktop ] &&
+   grep -q '^Exec=htmlview ' /usr/share/applications/cups.desktop &&
+   [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates the Manage Printing launcher fix"
+else
+    if grep -Eq '^Exec=(/usr/bin/)?xdg-open http://localhost:631/' /usr/share/applications/cups.desktop 2>/dev/null; then
+        ok "cups.desktop launches via xdg-open"
+    else
+        fail "cups.desktop does not launch via xdg-open"
+    fi
+    if python3 -I /var/tmp/check_desktop_entries.py --root /; then
+        ok "all unguarded desktop entries resolve to executables"
+    else
+        fail "unguarded desktop entry has an unresolved launch command"
     fi
 fi
 

@@ -46,6 +46,21 @@ public:
       # The watermark sysctls it ships live in bluefin/zswap-config.bst.
       - rm -rf /usr/lib/systemd/system-generators/zswap-generator /usr/lib/zswap-generator /usr/lib/sysctl.d/50-zswap.conf
 
+      # freedesktop-sdk builds cups without xdg-open in the build sandbox, so
+      # cups.desktop defaults to `Exec=htmlview http://localhost:631/`. Ohio
+      # ships /usr/bin/xdg-open (flatpak-xdg-utils) instead of htmlview.
+      - |
+        cups_desktop=/usr/share/applications/cups.desktop
+        [ -f "$cups_desktop" ] || { echo "FATAL: $cups_desktop missing" >&2; exit 1; }
+        [ -x /usr/bin/xdg-open ] || { echo "FATAL: /usr/bin/xdg-open missing" >&2; exit 1; }
+        if grep -q '^Exec=htmlview ' "$cups_desktop"; then
+          sed -i 's|^Exec=htmlview |Exec=xdg-open |' "$cups_desktop"
+        fi
+        grep -Eq '^Exec=(/usr/bin/)?xdg-open ' "$cups_desktop" || {
+          echo "FATAL: $cups_desktop does not launch via xdg-open" >&2
+          exit 1
+        }
+
       - rm -rfv /boot /run
 
       # Required for bootc to create the image

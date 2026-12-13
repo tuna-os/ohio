@@ -1,0 +1,1 @@
+Manage Printing now launches the local CUPS web interface through `xdg-open` instead of the absent `htmlview` command, and image builds validate that unguarded desktop entries resolve to installed executables.

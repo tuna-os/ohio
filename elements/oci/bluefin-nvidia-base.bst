@@ -24,6 +24,9 @@ build-depends:
   - filename: oci/chunkah-metadata-tool.bst
     config:
       location: /ownership-tool
+  - filename: oci/desktop-entry-check-tool.bst
+    config:
+      location: /desktop-check-tool
 
 environment:
   LD_PRELOAD: /usr/libexec/fakecap/fakecap.so
@@ -104,6 +107,9 @@ config:
           exit 1
         fi
       done
+
+    - |
+      python3 /desktop-check-tool/desktop-check-tool/check_desktop_entries.py --root /layer
 
     - |
       cd "%{install-root}"
