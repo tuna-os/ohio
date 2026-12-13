@@ -14,6 +14,11 @@ KeePassXC sets, and that Tuna Desktop's clipboard history reads. The
 type has no slash, so it bypasses gdk_intern_mime_type() and is matched
 and offered as is: Wayland compares types case-sensitively.
 
+The hint is written without waiting: the reader supplies the file
+descriptor and the request is handled in the main loop, so the
+descriptor is made non-blocking first. Six bytes fit in any pipe with
+room, and a reader whose pipe is full gets no hint.
+
 Not covered here: X11, macOS (NSPasteboard's concealed type) and Windows
 (ExcludeClipboardContentFromMonitorProcessing), which an upstream
 version needs.
@@ -22,9 +27,9 @@ Upstream-Status: Pending [proposal drafted, tuna-os/tuna-desktop#1556]
 ---
  gdk/gdkcontentprovider.c           | 97 ++++++++++++++++++++++++++++++
  gdk/gdkcontentprovider.h           |  6 ++
- gdk/wayland/gdkclipboard-wayland.c | 43 +++++++++++++
+ gdk/wayland/gdkclipboard-wayland.c | 49 +++++++++++++++
  testsuite/gdk/clipboard.c          | 21 +++++++
- 4 files changed, 167 insertions(+)
+ 4 files changed, 173 insertions(+)
 
 diff --git a/gdk/gdkcontentprovider.c b/gdk/gdkcontentprovider.c
 index df0b2ed..bd769bc 100644
@@ -216,7 +221,7 @@ index cc27b69..e114687 100644
  static void
  gdk_wayland_clipboard_data_source_send (void                  *data,
                                          struct wl_data_source *source,
-@@ -108,6 +126,29 @@ gdk_wayland_clipboard_data_source_send (void                  *data,
+@@ -108,6 +126,35 @@ gdk_wayland_clipboard_data_source_send (void                  *data,
                       "%p: data source send request for %s on fd %d",
                       source, mime_type, fd);
  
@@ -226,6 +231,12 @@ index cc27b69..e114687 100644
 +        {
 +          const char *hint = SENSITIVE_HINT_VALUE;
 +          gsize len = strlen (hint);
++
++          /* The reader chose this fd and this is the main loop: never
++           * wait for it. The hint fits in any pipe with room; a reader
++           * whose pipe is full gets no hint. */
++          if (!g_unix_set_fd_nonblocking (fd, TRUE, NULL))
++            len = 0;
 +
 +          while (len > 0)
 +            {
@@ -246,7 +257,7 @@ index cc27b69..e114687 100644
    mime_type = gdk_intern_mime_type (mime_type);
    if (!mime_type)
      {
-@@ -201,6 +242,8 @@ gdk_wayland_clipboard_claim (GdkClipboard       *clipboard,
+@@ -201,6 +248,8 @@ gdk_wayland_clipboard_claim (GdkClipboard       *clipboard,
          {
            wl_data_source_offer (source, mime_types[i]);
          }
