@@ -1,0 +1,17 @@
+[Unit]
+Description=Reconcile inherited /etc/bazaar configuration with Ohio defaults
+Documentation=https://github.com/tuna-os/ohio/issues/160
+After=local-fs.target
+# Run before any user session starts bazaar.service (graphical-session.target).
+Before=systemd-user-sessions.service
+Before=display-manager.service
+Before=gdm.service
+ConditionPathIsDirectory=/usr/share/ohio/bazaar
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-bazaar-migrate
+
+[Install]
+WantedBy=multi-user.target
