@@ -32,7 +32,7 @@ new file mode 100644
 index 00000000..00000000
 --- /dev/null
 +++ b/patches/oo7-pam/0001-pam-Don-t-log-the-authentication-token-s-length.patch
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,120 @@
 +From 53341004bf12cd8d8fe8f778d931f21b149341b5 Mon Sep 17 00:00:00 2001
 +From: Claude <noreply@anthropic.com>
 +Date: Fri, 4 Dec 2026 17:06:18 +0000
@@ -116,18 +116,17 @@ index 00000000..00000000
 +         let subscriber = tracing_subscriber::registry().with(layer);
 +         let _ = tracing::subscriber::set_global_default(subscriber);
 +     }
-+@@ -253,10 +252,7 @@ pub unsafe extern "C" fn pam_sm_open_session(
-+         &Zeroizing::new(password_cstr.to_bytes().to_vec())
-+     } else {
-+         let password = unsafe { &*(password_ptr as *const Zeroizing<Vec<u8>>) };
-+-        tracing::debug!(
-+-            "Retrieved stashed password of length {} bytes",
-+-            password.len()
-+-        );
-++        tracing::debug!("Retrieved the stashed authentication token");
-+         password
-+     };
++@@ -251,9 +251,6 @@ pub unsafe extern "C" fn pam_sm_open_session(
++     }
 + 
++     let password = unsafe { &*(password_ptr as *const Zeroizing<Vec<u8>>) };
++-    tracing::debug!(
++-        "Retrieved stashed password of length {} bytes",
++-        password.len()
++-    );
+++    tracing::debug!("Retrieved the stashed authentication token");
++ 
++     // Get username and UID
 +@@ -316,7 +312,10 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
 +     _argv: *mut *const c_char,
 + ) -> c_int {
