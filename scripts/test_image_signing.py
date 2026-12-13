@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Installed Ohio checks who signed its updates (tuna-os/ohio#25).
 
-policy.json gets a sigstoreSigned scope for ghcr.io/tuna-os/ohio
-(patches/common/0007-policy-tuna-os-ohio-sigstore.patch), the image ships the
-key and registries.d entry from files/tuna/signing, and sign_final signs with
-the matching private key. The update test models the first update: a machine
-booted from an image without the scope (the policy that decides the pull)
-moving to an image with it, and every update after that.
+policy.json gets a sigstoreSigned scope for ghcr.io/tuna-os/ohio and
+ghcr.io/tuna-os/ohio-nvidia (patches/common/0007-policy-tuna-os-ohio-sigstore.patch),
+the image ships the key and registries.d entry from files/tuna/signing, and
+sign_final signs with the matching private key. The update test models the
+first update: a machine booted from an image without the scope (the policy
+that decides the pull) moving to an image with it, and every update after that.
 """
 
 from pathlib import Path
@@ -23,8 +23,10 @@ WORKFLOW = ROOT / ".github/workflows/build-ohio.yml"
 OS_RELEASE = ROOT / "include/os-release.yml"
 
 SCOPE = "ghcr.io/tuna-os/ohio"
+SCOPE_NVIDIA = "ghcr.io/tuna-os/ohio-nvidia"
 KEY_PATH = "/usr/lib/pki/containers/tuna-os.pub"
 UPDATE_REPO = "ghcr.io/tuna-os/ohio"
+UPDATE_REPO_NVIDIA = "ghcr.io/tuna-os/ohio-nvidia"
 ACCEPT = [{"type": "insecureAcceptAnything"}]
 
 
@@ -55,12 +57,13 @@ class PolicyScopeTests(unittest.TestCase):
 
     def test_the_scope_requires_ohios_key(self) -> None:
         scope = added_scope()
-        self.assertEqual(list(scope), [SCOPE])
-        self.assertEqual(scope[SCOPE], [{
-            "type": "sigstoreSigned",
-            "keyPath": KEY_PATH,
-            "signedIdentity": {"type": "matchRepository"},
-        }])
+        self.assertEqual(list(scope), [SCOPE, SCOPE_NVIDIA])
+        for repo in (SCOPE, SCOPE_NVIDIA):
+            self.assertEqual(scope[repo], [{
+                "type": "sigstoreSigned",
+                "keyPath": KEY_PATH,
+                "signedIdentity": {"type": "matchRepository"},
+            }])
 
     def test_the_scope_lands_in_the_docker_transport_beside_the_default(self) -> None:
         text = PATCH.read_text()
@@ -84,6 +87,10 @@ class PolicyScopeTests(unittest.TestCase):
         branding = (ROOT / "files/branding/generated/branding.env").read_text()
         self.assertIn(f"SIBLING_IMAGE={UPDATE_REPO}\n", branding)
         self.assertEqual(requirements({"": ACCEPT, **added_scope()}, UPDATE_REPO), added_scope()[SCOPE])
+        # The NVIDIA image resolves to its own repo, so it needs its own
+        # scope; the base scope must not silently cover it.
+        self.assertEqual(requirements({"": ACCEPT, **added_scope()}, UPDATE_REPO_NVIDIA),
+                         added_scope()[SCOPE_NVIDIA])
 
 
 class ShippedFilesTests(unittest.TestCase):
@@ -98,7 +105,8 @@ class ShippedFilesTests(unittest.TestCase):
     def test_registries_d_reads_sigstore_attachments_for_the_scope(self) -> None:
         lines = [line for line in (SIGNING / "tuna-os.yaml").read_text().splitlines()
                  if line.strip() and not line.lstrip().startswith("#")]
-        self.assertEqual(lines, ["docker:", f"  {SCOPE}:", "    use-sigstore-attachments: true"])
+        self.assertEqual(lines, ["docker:", f"  {SCOPE}:", "    use-sigstore-attachments: true",
+                                 f"  {SCOPE_NVIDIA}:", "    use-sigstore-attachments: true"])
 
     def test_the_public_key_is_a_real_key(self) -> None:
         # Fails while files/tuna/signing/tuna-os.pub is the placeholder: a
@@ -135,6 +143,12 @@ class UpdateTests(unittest.TestCase):
 
     def test_updates_after_that_need_ohios_signature(self) -> None:
         reqs = requirements(self.new, UPDATE_REPO)
+        self.assertFalse(accepts_unsigned(reqs))
+        self.assertEqual({r["type"] for r in reqs}, {"sigstoreSigned"})
+        self.assertEqual({r["keyPath"] for r in reqs}, {KEY_PATH})
+
+    def test_nvidia_updates_after_that_need_ohios_signature(self) -> None:
+        reqs = requirements(self.new, UPDATE_REPO_NVIDIA)
         self.assertFalse(accepts_unsigned(reqs))
         self.assertEqual({r["type"] for r in reqs}, {"sigstoreSigned"})
         self.assertEqual({r["keyPath"] for r in reqs}, {KEY_PATH})

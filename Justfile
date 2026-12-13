@@ -88,7 +88,7 @@ bst *ARGS:
         "{{bst2_image}}" \
         bash -c 'bst --colors "$@"' -- ${EFFECTIVE_BST_FLAGS} {{ARGS}}
 
-# Generate the Dakota Secure Boot key pair. The certificate is public and
+# Generate the Ohio Secure Boot key pair. The certificate is public and
 # committed; the kernel trusts it for modules, and users enroll it as a MOK.
 # The private key stays in the gitignored files/boot-keys/private/ and goes
 # into the publish CI secret. `just secure-boot-keygen test` makes a
@@ -104,8 +104,8 @@ secure-boot-keygen kind="release":
         exit 1
     fi
     case "{{kind}}" in
-        release) cn="Dakota Secure Boot Signing Key" ;;
-        test) cn="TEST Dakota Secure Boot Signing Key - do not ship" ;;
+        release) cn="Ohio Secure Boot Signing Key" ;;
+        test) cn="TEST Ohio Secure Boot Signing Key - do not ship" ;;
         *) echo "kind must be release or test" >&2; exit 1 ;;
     esac
     conf="$(mktemp)"
@@ -116,8 +116,8 @@ secure-boot-keygen kind="release":
     prompt = no
     x509_extensions = ext
     [dn]
-    O = Project Bluefin
-    OU = Dakota
+    O = TunaOS
+    OU = Ohio
     CN = $cn
     [ext]
     basicConstraints = critical,CA:FALSE
@@ -130,7 +130,7 @@ secure-boot-keygen kind="release":
         -sha256 -nodes -days 36500 -keyout "$key" -out "$cert")
     chmod 644 "$cert"
     openssl x509 -in "$cert" -noout -subject -enddate -fingerprint -sha256
-    echo "Private key: $key (never commit; store it as the DAKOTA_SECURE_BOOT_KEY secret)"
+    echo "Private key: $key (never commit; store it as the OHIO_SECURE_BOOT_KEY secret)"
 
 # Update CI-managed source pins locally; never commit, push, or open a PR.
 [group('dev')]

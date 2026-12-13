@@ -11,8 +11,8 @@ disagrees with this page.
 | `validate.yml` | PRs and merge queue targeting `testing` | `just validate`: the unit tests and the default/NVIDIA BST graphs (the BuildStream graph gate) |
 | `codeql.yml` | PRs and pushes on `testing`, weekly | CodeQL over the Python scripts |
 | `scorecard.yml` | Pushes to `testing`, branch protection changes, weekly | OpenSSF Scorecard, uploaded to code scanning |
-| `vulnerability-scan.yml` | Weekly, manual | Trivy over `ghcr.io/tuna-os/ohio:testing`, uploaded to code scanning |
-| `build-ohio.yml` | Daily, manual | The multi-runner build on tuna-os/bst-ci; publishes and signs `ghcr.io/tuna-os/ohio` |
+| `vulnerability-scan.yml` | Weekly, manual | Trivy over `ghcr.io/tuna-os/ohio:testing` and `ghcr.io/tuna-os/ohio-nvidia:testing`, uploaded to code scanning |
+| `build-ohio.yml` | Daily, manual | The multi-runner build on tuna-os/bst-ci; publishes and signs `ghcr.io/tuna-os/ohio` and `ghcr.io/tuna-os/ohio-nvidia` in lockstep |
 | `build-iso.yml` | After each build, PRs, manual, called by promotion | The live ISO and its boot gate |
 | `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system |
 | `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` by digest after the ISO and install gates |
