@@ -93,3 +93,20 @@ config:
     cat > "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf" <<'EOF'
     d /var/lib/alsa 0755 root root -
     EOF
+  # The udev rule restores each card as it appears, which can precede the
+  # first `alsactl store` (no /var/lib/alsa/asound.state yet) or the creation
+  # of /var/lib/alsa by tmpfiles. alsactl then reports "Cannot open ... for
+  # reading" and exits 2 (-ENOENT) AFTER it has already applied the generic
+  # init for the card, so udev logs a spurious "failed with exit code 2" for
+  # every card, including ones with nothing to restore (pcsp, HDMI codecs).
+  # Treat exactly that exit code as success in the udev rule. Any other exit
+  # code (lock, init or control failures) still fails and stays visible, and
+  # the later alsa-restore.service logs its own errors unchanged.
+  - |
+    cat > "%{install-root}/alsa-restore-rule.sed" <<'EOF'
+    s|RUN+="%{bindir}/alsactl restore \$env{ALSA_CARD_NUMBER}"|RUN+="/bin/sh -c '%{bindir}/alsactl restore $env{ALSA_CARD_NUMBER} \|\| [ $$? -eq 2 ]'"|
+    EOF
+    rule="%{install-root}%{indep-libdir}/udev/rules.d/90-alsa-restore.rules"
+    sed -i -f "%{install-root}/alsa-restore-rule.sed" "${rule}"
+    rm -f "%{install-root}/alsa-restore-rule.sed"
+    grep -q '\[ \$\$? -eq 2 \]' "${rule}"
