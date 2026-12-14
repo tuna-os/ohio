@@ -152,6 +152,7 @@ depends:
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
   - tuna/pam-migrate.bst
+  - tuna/pam-keyring-migrate.bst
 
   - gnome-build-meta.bst:gnomeos-deps/snapd.bst
   # Incus — system container and VM manager.

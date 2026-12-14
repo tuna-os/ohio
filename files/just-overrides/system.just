@@ -471,3 +471,64 @@ migrate-pam action="apply":
             sudo /usr/libexec/ohio-pam-migrate rollback
             ;;
     esac
+
+# Check /etc/pam.d for obsolete pam_gnome_keyring.so references after switching
+[group('System')]
+check-pam-keyring:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x /usr/libexec/ohio-pam-keyring-migrate ]; then
+        echo "ohio-pam-keyring-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    /usr/libexec/ohio-pam-keyring-migrate check
+
+# Review, apply, or roll back pam_gnome_keyring.so PAM migrations
+[group('System')]
+migrate-pam-keyring action="apply":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ACTION={{ quote(action) }}
+    case "$ACTION" in
+        apply|diff|check|rollback) ;;
+        *) echo "action must be apply, diff, check, or rollback" >&2; exit 2 ;;
+    esac
+    if [ ! -x /usr/libexec/ohio-pam-keyring-migrate ]; then
+        echo "ohio-pam-keyring-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    case "$ACTION" in
+        check)
+            exec /usr/libexec/ohio-pam-keyring-migrate check
+            ;;
+        diff)
+            exec /usr/libexec/ohio-pam-keyring-migrate diff
+            ;;
+        apply)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam-keyring apply in a terminal." >&2
+                exit 1
+            fi
+            set +e
+            DIFF_OUT="$(/usr/libexec/ohio-pam-keyring-migrate diff 2>&1)"
+            DIFF_RC=$?
+            set -e
+            printf '%s\n' "$DIFF_OUT"
+            if [ "$DIFF_RC" -ne 0 ]; then
+                exit "$DIFF_RC"
+            fi
+            if ! printf '%s\n' "$DIFF_OUT" | grep -q '^--- '; then
+                exit 0
+            fi
+            gum confirm "Apply this reviewed keyring PAM migration (backup saved under /var/lib/ohio/pam-keyring-backups)?" || exit 0
+            sudo /usr/libexec/ohio-pam-keyring-migrate apply
+            ;;
+        rollback)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam-keyring rollback in a terminal." >&2
+                exit 1
+            fi
+            gum confirm "Restore keyring PAM configuration from the latest backup?" || exit 0
+            sudo /usr/libexec/ohio-pam-keyring-migrate rollback
+            ;;
+    esac

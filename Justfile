@@ -151,6 +151,7 @@ validate:
     python3 -m unittest scripts.test_render_card
     python3 -m unittest scripts.test_image_signing
     python3 -m unittest scripts.test_pam_migrate
+    python3 -m unittest scripts.test_pam_keyring_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
 

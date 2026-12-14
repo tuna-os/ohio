@@ -1,0 +1,19 @@
+[Unit]
+Description=Detect and migrate obsolete pam_gnome_keyring.so PAM references after image switch
+Documentation=https://github.com/tuna-os/ohio/issues/190
+After=local-fs.target
+# Must run before GDM, user sessions, or any general PAM migration check.
+Before=systemd-user-sessions.service
+Before=accounts-daemon.service
+Before=display-manager.service
+Before=gdm.service
+Before=ohio-pam-migrate.service
+ConditionPathExists=/etc/pam.d
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-pam-keyring-migrate boot
+
+[Install]
+WantedBy=multi-user.target
