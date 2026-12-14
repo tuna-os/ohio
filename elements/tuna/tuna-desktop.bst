@@ -3,6 +3,11 @@
 # `main` and bumped by track-bst-sources; the crate list is regenerated from
 # Cargo.lock by `bst source track` (cargo2). The install mirrors the upstream
 # package recipe, packaging/arch/PKGBUILD `package()`.
+#
+# Ohio carries patches in patches/tuna-desktop/:
+# - 0001 hides the app grid while search is active so grid icons and labels
+#   never overlap or intercept search results (tuna-os/ohio#154). Drop once
+#   tuna-os/tuna-desktop ships the fix.
 kind: manual
 
 sources:
@@ -10,6 +15,8 @@ sources:
   url: github:tuna-os/tuna-desktop.git
   track: main
   ref: v1.0.0-beta.4-961-g72cd622fbbc5cb1a415abffe78ff90a2021899c6
+- kind: patch_queue
+  path: patches/tuna-desktop
 - kind: cargo2
   url: crates:crates
   ref:
