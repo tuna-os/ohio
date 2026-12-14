@@ -37,6 +37,8 @@ TRACKED = [
      "review: a go.mod change needs matching go_module pins and files/distrobox/modules.txt"),
     ("bluefin/xdg-terminal-exec.bst", "xdg-terminal-exec", ""),
     ("bluefin/nautilus-python.bst", "nautilus-python", ""),
+    # Ohio: xprop for at-spi2-core's Xwayland hook (#159), xprop-* tags.
+    ("tuna/xprop.bst", "xprop", ""),
     ("gnomeos-deps/bootc.bst", "bootc", "review: core system component"),
     ("core/dnsmasq.bst", "dnsmasq", "review: core system component"),
     ("bluefin/sudo-rs.bst", "sudo-rs", "review: core system component"),
