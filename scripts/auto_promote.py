@@ -2,9 +2,10 @@
 """Decide whether auto-promote-stable.yml dispatches promote-stable.yml.
 
 The decision only selects a candidate. promote-stable.yml still verifies the
-cosign signature, refuses to move :stable backwards, runs the three gates
-(live ISO, plain install, LUKS install) on the candidate digest and only then
-copies it to :stable. See docs/ci.md "Automatic stable promotion".
+cosign signatures on both ohio and ohio-nvidia, refuses to move :stable
+backwards, runs the live ISO, plain install and LUKS install gates on both
+candidate digests and only then copies them to :stable in lockstep. See
+docs/ci.md "Automatic stable promotion".
 
 Rules, in order:
   1. A promote-stable.yml or rollback-stable.yml run that has not finished:
@@ -41,6 +42,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 IMAGE = "ghcr.io/tuna-os/ohio"
+NVIDIA_IMAGE = "ghcr.io/tuna-os/ohio-nvidia"
 REPOSITORY = "tuna-os/ohio"
 MIN_SOAK_HOURS = 12
 MAX_GATE_FAILURES = 2
@@ -128,7 +130,12 @@ def decide(src: Sources, now: dt.datetime, notes: list[str]) -> Decision:
     stable = src.inspect(f"{IMAGE}:stable")
     stable_digest = stable.get("Digest", "") if stable else ""
     stable_rev = (stable or {}).get("Labels", {}).get("org.opencontainers.image.revision", "")
-    notes.append(f"- `:stable`: `{stable_digest or 'none'}` (`{stable_rev or '?'}`)")
+    notes.append(f"- `{IMAGE}:stable`: `{stable_digest or 'none'}` (`{stable_rev or '?'}`)")
+
+    nvidia_stable = src.inspect(f"{NVIDIA_IMAGE}:stable")
+    nvidia_stable_digest = nvidia_stable.get("Digest", "") if nvidia_stable else ""
+    nvidia_stable_rev = (nvidia_stable or {}).get("Labels", {}).get("org.opencontainers.image.revision", "")
+    notes.append(f"- `{NVIDIA_IMAGE}:stable`: `{nvidia_stable_digest or 'none'}` (`{nvidia_stable_rev or '?'}`)")
 
     soak = dt.timedelta(hours=MIN_SOAK_HOURS)
     candidate = None
@@ -156,12 +163,26 @@ def decide(src: Sources, now: dt.datetime, notes: list[str]) -> Decision:
     if not image:
         return Decision("stop", f"{IMAGE}:{sha} does not exist", sha)
     digest = image.get("Digest", "")
-    if digest == stable_digest or sha == stable_rev:
+    nvidia_image = src.inspect(f"{NVIDIA_IMAGE}:{sha}")
+    nvidia_digest = nvidia_image.get("Digest", "") if nvidia_image else ""
+
+    # Before the first lockstep NVIDIA build lands, :stable holds the last
+    # base-only build (which has no ohio-nvidia:<sha>). Treat that as current
+    # rather than stopping every 4 hours on a missing pre-NVIDIA tag.
+    base_is_stable = digest == stable_digest or sha == stable_rev
+    if base_is_stable and (not nvidia_image or nvidia_digest == nvidia_stable_digest):
         return Decision("nothing", f":stable already is {sha} ({digest})", sha, digest)
-    if stable_rev:
+
+    if not nvidia_image:
+        return Decision("stop", f"{NVIDIA_IMAGE}:{sha} does not exist", sha)
+    if stable_rev and sha != stable_rev:
         status = src.compare(stable_rev, sha)
         if status != "ahead":
             return Decision("nothing", f"{sha} is {status} of :stable's {stable_rev}", sha, digest)
+    if nvidia_stable_rev:
+        status = src.compare(nvidia_stable_rev, sha)
+        if status != "ahead":
+            return Decision("nothing", f"{sha} is {status} of {NVIDIA_IMAGE}:stable's {nvidia_stable_rev}", sha, digest)
 
     failed = [r for r in src.runs("promote-stable.yml", "--status", "failure", limit=30)
               if sha in r.get("displayTitle", "")]

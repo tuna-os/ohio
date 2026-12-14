@@ -77,12 +77,13 @@ permissions:
 
 concurrency:
   # A call from promote-stable.yml shares the caller's github.workflow; keep
-  # its two calls (and any channel build) out of each other's way.
-  group: build-iso-${{ github.event.workflow_run.head_branch || github.head_ref || github.ref_name }}-${{ inputs.release_channel || 'testing' }}-${{ inputs.candidate_sha }}
+  # its base/NVIDIA and gate/stable calls out of each other's way.
+  group: build-iso-${{ github.event.workflow_run.head_branch || github.head_ref || github.ref_name }}-${{ inputs.release_channel || 'testing' }}-${{ inputs.candidate_sha }}-${{ inputs.payload_ref }}
   cancel-in-progress: ${{ inputs.candidate_sha == '' }}
 
 env:
   IMAGE: ghcr.io/tuna-os/ohio
+  IMAGE_NVIDIA: ghcr.io/tuna-os/ohio-nvidia
   # The publisher identity build-ohio.yml signs with (sign_final, keyless).
   PUBLISHER_IDENTITY_REGEXP: ^https://github\.com/tuna-os/ohio/\.github/workflows/build-ohio\.yml@refs/heads/testing$
 
@@ -122,8 +123,8 @@ jobs:
           fi
           case "$RELEASE_CHANNEL" in
             stable)
-              if ! [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio@sha256:[0-9a-f]{64}$ ]]; then
-                echo "::error::a stable ISO needs payload_ref pinned to an ohio digest, got '${PAYLOAD_REF}'"
+              if ! [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio(-nvidia)?@sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::a stable ISO needs payload_ref pinned to an ohio or ohio-nvidia digest, got '${PAYLOAD_REF}'"
                 exit 1
               fi ;;
             '') ;;
@@ -167,14 +168,14 @@ jobs:
           [[ "$PINNED" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]]
           # Ohio's own images must carry build-ohio.yml's keyless signature;
           # a foreign candidate ref (dispatch only) is the operator's call.
-          if [[ "$PINNED" == "${IMAGE}@"* ]]; then
+          if [[ "$PINNED" == "${IMAGE}@"* || "$PINNED" == "${IMAGE_NVIDIA}@"* ]]; then
             cosign verify \
               --certificate-identity-regexp "$PUBLISHER_IDENTITY_REGEXP" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               "$PINNED" > /dev/null
             echo "Verified publisher signature on ${PINNED}"
           else
-            echo "::warning::${PINNED} is not ${IMAGE}; publisher signature not checked"
+            echo "::warning::${PINNED} is not ${IMAGE} or ${IMAGE_NVIDIA}; publisher signature not checked"
           fi
           printf '%s\n' "$PINNED" > ohio/payload_ref
           echo "- Payload: \`${PINNED}\`" >> "$GITHUB_STEP_SUMMARY"
@@ -206,19 +207,28 @@ jobs:
         id: iso
         env:
           HEAD_SHA: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.sha }}
+          INPUT_PAYLOAD_REF: ${{ inputs.payload_ref }}
         run: |
+          PRODUCT="ohio"
+          if [[ "${INPUT_PAYLOAD_REF}" =~ ^ghcr\.io/tuna-os/ohio-nvidia(@|:|$) ]]; then
+            PRODUCT="ohio-nvidia"
+          fi
           DATE=$(date -u +%Y%m%d)
           SHA=$(echo "${HEAD_SHA}" | cut -c1-7)
-          echo "dated=ohio-live-${DATE}-${SHA}-${{ github.run_id }}-${{ github.run_attempt }}.iso" >> "$GITHUB_OUTPUT"
-          echo "path=output/ohio-live.iso" >> "$GITHUB_OUTPUT"
+          {
+            echo "product=${PRODUCT}"
+            echo "dated=${PRODUCT}-live-${DATE}-${SHA}-${{ github.run_id }}-${{ github.run_attempt }}.iso"
+            echo "path=output/ohio-live.iso"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Generate SHA256 checksum
         id: checksum
         run: |
           ISO="${{ steps.iso.outputs.path }}"
           DATED="${{ steps.iso.outputs.dated }}"
+          PRODUCT="${{ steps.iso.outputs.product }}"
           sha256sum "$ISO" | sed "s|${ISO}|${DATED}|" | tee "output/${DATED}-CHECKSUM"
-          sha256sum "$ISO" | sed "s|${ISO}|ohio-live-latest.iso|" > "output/ohio-live-latest.iso-CHECKSUM"
+          sha256sum "$ISO" | sed "s|${ISO}|${PRODUCT}-live-latest.iso|" > "output/${PRODUCT}-live-latest.iso-CHECKSUM"
           echo "path=output/${DATED}-CHECKSUM" >> "$GITHUB_OUTPUT"
           echo "name=${DATED}-CHECKSUM" >> "$GITHUB_OUTPUT"
 
@@ -333,7 +343,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: boot-screenshot-ohio
+          name: boot-screenshot-${{ steps.iso.outputs.product }}
           path: screenshot.png
           if-no-files-found: warn
           retention-days: 7
@@ -342,7 +352,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: boot-serial-ohio
+          name: boot-serial-${{ steps.iso.outputs.product }}
           path: /tmp/serial.log
           if-no-files-found: warn
           retention-days: 7

@@ -75,6 +75,17 @@ jobs:
           PAYLOAD_REF: ${{ inputs.payload_ref }}
         run: printf '%s\n' "$PAYLOAD_REF" > ohio/payload_ref
 
+      - name: Determine variant
+        id: variant
+        env:
+          PAYLOAD_REF: ${{ inputs.payload_ref }}
+        run: |
+          if [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio-nvidia(@|:|$) ]]; then
+            echo "suffix=-nvidia" >> "$GITHUB_OUTPUT"
+          else
+            echo "suffix=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Ensure screenshots branch exists
         continue-on-error: true
         env:
@@ -167,7 +178,7 @@ jobs:
             convert "$src_ppm" "$png" 2>/dev/null || return 0
             [[ -f "$png" ]] || return 0
 
-            local path_in_repo="luks-e2e/${RUN_ID}/${{ matrix.installer_channel }}/${label}.png"
+            local path_in_repo="luks-e2e/${RUN_ID}/${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}/${label}.png"
             local existing_sha
             existing_sha=$(gh api "/repos/${REPO}/contents/${path_in_repo}?ref=ci-screenshots" \
               --jq '.sha' 2>/dev/null || echo "")
@@ -280,7 +291,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: luks-e2e-serial-logs-${{ matrix.installer_channel }}
+          name: luks-e2e-serial-logs-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: |
             /tmp/ohio-qemu-live-serial.log
             /tmp/ohio-qemu-installed-serial.log
@@ -294,7 +305,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: luks-e2e-screenshots-${{ matrix.installer_channel }}
+          name: luks-e2e-screenshots-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: |
             /tmp/plymouth.png
             /tmp/live-boot.png

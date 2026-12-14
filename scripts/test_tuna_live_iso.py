@@ -138,6 +138,8 @@ class LiveIsoInvariants(unittest.TestCase):
         # The bundle is made from the ISO before it is kept as an artifact.
         self.assertLess(body.index("- name: Sign ISO"), body.index("- name: Upload ISO as artifact"))
         self.assertLess(body.index("- name: Boot verification"), body.index("- name: Upload ISO as artifact"))
+        self.assertIn("ghcr\\.io/tuna-os/ohio(-nvidia)?@sha256:", body)
+        self.assertIn('"$PINNED" == "${IMAGE_NVIDIA}@"*', body)
 
     def test_iso_signer_requirements_are_hash_pinned(self):
         # build-iso.yml installs the signer in the job that holds the OIDC

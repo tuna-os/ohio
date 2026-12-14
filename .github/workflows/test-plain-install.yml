@@ -96,6 +96,17 @@ jobs:
           PAYLOAD_REF: ${{ inputs.payload_ref }}
         run: printf '%s\n' "$PAYLOAD_REF" > ohio/payload_ref
 
+      - name: Determine variant
+        id: variant
+        env:
+          PAYLOAD_REF: ${{ inputs.payload_ref }}
+        run: |
+          if [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio-nvidia(@|:|$) ]]; then
+            echo "suffix=-nvidia" >> "$GITHUB_OUTPUT"
+          else
+            echo "suffix=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Ensure screenshots branch exists
         continue-on-error: true
         env:
@@ -219,7 +230,7 @@ jobs:
           convert /tmp/plain-screenshot-final.ppm /tmp/plain-final-boot.png 2>/dev/null || true
           [[ -f /tmp/plain-final-boot.png ]] || exit 0
 
-          PATH_IN_REPO="plain-e2e/${RUN_ID}/${{ matrix.installer_channel }}/final-boot.png"
+          PATH_IN_REPO="plain-e2e/${RUN_ID}/${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}/final-boot.png"
           EXISTING_SHA=$(gh api "/repos/${REPO}/contents/${PATH_IN_REPO}?ref=ci-screenshots" \
             --jq '.sha' 2>/dev/null || echo "")
 
@@ -247,7 +258,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-desktop-${{ matrix.installer_channel }}
+          name: plain-e2e-desktop-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: |
             output/desktop-wallpaper.png
             output/desktop-fastfetch.png
@@ -310,7 +321,7 @@ jobs:
         if: always() && steps.system_proof.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-system-proof-${{ matrix.installer_channel }}
+          name: plain-e2e-system-proof-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: output/system-proof.log
           if-no-files-found: ignore
           retention-days: 14
@@ -394,7 +405,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-serial-logs-${{ matrix.installer_channel }}
+          name: plain-e2e-serial-logs-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: |
             /tmp/ohio-qemu-plain-live-serial.log
             /tmp/ohio-qemu-plain-installed-serial.log
@@ -405,7 +416,7 @@ jobs:
         if: always() && steps.speech.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-speech-${{ matrix.installer_channel }}
+          name: plain-e2e-speech-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: output/speech/
           if-no-files-found: ignore
           retention-days: 14

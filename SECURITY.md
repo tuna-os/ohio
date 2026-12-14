@@ -2,9 +2,10 @@
 
 ## Supported Versions
 
-The `stable` tag on `ghcr.io/tuna-os/ohio` is the supported release, and
-`testing` is the daily build that feeds it. Older builds identified by their
-date or commit SHA are not actively maintained for security updates.
+The `stable` tag on `ghcr.io/tuna-os/ohio` and `ghcr.io/tuna-os/ohio-nvidia` is
+the supported release, and `testing` is the daily build that feeds it. Older
+builds identified by their date or commit SHA are not actively maintained for
+security updates.
 
 ## Reporting a Vulnerability
 
@@ -38,11 +39,11 @@ We credit reporters in release notes unless you prefer to remain anonymous.
 
 ## Supply Chain Security
 
-`build-ohio.yml` signs each published image digest twice with Sigstore/cosign:
-with a keyless OIDC signature, and with Ohio's key
+`build-ohio.yml` signs each published image digest (`ohio` and `ohio-nvidia`)
+twice with Sigstore/cosign: with a keyless OIDC signature, and with Ohio's key
 (`files/tuna/signing/tuna-os.pub`). Installed systems accept an update only
-when it has the key signature. `promote-stable.yml` moves `stable` only to a
-digest that carries both signatures and copies it by digest, so the same
+when it has the key signature. `promote-stable.yml` moves `stable` only when
+both digests carry both signatures and copies each by digest, so the same
 signatures cover `stable`.
 
 The commands below need cosign 3.0 or later. cosign 2.x does not find the

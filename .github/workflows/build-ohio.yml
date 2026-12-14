@@ -29,9 +29,8 @@ name: Build Ohio (Multi-Runner)
 # certificate in files/boot-keys/modules/linux-module-cert.crt is still
 # Dakota's — an Ohio keypair (see `just secure-boot-keygen`) and its
 # certificate must land first, or the signing pass fails on the key/cert
-# mismatch check. Promotion and rollback stay base-only until Phase 2
-# extends them to the variant together, so ohio-nvidia is :testing-only
-# until then.
+# mismatch check. Promotion and rollback (promote-stable.yml,
+# rollback-stable.yml) move both images together in lockstep.
 
 on:
   schedule:

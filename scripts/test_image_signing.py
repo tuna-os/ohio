@@ -90,6 +90,11 @@ class PolicyScopeTests(unittest.TestCase):
         self.assertIn('IMAGE_REF="ostree-image-signed:docker://${SIBLING_IMAGE%/*}/${IMAGE_NAME}"',
                       OS_RELEASE.read_text())
         self.assertIn("os-release-repo: ohio\n", (ROOT / "elements/oci/os-release.bst").read_text())
+        nvidia_os_release = (ROOT / "elements/bluefin-nvidia/os-release.bst").read_text()
+        self.assertIn("os-release-repo: ohio-nvidia\n", nvidia_os_release)
+        self.assertIn("os-release-repo: ohio-nvidia-gaming\n", nvidia_os_release)
+        self.assertIn("image-repo: ohio-nvidia\n",
+                      (ROOT / "elements/oci/bluefin-nvidia-base.bst").read_text())
         branding = (ROOT / "files/branding/generated/branding.env").read_text()
         self.assertIn(f"SIBLING_IMAGE={UPDATE_REPO}\n", branding)
         self.assertEqual(requirements({"": ACCEPT, **added_scope()}, UPDATE_REPO), added_scope()[SCOPE])
@@ -226,8 +231,9 @@ class StreamSwitcherTests(unittest.TestCase):
     def assert_checked_by_ohios_key(self, ref: str) -> None:
         repo, _, tag = ref.rpartition(":")
         self.assertIn(tag, ("stable", "testing"), ref)
+        self.assertIn(repo, (SCOPE, SCOPE_NVIDIA), ref)
         reqs = requirements({"": ACCEPT, **added_scope()}, repo)
-        self.assertEqual(reqs, added_scope()[SCOPE], f"{ref} is outside the signed scope")
+        self.assertEqual(reqs, added_scope()[repo], f"{ref} is outside the signed scope")
 
     def test_an_ohio_machine_switches_to_another_ohio_stream(self) -> None:
         status, calls, output = self.run_helper(
@@ -235,6 +241,19 @@ class StreamSwitcherTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertEqual(self.switches(calls), ["ghcr.io/tuna-os/ohio:testing"])
         self.assertRegex(output, r"Current image: ghcr\.io/tuna-os/ohio:stable\r?\n")
+
+    def test_an_ohio_nvidia_machine_switches_within_ohio_nvidia_streams(self) -> None:
+        for booted, target, expected in (
+            ("ghcr.io/tuna-os/ohio-nvidia:stable", "testing", "ghcr.io/tuna-os/ohio-nvidia:testing"),
+            ("ghcr.io/tuna-os/ohio-nvidia:testing", "stable", "ghcr.io/tuna-os/ohio-nvidia:stable"),
+            ("ghcr.io/tuna-os/ohio-nvidia:branch-fix", "stable", "ghcr.io/tuna-os/ohio-nvidia:stable"),
+        ):
+            with self.subTest(booted=booted, target=target):
+                status, calls, output = self.run_helper(booted, ["Switch stream", target, "yes", "no"])
+                self.assertEqual(status, 0, output)
+                targets = self.switches(calls)
+                self.assertEqual(targets, [expected])
+                self.assert_checked_by_ohios_key(targets[0])
 
     def test_every_stream_on_offer_is_one_the_policy_checks(self) -> None:
         # From a ref the helper does not know (a branch image, another

@@ -20,10 +20,12 @@ WORKFLOWS = ROOT / ".github/workflows"
 PROMOTE = WORKFLOWS / "promote-stable.yml"
 ROLLBACK = WORKFLOWS / "rollback-stable.yml"
 IMAGE = "ghcr.io/tuna-os/ohio"
+IMAGE_NVIDIA = "ghcr.io/tuna-os/ohio-nvidia"
 IDENTITY = "https://github.com/tuna-os/ohio/.github/workflows/build-ohio.yml@refs/heads/testing"
 SHA = "a" * 40
 OLD_SHA = "b" * 40
 DIGEST = "sha256:" + "1" * 64
+NVIDIA_DIGEST = "sha256:" + "2" * 64
 OTHER_DIGEST = "sha256:" + "f" * 64
 
 STUB = textwrap.dedent('''\
@@ -36,11 +38,12 @@ STUB = textwrap.dedent('''\
     s = json.loads(state.read_text())
     if tool == "skopeo" and args[:2] == ["inspect", "--no-tags"]:
         ref = args[-1].removeprefix("docker://")
-        tag = ref.rsplit(":", 1)[1]
-        if tag not in s["tags"]:
+        repo, tag = ref.rsplit(":", 1)
+        tags = s["nvidia_tags"] if (repo.endswith("/ohio-nvidia") and "nvidia_tags" in s) else s["tags"]
+        if tag not in tags:
             print("manifest unknown", file=sys.stderr)
             sys.exit(1)
-        digest, revision = s["tags"][tag]
+        digest, revision = tags[tag]
         if "--format" in args:
             print(digest)
         else:
@@ -48,13 +51,21 @@ STUB = textwrap.dedent('''\
             print(json.dumps({"Digest": digest, "Labels": labels}))
     elif tool == "skopeo" and args[:1] == ["copy"]:
         # Record where the tag now points, so the step's own check sees it.
-        landed = s.get("copy_lands") or args[-2].rsplit("@", 1)[1]
-        s["tags"][args[-1].rsplit(":", 1)[1]] = [landed, ""]
+        dst_repo, dst_tag = args[-1].removeprefix("docker://").rsplit(":", 1)
+        is_nvidia = dst_repo.endswith("/ohio-nvidia")
+        land_key = "copy_lands_nvidia" if (is_nvidia and "copy_lands_nvidia" in s) else "copy_lands"
+        landed = s.get(land_key) or args[-2].rsplit("@", 1)[1]
+        tags = s["nvidia_tags"] if (is_nvidia and "nvidia_tags" in s) else s["tags"]
+        tags[dst_tag] = [landed, ""]
         state.write_text(json.dumps(s))
     elif tool == "cosign" and "--key" in args:
-        sys.exit(0 if s.get("key_signed", True) else 1)
+        is_nvidia = "/ohio-nvidia@" in args[-1]
+        key = "nvidia_key_signed" if (is_nvidia and "nvidia_key_signed" in s) else "key_signed"
+        sys.exit(0 if s.get(key, True) else 1)
     elif tool == "cosign":
-        sys.exit(0 if s.get("signed", True) else 1)
+        is_nvidia = "/ohio-nvidia@" in args[-1]
+        key = "nvidia_signed" if (is_nvidia and "nvidia_signed" in s) else "signed"
+        sys.exit(0 if s.get(key, True) else 1)
     elif tool == "gh" and args[:2] == ["run", "list"]:
         print("\\n".join(f"{r['id']} {r['sha']}" for r in s["runs"]))
     elif tool == "gh" and args[:2] == ["run", "view"]:
@@ -118,30 +129,51 @@ class VerifyTests(StepTests):
         for workflow in (PROMOTE, ROLLBACK):
             env = workflow_env(workflow.read_text())
             self.assertEqual(env["IMAGE"], IMAGE)
+            self.assertEqual(env["IMAGE_NVIDIA"], IMAGE_NVIDIA)
             self.assertEqual(env["COSIGN_IDENTITY"], IDENTITY)
 
     def test_verifies_the_exact_identity_on_the_digest(self):
         result, calls, output = self.run_step(
-            ROLLBACK, self.NAME, {"tags": {SHA: [DIGEST, SHA]}}, SHA=SHA)
+            ROLLBACK, self.NAME,
+            {"tags": {SHA: [DIGEST, SHA]}, "nvidia_tags": {SHA: [NVIDIA_DIGEST, SHA]}},
+            SHA=SHA)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(output, f"digest={DIGEST}\n")
-        self.assertEqual(calls[-1], [
+        self.assertEqual(output, f"digest={DIGEST}\ndigest_nvidia={NVIDIA_DIGEST}\n")
+        self.assertEqual(calls[-3], [
             "cosign", "verify",
             "--certificate-identity", IDENTITY,
             "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
             "--certificate-github-workflow-sha", SHA,
             f"{IMAGE}@{DIGEST}"])
+        self.assertEqual(calls[-1], [
+            "cosign", "verify",
+            "--certificate-identity", IDENTITY,
+            "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
+            "--certificate-github-workflow-sha", SHA,
+            f"{IMAGE_NVIDIA}@{NVIDIA_DIGEST}"])
 
     def test_unsigned_digest_is_refused(self):
         result, _, output = self.run_step(
             ROLLBACK, self.NAME, {"tags": {SHA: [DIGEST, SHA]}, "signed": False}, SHA=SHA)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output, "")
+        result, _, output = self.run_step(
+            ROLLBACK, self.NAME,
+            {"tags": {SHA: [DIGEST, SHA]}, "nvidia_tags": {SHA: [NVIDIA_DIGEST, SHA]},
+             "nvidia_signed": False},
+            SHA=SHA)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"digest={DIGEST}\n", output)
+        self.assertNotIn("digest_nvidia=", output)
 
     def test_missing_tag_and_bad_sha_are_refused(self):
         result, _, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}}, SHA=SHA)
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"::error::{IMAGE}:{SHA} not found", result.stdout)
+        result, _, _ = self.run_step(
+            ROLLBACK, self.NAME, {"tags": {SHA: [DIGEST, SHA]}, "nvidia_tags": {}}, SHA=SHA)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"::error::{IMAGE_NVIDIA}:{SHA} not found", result.stdout)
         result, calls, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}}, SHA="main")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, [])
@@ -154,8 +186,9 @@ class KeySignatureTests(StepTests):
     KEY_PATH = "repos/tuna-os/ohio/contents/files/tuna/signing/tuna-os.pub?ref=testing"
 
     def check(self, workflow, **scenario):
-        result, calls, _ = self.run_step(workflow, self.NAME, {"tags": {}, **scenario}, DIGEST=DIGEST,
-                                         ON_MISSING=self.mode(workflow))
+        result, calls, _ = self.run_step(
+            workflow, self.NAME, {"tags": {}, **scenario},
+            DIGEST=DIGEST, DIGEST_NVIDIA=NVIDIA_DIGEST, ON_MISSING=self.mode(workflow))
         return result, calls
 
     @staticmethod
@@ -173,10 +206,15 @@ class KeySignatureTests(StepTests):
             self.assertEqual(calls[1][:3], ["cosign", "verify", "--key"])
             # The legacy .sig attachment containers/image reads, not the keyless bundle.
             self.assertEqual(calls[1][4:], ["--new-bundle-format=false", f"{IMAGE}@{DIGEST}"])
+            self.assertEqual(calls[2][:3], ["cosign", "verify", "--key"])
+            self.assertEqual(calls[2][4:], ["--new-bundle-format=false", f"{IMAGE_NVIDIA}@{NVIDIA_DIGEST}"])
 
     def test_promotion_refuses_a_digest_installed_systems_would_refuse(self):
         self.assertEqual(self.mode(PROMOTE), "fail")
         result, _ = self.check(PROMOTE, key_signed=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("::error::", result.stdout)
+        result, _ = self.check(PROMOTE, nvidia_key_signed=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::", result.stdout)
 
@@ -209,29 +247,40 @@ class CopyTests(StepTests):
     def test_copies_by_digest_and_checks_each_tag(self):
         for workflow, dated in ((PROMOTE, "stable-2"), (ROLLBACK, "stable-rollback-2")):
             with self.subTest(workflow=workflow.name):
-                result, calls, _ = self.run_step(workflow, self.NAME, {"tags": {}},
-                                                 SHA=SHA, DIGEST=DIGEST)
+                result, calls, _ = self.run_step(
+                    workflow, self.NAME, {"tags": {}, "nvidia_tags": {}},
+                    SHA=SHA, DIGEST=DIGEST, DIGEST_NVIDIA=NVIDIA_DIGEST)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 copies = [c for c in calls if c[1] == "copy"]
-                self.assertEqual(len(copies), 2)
-                for copy in copies:
+                self.assertEqual(len(copies), 4)
+                for copy in copies[:2]:
                     self.assertEqual(copy[:5], ["skopeo", "copy", "--preserve-digests", "--all",
                                                 f"docker://{IMAGE}@{DIGEST}"])
+                for copy in copies[2:]:
+                    self.assertEqual(copy[:5], ["skopeo", "copy", "--preserve-digests", "--all",
+                                                f"docker://{IMAGE_NVIDIA}@{NVIDIA_DIGEST}"])
                 self.assertEqual(copies[0][5], f"docker://{IMAGE}:stable")
                 self.assertTrue(copies[1][5].startswith(f"docker://{IMAGE}:{dated}"), copies[1])
+                self.assertEqual(copies[2][5], f"docker://{IMAGE_NVIDIA}:stable")
+                self.assertTrue(copies[3][5].startswith(f"docker://{IMAGE_NVIDIA}:{dated}"), copies[3])
 
     def test_tag_that_lands_on_another_digest_fails(self):
         for workflow in (PROMOTE, ROLLBACK):
             with self.subTest(workflow=workflow.name):
                 result, _, _ = self.run_step(workflow, self.NAME,
-                                             {"tags": {}, "copy_lands": OTHER_DIGEST},
-                                             SHA=SHA, DIGEST=DIGEST)
+                                             {"tags": {}, "nvidia_tags": {}, "copy_lands": OTHER_DIGEST},
+                                             SHA=SHA, DIGEST=DIGEST, DIGEST_NVIDIA=NVIDIA_DIGEST)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(f"::error::{IMAGE}:stable is {OTHER_DIGEST}", result.stdout)
+                result, _, _ = self.run_step(workflow, self.NAME,
+                                             {"tags": {}, "nvidia_tags": {}, "copy_lands_nvidia": OTHER_DIGEST},
+                                             SHA=SHA, DIGEST=DIGEST, DIGEST_NVIDIA=NVIDIA_DIGEST)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"::error::{IMAGE_NVIDIA}:stable is {OTHER_DIGEST}", result.stdout)
 
     def test_bad_inputs_move_nothing(self):
-        result, calls, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}},
-                                         SHA=SHA, DIGEST="sha256:short")
+        result, calls, _ = self.run_step(ROLLBACK, self.NAME, {"tags": {}, "nvidia_tags": {}},
+                                         SHA=SHA, DIGEST="sha256:short", DIGEST_NVIDIA=NVIDIA_DIGEST)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, [])
 
@@ -271,16 +320,19 @@ class SelectTests(StepTests):
 class BackwardsTests(StepTests):
     NAME = "Refuse to move stable backwards"
 
-    def check(self, compare, stable=(DIGEST, OLD_SHA)):
+    def check(self, compare, stable=(DIGEST, OLD_SHA), nvidia_stable=(NVIDIA_DIGEST, OLD_SHA)):
         tags = {"stable": list(stable)} if stable else {}
+        nvidia_tags = {"stable": list(nvidia_stable)} if nvidia_stable else {}
         return self.run_step(PROMOTE, self.NAME,
-                             {"tags": tags, "compare": {f"{OLD_SHA}...{SHA}": compare}},
+                             {"tags": tags, "nvidia_tags": nvidia_tags,
+                              "compare": {f"{OLD_SHA}...{SHA}": compare}},
                              SHA=SHA, GH_TOKEN="x")
 
     def test_forward_or_first_promotion_passes(self):
         for compare in ("ahead", "identical"):
             self.assertEqual(self.check(compare)[0].returncode, 0)
-        self.assertEqual(self.check("diverged", stable=None)[0].returncode, 0)
+        self.assertEqual(self.check("ahead", nvidia_stable=None)[0].returncode, 0)
+        self.assertEqual(self.check("diverged", stable=None, nvidia_stable=None)[0].returncode, 0)
 
     def test_older_candidate_or_unlabelled_stable_fails(self):
         for compare in ("behind", "diverged"):
@@ -288,6 +340,7 @@ class BackwardsTests(StepTests):
             self.assertEqual(result.returncode, 1)
             self.assertIn("Use rollback-stable.yml", result.stdout)
         self.assertEqual(self.check("ahead", stable=(DIGEST, ""))[0].returncode, 1)
+        self.assertEqual(self.check("ahead", nvidia_stable=(NVIDIA_DIGEST, ""))[0].returncode, 1)
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -305,6 +358,13 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("    if: ${{ !inputs.dry_run }}\n", text)
             self.assertNotIn("actions/checkout", text)
             self.assertEqual(text.count("packages: write"), 1)
+
+    def test_promote_gates_and_stable_isos_cover_both_variants_in_lockstep(self):
+        text = PROMOTE.read_text()
+        self.assertIn("needs: [candidate, iso, iso-nvidia, plain, plain-nvidia, luks, luks-nvidia]", text)
+        for job in ("iso-nvidia:", "plain-nvidia:", "luks-nvidia:", "stable-iso-nvidia:"):
+            self.assertIn(f"\n  {job}\n", text)
+        self.assertIn("payload_ref: ghcr.io/tuna-os/ohio-nvidia@${{ needs.candidate.outputs.digest_nvidia }}", text)
 
     def test_security_policy_names_ohio_and_its_signing_identities(self):
         # The policy came from Dakota and sent reports and signature checks to
