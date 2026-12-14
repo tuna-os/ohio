@@ -1,0 +1,1 @@
+Added `/usr/libexec/ohio-pam-keyring-migrate`, `ohio-pam-keyring-migrate.service`, and `ujust check-pam-keyring` / `ujust migrate-pam-keyring` to detect retained `pam_gnome_keyring.so` PAM rules after switching to Ohio and surgically remove non-enforcing duplicates when `pam_oo7.so` is already configured, with checksummed backup and rollback.

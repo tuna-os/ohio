@@ -125,11 +125,23 @@ fi
 
 echo "pam_oo7"
 grep -q 'pam_oo7.so' /etc/pam.d/gdm-password && ok "gdm-password runs pam_oo7" || fail "gdm-password has no pam_oo7"
+! grep -q 'pam_gnome_keyring.so' /etc/pam.d/gdm-password && ok "gdm-password has no pam_gnome_keyring" || fail "gdm-password still references pam_gnome_keyring"
+if [ -e /etc/pam.d/gdm-autologin ]; then
+    grep -q 'pam_oo7.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin runs pam_oo7" || fail "gdm-autologin has no pam_oo7"
+    ! grep -q 'pam_gnome_keyring.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin has no pam_gnome_keyring" || fail "gdm-autologin still references pam_gnome_keyring"
+fi
 since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-password "$USER_NAME" "$PASSWORD" | sed 's/^/    | /'
 [ "${PIPESTATUS[0]}" = 0 ] && ok "gdm-password authenticated $USER_NAME" || fail "gdm-password did not authenticate $USER_NAME"
 sleep 2
+keyring_faults=$(journal | grep -E 'pam_gnome_keyring\.so' || true)
+if [ -n "$keyring_faults" ]; then
+    fail "pam_gnome_keyring errors reported in this boot's journal:"
+    printf '%s\n' "$keyring_faults" | sed 's/^/    | /'
+else
+    ok "no pam_gnome_keyring errors in this boot's journal"
+fi
 leak=$(journal | grep -E 'PAM_AUTHTOK|authentication token of length|password of length|old=[0-9]+ bytes' || true)
 if [ -n "$leak" ]; then
     fail "the journal mentions the password:"
@@ -138,6 +150,25 @@ else
     ok "no PAM_AUTHTOK or password length in this boot's journal"
 fi
 sudo -n journalctl --since "$since" --no-pager -o cat | grep -i oo7 | sed 's/^/    | /' || true
+if [ ! -x /usr/libexec/ohio-pam-keyring-migrate ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-pam-keyring-migrate"
+    else
+        fail "/usr/libexec/ohio-pam-keyring-migrate is not installed"
+    fi
+else
+    if /usr/libexec/ohio-pam-keyring-migrate check; then
+        ok "ohio-pam-keyring-migrate check passed on live /etc/pam.d"
+    else
+        fail "ohio-pam-keyring-migrate check reported obsolete pam_gnome_keyring.so references"
+    fi
+    kmig_state=$(systemctl is-failed ohio-pam-keyring-migrate.service 2>/dev/null || true)
+    if [ "$kmig_state" != "failed" ]; then
+        ok "ohio-pam-keyring-migrate.service state is ${kmig_state:-inactive}"
+    else
+        fail "ohio-pam-keyring-migrate.service is failed"
+    fi
+fi
 
 echo "Fonts"
 for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwaita Mono"; do
