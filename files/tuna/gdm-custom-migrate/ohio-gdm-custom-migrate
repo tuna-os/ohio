@@ -159,7 +159,7 @@ def copy_metadata(source: Path, info: os.stat_result, target: Path) -> None:
             continue
 
 
-def atomic_write(target: Path, text: str, mode: int | None = None) -> None:
+def atomic_write(target: Path, text: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     tmp = Path(tmp_name)
@@ -168,8 +168,9 @@ def atomic_write(target: Path, text: str, mode: int | None = None) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
+        # Literal mode (not a caller-supplied mask) so CodeQL's
+        # overly-permissive-chmod query sees the exact permissions.
+        os.chmod(tmp, 0o644)
         os.replace(tmp, target)
         try:
             dir_fd = os.open(target.parent, os.O_RDONLY)
@@ -223,7 +224,7 @@ def reconcile(root: Path, dry_run: bool = False, check: bool = False) -> int:
         return 0
 
     if existing is None:
-        atomic_write(custom, updated, 0o644)
+        atomic_write(custom, updated)
     else:
         source_stat = custom.stat()
         # Preserve the original file's metadata and security context on the
