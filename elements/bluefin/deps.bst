@@ -21,6 +21,9 @@ depends:
   - bluefin/brew-tarball.bst
   # GeoClue's agent, LocalSearch and default fonts in Tuna's session.
   - tuna/session-integration.bst
+  # Disable seatd.service so libseat uses systemd-logind instead of starting
+  # an unused seatd daemon without a seat group.
+  - tuna/seatd-preset.bst
   # GNOME Shell's and Mutter's schemas and Settings' shortcut lists, which
   # Tuna Desktop honours without GNOME Shell.
   - tuna/gnome-keybinding-schemas.bst

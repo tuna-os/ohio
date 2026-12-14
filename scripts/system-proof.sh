@@ -215,6 +215,23 @@ else
     fi
 fi
 
+echo "seatd"
+if [ ! -e /usr/lib/systemd/system-preset/80-seatd.preset ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates 80-seatd.preset"
+    else
+        fail "/usr/lib/systemd/system-preset/80-seatd.preset is not installed"
+    fi
+else
+    enabled=$(systemctl is-enabled seatd.service 2>/dev/null || true)
+    if [ "$enabled" = disabled ]; then ok "seatd.service is disabled"; else fail "seatd.service is $enabled"; fi
+    if systemctl is-failed --quiet seatd.service; then
+        fail "seatd.service is failed"
+    else
+        ok "seatd.service is not failed"
+    fi
+fi
+
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
 GUEST

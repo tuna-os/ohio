@@ -662,5 +662,18 @@ class TilingCompatibilityTests(unittest.TestCase):
         self.assertNotEqual(self.check_metadata(["51"], uuid="wrong@example.com"), 0)
 
 
+class SeatdPresetTests(unittest.TestCase):
+    """tuna/seatd-preset.bst: disable seatd.service so libseat uses logind (#156)."""
+
+    def test_seatd_preset_disables_service_and_is_in_the_image(self) -> None:
+        element = (ROOT / "elements/tuna/seatd-preset.bst").read_text()
+        self.assertIn("core/sandbox-tools.bst", element)
+        self.assertIn("freedesktop-sdk.bst:public-stacks/runtime-minimal.bst", element)
+        self.assertIn('%{indep-libdir}/systemd/system-preset/80-seatd.preset"', element)
+        self.assertIn("disable seatd.service", element)
+        self.assertNotIn("enable seatd.service", element)
+        self.assertIn("  - tuna/seatd-preset.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
