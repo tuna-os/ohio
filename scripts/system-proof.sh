@@ -139,6 +139,37 @@ else
 fi
 sudo -n journalctl --since "$since" --no-pager -o cat | grep -i oo7 | sed 's/^/    | /' || true
 
+echo "PAM modules"
+pam_faults=$(journal | grep -E 'PAM unable to dlopen|PAM adding faulty module' || true)
+if [ -n "$pam_faults" ]; then
+    fail "faulty PAM module(s) reported this boot:"
+    printf '%s\n' "$pam_faults" | sed 's/^/    | /'
+else
+    ok "no faulty PAM module errors in this boot's journal"
+fi
+for svc in gdm-password gdm-autologin; do
+    [ -e "/etc/pam.d/${svc}" ] && ok "/etc/pam.d/${svc} present" || fail "/etc/pam.d/${svc} missing"
+done
+if [ ! -x /usr/libexec/ohio-pam-migrate ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-pam-migrate"
+    else
+        fail "/usr/libexec/ohio-pam-migrate is not installed"
+    fi
+else
+    if /usr/libexec/ohio-pam-migrate check; then
+        ok "ohio-pam-migrate check passed on live /etc/pam.d"
+    else
+        fail "ohio-pam-migrate check reported incompatible PAM configuration"
+    fi
+    mig_state=$(systemctl is-failed ohio-pam-migrate.service 2>/dev/null || true)
+    if [ "$mig_state" != "failed" ]; then
+        ok "ohio-pam-migrate.service state is ${mig_state:-inactive}"
+    else
+        fail "ohio-pam-migrate.service is failed"
+    fi
+fi
+
 echo "Fonts"
 for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwaita Mono"; do
     generic=${pair%%:*}; want=${pair#*:}

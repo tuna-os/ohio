@@ -410,3 +410,64 @@ mount-drive:
     sudo systemctl daemon-reload
     sudo systemctl enable --now "$UNIT_NAME"
     echo "Mounted $DEVICE at $MOUNTPOINT and enabled on boot."
+
+# Check /etc/pam.d for missing PAM modules (such as stale pam_lastlog.so after switching)
+[group('System')]
+check-pam:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x /usr/libexec/ohio-pam-migrate ]; then
+        echo "ohio-pam-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    /usr/libexec/ohio-pam-migrate check
+
+# Review, apply, or roll back PAM stale session module migrations
+[group('System')]
+migrate-pam action="apply":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ACTION={{ quote(action) }}
+    case "$ACTION" in
+        apply|diff|check|rollback) ;;
+        *) echo "action must be apply, diff, check, or rollback" >&2; exit 2 ;;
+    esac
+    if [ ! -x /usr/libexec/ohio-pam-migrate ]; then
+        echo "ohio-pam-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    case "$ACTION" in
+        check)
+            exec /usr/libexec/ohio-pam-migrate check
+            ;;
+        diff)
+            exec /usr/libexec/ohio-pam-migrate diff
+            ;;
+        apply)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam apply in a terminal." >&2
+                exit 1
+            fi
+            set +e
+            DIFF_OUT="$(/usr/libexec/ohio-pam-migrate diff 2>&1)"
+            DIFF_RC=$?
+            set -e
+            printf '%s\n' "$DIFF_OUT"
+            if [ "$DIFF_RC" -ne 0 ]; then
+                exit "$DIFF_RC"
+            fi
+            if ! printf '%s\n' "$DIFF_OUT" | grep -q '^--- '; then
+                exit 0
+            fi
+            gum confirm "Apply this reviewed PAM migration (backup saved under /var/lib/ohio/pam-backups)?" || exit 0
+            sudo /usr/libexec/ohio-pam-migrate apply
+            ;;
+        rollback)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam rollback in a terminal." >&2
+                exit 1
+            fi
+            gum confirm "Restore PAM configuration from the latest backup?" || exit 0
+            sudo /usr/libexec/ohio-pam-migrate rollback
+            ;;
+    esac
