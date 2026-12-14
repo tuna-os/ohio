@@ -75,7 +75,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@985748a266b8554c0d9cfe24f41637f1850d5c42  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -141,7 +141,7 @@ jobs:
   # elements (driver, modules) are extra work. build_final restores both
   # CAS sets and builds both targets in one session.
   multirunner-nvidia:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@985748a266b8554c0d9cfe24f41637f1850d5c42  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -210,11 +210,15 @@ jobs:
 
       # tuna-os/bst-ci#187: the per-element cache first, for each variant.
       # A variant whose planned elements all pull needs no stage archives.
+      # The elements this job builds itself (bst-ci#197: single_owner's
+      # peeled sinks, such as oci/bluefin-base.bst) don't count as missing.
       - name: Pull the element cache
         id: element_cache
         env:
           ELEMENT_KEYS: ${{ needs.multirunner.outputs.element_keys }}
           ELEMENT_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.element_keys }}
+          FINAL_KEYS: ${{ needs.multirunner.outputs.final_element_keys }}
+          FINAL_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.final_element_keys }}
         run: |
           set -euo pipefail
           BST_CI_COMMIT=$(sed -n 's/^BST_CI_COMMIT=//p' scripts/cas-restore-stream.sh)
@@ -229,9 +233,9 @@ jobs:
           mkdir -p ~/.cache/buildstream
           for variant in base nvidia; do
             if [ "$variant" = base ]; then
-              KEYS="$ELEMENT_KEYS"; NAME="$IMAGE_NAME"
+              KEYS="$ELEMENT_KEYS"; FINAL="$FINAL_KEYS"; NAME="$IMAGE_NAME"
             else
-              KEYS="$ELEMENT_KEYS_NVIDIA"; NAME="$NVIDIA_IMAGE_NAME"
+              KEYS="$ELEMENT_KEYS_NVIDIA"; FINAL="$FINAL_KEYS_NVIDIA"; NAME="$NVIDIA_IMAGE_NAME"
             fi
             if [ -z "$KEYS" ]; then echo "no element keys for ${variant}"; continue; fi
             tr ' ' '\n' <<<"$KEYS" > "$RUNNER_TEMP/plan-keys-${variant}.txt"
@@ -239,7 +243,12 @@ jobs:
             echo "base_${variant}=$base" >> "$GITHUB_OUTPUT"
             python3 "$dir/scripts/element_cache.py" pull ~/.cache/buildstream "$base" \
               --plan-keys "$RUNNER_TEMP/plan-keys-${variant}.txt" --missing "$RUNNER_TEMP/missing-${variant}.txt"
-            if [ ! -s "$RUNNER_TEMP/missing-${variant}.txt" ]; then
+            tr ' ' '\n' <<<"$FINAL" | sed -n 's/^[^=]*=//p' > "$RUNNER_TEMP/final-keys-${variant}.txt"
+            grep -vxF -f "$RUNNER_TEMP/final-keys-${variant}.txt" "$RUNNER_TEMP/missing-${variant}.txt" \
+              > "$RUNNER_TEMP/needed-${variant}.txt" || true
+            echo "${variant}: $(wc -l < "$RUNNER_TEMP/needed-${variant}.txt") missing that a build job makes:"
+            grep -F -f "$RUNNER_TEMP/needed-${variant}.txt" "$RUNNER_TEMP/plan-keys-${variant}.txt" | cut -d= -f1 || true
+            if [ ! -s "$RUNNER_TEMP/needed-${variant}.txt" ]; then
               echo "complete_${variant}=true" >> "$GITHUB_OUTPUT"
             fi
           done
