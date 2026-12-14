@@ -1,0 +1,15 @@
+[Unit]
+Description=Clean up carried-over NVIDIA configuration when booted without NVIDIA drivers
+Documentation=https://github.com/tuna-os/ohio/issues/155
+DefaultDependencies=no
+After=systemd-remount-fs.service ostree-remount.service
+Before=systemd-modules-load.service systemd-udev-trigger.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-nvidia-migrate boot
+
+[Install]
+WantedBy=sysinit.target
