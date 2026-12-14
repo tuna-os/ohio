@@ -160,6 +160,12 @@ config:
       exit 1
     fi
 
+    # Mirror the image's canonical Bazaar files under /usr/share/ohio/bazaar
+    # so ohio-bazaar-migrate (tuna/bazaar.bst) can reconcile inherited
+    # /etc/bazaar files after a bootc switch or upgrade.
+    install -d "%{install-root}%{datadir}/ohio/bazaar"
+    cp -a "%{install-root}%{sysconfdir}/bazaar/." "%{install-root}%{datadir}/ohio/bazaar/"
+
     # policy.json requires ghcr.io/tuna-os/ohio to be signed by this key
     # (0007-policy-tuna-os-ohio-sigstore.patch). A wrong or missing key stops
     # updates on every machine, so refuse to build without a real PEM key.
