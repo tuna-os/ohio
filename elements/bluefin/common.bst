@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-157-g52951ecb736cc6991d410197343b352a13f11357
+  ref: v2026.11-159-g0b0653b1942d92728981896cd13137c46780118d
 # 0002-ghostty-dual-theme is gone: common's Ghostty profile follows the
 # GNOME Dark/Light style itself now.
 # 0003-uwelcome-interactive-only is gone: common guards uwelcome on an
