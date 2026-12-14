@@ -75,7 +75,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@985748a266b8554c0d9cfe24f41637f1850d5c42  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -128,6 +128,11 @@ jobs:
       # core only what two chunks share and spreads the rest out
       # (tuna-os/bst-ci#155).
       plan_strategy: single_owner
+      # tuna-os/bst-ci#187: keep each planned element as its own GHCR
+      # artifact (bst-cache-<image>:<key>), so build_final pulls only what
+      # it needs instead of every stage archive (brussels #414: final job
+      # 57 -> 36 min).
+      element_cache: true
 
   # The NVIDIA closure, planned the same way under its own cache namespace
   # (cache-ohio-nvidia-*). The two invocations run in parallel and share
@@ -136,7 +141,7 @@ jobs:
   # elements (driver, modules) are extra work. build_final restores both
   # CAS sets and builds both targets in one session.
   multirunner-nvidia:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@985748a266b8554c0d9cfe24f41637f1850d5c42  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -166,6 +171,7 @@ jobs:
       cas_shards: '8'
       plan_from_remotes: true
       plan_strategy: single_owner
+      element_cache: true
 
   build_final:
     needs: [multirunner, multirunner-nvidia]
@@ -202,8 +208,47 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # tuna-os/bst-ci#187: the per-element cache first, for each variant.
+      # A variant whose planned elements all pull needs no stage archives.
+      - name: Pull the element cache
+        id: element_cache
+        env:
+          ELEMENT_KEYS: ${{ needs.multirunner.outputs.element_keys }}
+          ELEMENT_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.element_keys }}
+        run: |
+          set -euo pipefail
+          BST_CI_COMMIT=$(sed -n 's/^BST_CI_COMMIT=//p' scripts/cas-restore-stream.sh)
+          dir="${HOME}/.cache/bst-ci/restore-${BST_CI_COMMIT}"
+          if [ ! -f "$dir/scripts/element_cache.py" ]; then
+            rm -rf "$dir"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 https://github.com/tuna-os/bst-ci "$BST_CI_COMMIT"
+            git -C "$dir" checkout -q FETCH_HEAD
+          fi
+          echo "script=$dir/scripts/element_cache.py" >> "$GITHUB_OUTPUT"
+          mkdir -p ~/.cache/buildstream
+          for variant in base nvidia; do
+            if [ "$variant" = base ]; then
+              KEYS="$ELEMENT_KEYS"; NAME="$IMAGE_NAME"
+            else
+              KEYS="$ELEMENT_KEYS_NVIDIA"; NAME="$NVIDIA_IMAGE_NAME"
+            fi
+            if [ -z "$KEYS" ]; then echo "no element keys for ${variant}"; continue; fi
+            tr ' ' '\n' <<<"$KEYS" > "$RUNNER_TEMP/plan-keys-${variant}.txt"
+            base=$(python3 "$dir/scripts/element_cache.py" ref "$GITHUB_REPOSITORY" "$NAME" "")
+            echo "base_${variant}=$base" >> "$GITHUB_OUTPUT"
+            python3 "$dir/scripts/element_cache.py" pull ~/.cache/buildstream "$base" \
+              --plan-keys "$RUNNER_TEMP/plan-keys-${variant}.txt" --missing "$RUNNER_TEMP/missing-${variant}.txt"
+            if [ ! -s "$RUNNER_TEMP/missing-${variant}.txt" ]; then
+              echo "complete_${variant}=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          df -h /; du -sh ~/.cache/buildstream
+
       - name: Restore the core and chunk CAS
         env:
+          COMPLETE_BASE: ${{ steps.element_cache.outputs.complete_base }}
+          COMPLETE_NVIDIA: ${{ steps.element_cache.outputs.complete_nvidia }}
           MATRIX_KEYS: ${{ needs.multirunner.outputs.matrix_keys }}
           CACHE_KEYS: ${{ needs.multirunner.outputs.cache_keys }}
           # The core archive's tag: its cache key when an earlier run built
@@ -218,6 +263,11 @@ jobs:
           # Restore both variants' CAS into the one local cache build_final
           # builds from: the base namespace, then the NVIDIA namespace.
           for variant in base nvidia; do
+            if { [ "$variant" = base ] && [ "$COMPLETE_BASE" = true ]; } \
+               || { [ "$variant" = nvidia ] && [ "$COMPLETE_NVIDIA" = true ]; }; then
+              echo "element cache has every planned ${variant} element; no stage archives"
+              continue
+            fi
             if [ "$variant" = base ]; then
               BASE="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}"
               KEYS="$MATRIX_KEYS"
@@ -241,6 +291,26 @@ jobs:
               fi
               df -h /
             done
+          done
+
+      # Push the planned elements the cache does not have yet, mostly ones
+      # from stages that GHCR already had, so no job built them this run.
+      # This runs before the Secure Boot key is written, so nothing pushed
+      # can come from a build that had the key (tuna-os/bst-ci#187).
+      - name: Fill the element cache
+        if: steps.element_cache.outputs.script != '' && github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          SCRIPT: ${{ steps.element_cache.outputs.script }}
+          BASE_BASE: ${{ steps.element_cache.outputs.base_base }}
+          BASE_NVIDIA: ${{ steps.element_cache.outputs.base_nvidia }}
+        run: |
+          for variant in base nvidia; do
+            if [ "$variant" = base ]; then REF="$BASE_BASE"; else REF="$BASE_NVIDIA"; fi
+            KEYS="$RUNNER_TEMP/plan-keys-${variant}.txt"
+            if [ -z "$REF" ] || [ ! -s "$KEYS" ]; then continue; fi
+            python3 "$SCRIPT" push ~/.cache/buildstream "$REF" --plan-keys "$KEYS" --own-keys "$KEYS" \
+              || echo "::warning::element cache fill failed for ${variant}"
           done
 
       - name: Capture build timestamp
