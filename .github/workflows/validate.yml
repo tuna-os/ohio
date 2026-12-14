@@ -16,6 +16,9 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: read
     timeout-minutes: 30
     concurrency:
       group: validate-${{ github.ref }}
@@ -48,3 +51,31 @@ jobs:
 
       - name: Validate repository, workflows, tests, and element graphs
         run: just validate
+
+      # `bst show` applies the junctions' patch queues, but not a patch queue
+      # that a junction patch adds to an element inside the junction:
+      # gnome-build-meta's oo7-pam patch broke twice when a bump moved oo7
+      # (#128, #143) and failed only in the nightly build. Fetching an
+      # element's sources applies its patches, so fetch every patched element
+      # whose .bst, patches or junction this pull request changes
+      # (scripts/patched_sources.py). An unrelated pull request fetches nothing.
+      - name: Apply the patches a junction or source bump touches
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if changed=$(gh pr diff "$PR" --repo "$REPO" --name-only); then
+            mapfile -t elements < <(printf '%s\n' "$changed" | python3 scripts/patched_sources.py)
+          else
+            echo "::warning::could not list the changed files; fetching every patched element"
+            mapfile -t elements < <(python3 scripts/patched_sources.py --all </dev/null)
+          fi
+          if [ "${#elements[@]}" -eq 0 ]; then
+            echo "No patched element is affected by this pull request."
+            exit 0
+          fi
+          printf 'Applying the patches of %s\n' "${elements[@]}"
+          just bst source fetch --deps none "${elements[@]}"

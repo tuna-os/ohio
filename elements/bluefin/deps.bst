@@ -21,6 +21,8 @@ depends:
   - bluefin/brew-tarball.bst
   # GeoClue's agent, LocalSearch and default fonts in Tuna's session.
   - tuna/session-integration.bst
+  # xprop for at-spi2-core's Xwayland hook, which publishes AT_SPI_BUS (#159).
+  - tuna/xprop.bst
   # GNOME Shell's and Mutter's schemas and Settings' shortcut lists, which
   # Tuna Desktop honours without GNOME Shell.
   - tuna/gnome-keybinding-schemas.bst
