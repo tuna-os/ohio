@@ -760,7 +760,7 @@ def apply_plans(root: Path, plans: list[FilePlan], backup_base: Path) -> dict[st
     # Phase 1: persist and fsync all backups before touching /etc/pam.d.
     for plan in plans:
         backup_file = backup_dir / plan.service
-        _atomic_write_bytes(backup_file, plan.original_text.encode("utf-8"), plan.mode)
+        _atomic_write_bytes(backup_file, plan.original_text.encode("utf-8"), 0o600)
         manifest_files.append(
             {
                 "service": plan.service,
@@ -841,7 +841,7 @@ def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None)
 
 def _write_status(status_path: Path, payload: dict[str, Any]) -> None:
     try:
-        _atomic_write_bytes(status_path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"), 0o644)
+        _atomic_write_bytes(status_path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"), 0o600)
     except OSError as exc:
         print(f"ohio-pam-migrate: note: could not write status file {status_path}: {exc}", file=sys.stderr)
 

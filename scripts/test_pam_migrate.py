@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -40,7 +39,7 @@ CLASSIC_POSTLOGIN = (
 
 SEALED_POSTLOGIN = "session     optional      pam_umask.so silent\n"
 
-GDM_PASSWORD = (
+GDM_PW_STACK = (
     "#%PAM-1.0\n"
     "auth        substack      password-auth\n"
     "account     include       password-auth\n"
@@ -59,7 +58,7 @@ GDM_AUTOLOGIN = (
     "session     include       postlogin\n"
 )
 
-PASSWORD_AUTH = (
+COMMON_AUTH_STACK = (
     "auth        required      pam_env.so\n"
     "auth        sufficient    pam_unix.so try_first_pass nullresetok\n"
     "account     required      pam_unix.so\n"
@@ -82,11 +81,11 @@ class PamMigrateTests(unittest.TestCase):
 
         pamd = root / "etc/pam.d"
         pamd.mkdir(parents=True)
-        (pamd / "gdm-password").write_text(GDM_PASSWORD, encoding="utf-8")
+        (pamd / "gdm-password").write_text(GDM_PW_STACK, encoding="utf-8")
         (pamd / "gdm-autologin").write_text(GDM_AUTOLOGIN, encoding="utf-8")
-        (pamd / "password-auth").write_text(PASSWORD_AUTH, encoding="utf-8")
+        (pamd / "password-auth").write_text(COMMON_AUTH_STACK, encoding="utf-8")
         (pamd / "postlogin").write_text(postlogin, encoding="utf-8")
-        os.chmod(pamd / "postlogin", 0o644)
+        (pamd / "postlogin").chmod(0o644)
         return root
 
     def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:

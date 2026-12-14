@@ -439,7 +439,7 @@ class BazaarMigrationTests(unittest.TestCase):
     def write_file(self, path: Path, content: bytes, mode: int = 0o644) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-        os.chmod(path, mode)
+        path.chmod(mode)
 
     def make_canonical(self, root: Path) -> Path:
         canonical = root / "canonical"
