@@ -24,12 +24,10 @@ name: Build Ohio (Multi-Runner)
 # OHIO_SECURE_BOOT_KEY secret, the signed-modules elements are built locally
 # with BUILD_SECURE_BOOT_SIGNING=true (never in a job that pushes), and both
 # images are composed, exported, chunkified, linted, pushed and signed
-# together. The key must be provisioned before this workflow can run green:
-# the key-write step fails closed when the secret is missing, and the
-# certificate in files/boot-keys/modules/linux-module-cert.crt is still
-# Dakota's — an Ohio keypair (see `just secure-boot-keygen`) and its
-# certificate must land first, or the signing pass fails on the key/cert
-# mismatch check. Promotion and rollback stay base-only until Phase 2
+# together. The key-write step fails closed when the secret is missing, and
+# the signing pass fails when the key does not match the Ohio certificate in
+# files/boot-keys/modules/linux-module-cert.crt (`just secure-boot-keygen`
+# makes both). Promotion and rollback stay base-only until Phase 2
 # extends them to the variant together, so ohio-nvidia is :testing-only
 # until then.
 
@@ -251,12 +249,10 @@ jobs:
       # stay local and push-free like Dakota's publish: build_final's
       # buildstream-ci.conf pushes to no remote and runs no remote
       # execution. Never sign in the multirunner jobs, which push their CAS.
-      # The key must be provisioned before this workflow can run green: the
-      # step fails closed when the OHIO_SECURE_BOOT_KEY secret is missing,
-      # and the certificate in files/boot-keys/modules/linux-module-cert.crt
-      # is still Dakota's — an Ohio keypair (see `just secure-boot-keygen`)
-      # and its certificate must land first, or the signing pass fails on
-      # the key/cert mismatch check in files/boot-keys/sign.sh.
+      # The step fails closed when the OHIO_SECURE_BOOT_KEY secret is
+      # missing. The secret must match the Ohio certificate in
+      # files/boot-keys/modules/linux-module-cert.crt, or the signing pass
+      # fails on the key/cert check in files/boot-keys/sign.sh.
       - name: Write Secure Boot signing key
         env:
           OHIO_SECURE_BOOT_KEY: ${{ secrets.OHIO_SECURE_BOOT_KEY }}
