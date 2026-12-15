@@ -107,6 +107,30 @@ class CheckDesktopEntriesTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("dbus-bad-exec.desktop", errors[0])
 
+    def test_nodisplay_entry_without_exec_passes(self) -> None:
+        # QEMU's upstream ui/qemu.desktop: an icon and app id, nothing to run.
+        _make_desktop(
+            self.root,
+            "usr/share/applications/qemu.desktop",
+            "[Desktop Entry]\nVersion=1.0\nName=QEMU\nIcon=qemu\nType=Application\n"
+            "Terminal=false\nNoDisplay=true\n",
+        )
+        _make_desktop(
+            self.root,
+            "usr/share/applications/nodisplay-bad-exec.desktop",
+            "[Desktop Entry]\nType=Application\nNoDisplay=true\nExec=missing\n",
+        )
+        _make_desktop(
+            self.root,
+            "usr/share/applications/shown-no-exec.desktop",
+            "[Desktop Entry]\nType=Application\nName=Shown\n",
+        )
+        checked, errors = checker.check_root(self.root)
+        self.assertEqual(checked, 3)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any("nodisplay-bad-exec.desktop" in e for e in errors))
+        self.assertTrue(any("shown-no-exec.desktop" in e for e in errors))
+
     def test_desktop_actions_and_env_wrapper_are_checked(self) -> None:
         _make_exec(self.root, "usr/bin/env")
         _make_exec(self.root, "usr/bin/xdg-open")
