@@ -53,6 +53,16 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertFalse((ROOT / "elements/bluefin/wallpapers.bst").exists())
         self.assertFalse((ROOT / "files/wallpaper-month").exists())
 
+    def test_stale_bluefin_wallpaper_timer_and_keyring_launchers_are_neutralised(self):
+        text = element("tuna/branding.bst")
+        for unit in ("bluefin-dynamic-wallpaper.timer", "bluefin-dynamic-wallpaper.service"):
+            self.assertIn(unit, text)
+        self.assertIn("ln -sf /dev/null", text)
+        for launcher in ("gnome-keyring-secrets", "gnome-keyring-pkcs11"):
+            self.assertIn(launcher, text)
+            desktop = (BRANDING / f"{launcher}.desktop").read_text()
+            self.assertIn("\nHidden=true\n", desktop)
+
     def test_wallpaper_is_tunaos_albacore_art_pinned_by_its_record_checksum(self):
         text = element("tuna/branding.bst")
         self.assertEqual(text.count("- kind: remote"), 1)

@@ -44,6 +44,23 @@ config:
       "%{install-root}%{datadir}/glib-2.0/schemas/zz2-ohio-branding.gschema.override"
 
   - |
+    # Ohio ships no monthly Bluefin wallpaper XML and no gnome-keyring-daemon
+    # (oo7 provides the Secret Service). Migrated accounts keep the inherited
+    # Bluefin wallpaper timer enabled, and migrated /etc keeps the keyring
+    # launchers, so each login logged a failed unit and generator errors.
+    # Mask the units and hide the launchers. A user-edited /etc copy of a
+    # launcher survives the ostree /etc merge, and a custom wallpaper is
+    # never touched.
+    install -d "%{install-root}%{sysconfdir}/systemd/user"
+    for unit in bluefin-dynamic-wallpaper.timer bluefin-dynamic-wallpaper.service; do
+      ln -sf /dev/null "%{install-root}%{sysconfdir}/systemd/user/$unit"
+    done
+    for launcher in gnome-keyring-secrets gnome-keyring-pkcs11; do
+      install -Dm644 "$launcher.desktop" \
+        "%{install-root}%{sysconfdir}/xdg/autostart/$launcher.desktop"
+    done
+
+  - |
     # tunaos.toml's: fastfetch and its lettermark, /etc/issue, the GNOME
     # accent, identity.env, the project logo under os-release LOGO and the
     # runtime check with its boot unit. The splash selection
