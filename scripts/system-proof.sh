@@ -315,6 +315,64 @@ else
     fi
 fi
 
+echo "Tuna extensions"
+# Ohio enables Valent, CommandMenu and BudsLink by default
+# (files/tuna-extensions/zz3-tuna-extensions.gschema.override). A fresh
+# account keeps those defaults after one-shot GNOME migration without
+# BrokenPipe errors from discarded processes.
+if [ ! -e /usr/share/glib-2.0/schemas/zz3-tuna-extensions.gschema.override ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates Tuna extension defaults"
+    else
+        fail "files/tuna-extensions/zz3-tuna-extensions.gschema.override is not installed"
+    fi
+else
+    migrated=$(gsettings get org.tuna.shell.extensions gnome-migrated)
+    if [ "$migrated" = true ]; then ok "gnome-migrated = true"; else fail "gnome-migrated = $migrated"; fi
+    enabled=$(gsettings get org.tuna.shell.extensions enabled-extensions)
+    for ext in org.tuna.extensions.Valent org.tuna.extensions.CommandMenu org.tuna.extensions.BudsLink; do
+        if printf '%s\n' "$enabled" | grep -q "'$ext'"; then
+            ok "enabled-extensions includes $ext"
+        else
+            fail "enabled-extensions missing $ext ($enabled)"
+        fi
+    done
+    ext_report=""
+    for _ in $(seq 1 15); do
+        ext_json=$(busctl --user --json=short call org.tuna.Shell.Extensions \
+            /org/tuna/Shell/Extensions org.tuna.Shell.Extensions List 2>/dev/null || true)
+        if [ -n "$ext_json" ]; then
+            ext_report=$(printf '%s' "$ext_json" | python3 -I -c '
+import json, sys
+want = {"org.tuna.extensions.Valent", "org.tuna.extensions.CommandMenu", "org.tuna.extensions.BudsLink"}
+rows = json.loads(json.loads(sys.stdin.read())["data"][0])
+by_id = {r.get("id"): r for r in rows if isinstance(r, dict)}
+missing = sorted(want - by_id.keys())
+disabled = sorted(k for k in want & by_id.keys() if not by_id[k].get("enabled"))
+failed = sorted("{}:{}".format(k, by_id[k].get("state")) for k in want & by_id.keys() if by_id[k].get("state") == "failed")
+if not missing and not disabled and not failed:
+    print("OK")
+else:
+    print(f"missing={missing} disabled={disabled} failed={failed}")
+' 2>/dev/null || true)
+            [ "$ext_report" = "OK" ] && break
+        fi
+        sleep 2
+    done
+    if [ "$ext_report" = "OK" ]; then
+        ok "org.tuna.Shell.Extensions.List reports Valent, CommandMenu and BudsLink enabled"
+    else
+        fail "org.tuna.Shell.Extensions.List check failed: ${ext_report:-no reply}"
+    fi
+    pipes=$(journal | grep -E 'tuna-ext-.*BrokenPipe' || true)
+    if [ -n "$pipes" ]; then
+        fail "extension process logged BrokenPipe:"
+        printf '%s\n' "$pipes" | sed 's/^/    | /'
+    else
+        ok "no BrokenPipe errors from tuna-ext-* in this boot's journal"
+    fi
+fi
+
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
 GUEST

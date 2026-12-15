@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Tuna Desktop patches carried by Ohio (tuna/tuna-desktop.bst).
 
-Ohio currently carries none: 0001 (hide the app grid while search is
-active, tuna-os/ohio#154) shipped upstream as tuna-os/tuna-desktop#1844.
-When a patch is added again, patches/tuna-desktop/ and the element's
-patch_queue source come back together and these tests check both.
+patches/tuna-desktop/ and the element's patch_queue source come and go
+together; these tests check both, and each patch's own contract.
 """
 
 from pathlib import Path
@@ -39,6 +37,17 @@ class TunaDesktopPatchTests(unittest.TestCase):
                 patch.name,
             )
             self.assertRegex(text, r"\nExit: ", patch.name)
+
+    def test_extension_migration_settles_before_watching_or_reloading(self) -> None:
+        text = "".join(p.read_text() for p in self.patches())
+        for symbol in (
+            "fn start_watching_and_reload(",
+            "fn should_reload_on_key(",
+            "fn apply_gnome_migration(",
+            "fn migration_ignores_bookkeeping_key_and_updates_list_before_flag(",
+            "fn migration_without_user_gnome_selection_preserves_image_defaults(",
+        ):
+            self.assertIn(symbol, text)
 
 
 if __name__ == "__main__":
