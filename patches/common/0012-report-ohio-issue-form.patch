@@ -45,7 +45,7 @@ index ec094e2..005c80e 100644
 -Comment=Report a bug, crash, freeze or error to Bluefin with a reviewed system report
 -Exec=/home/linuxbrew/.linuxbrew/bin/bluefin-report-wrapper
 +Comment=Report a bug, crash, freeze or error in Ohio on its issue form
-+Exec=xdg-open https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml
++Exec=xdg-open "https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"
  Icon=io.projectbluefin.Report
  Terminal=false
  Categories=Utility;X-GNOME-Utilities;GTK;
