@@ -155,6 +155,7 @@ validate:
     python3 -m unittest scripts.test_flatpak_remote_migrate
     python3 -m unittest scripts.test_mimeapps_migrate
     python3 -m unittest scripts.test_nvidia_migrate
+    python3 -m unittest scripts.test_cas_restore_stream
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
 
