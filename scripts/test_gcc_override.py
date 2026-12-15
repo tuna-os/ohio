@@ -48,6 +48,23 @@ class GccOverrideTests(unittest.TestCase):
         self.assertTrue(re.search(r'^-.*C_\("Online Account", "Other"\), NULL \};$', text, re.M))
         self.assertTrue(re.search(r"^\+ +provider_name = goa_provider_get_provider_name \(provider, NULL\);$", text, re.M))
 
+    def test_power_panel_watches_power_profiles_asynchronously(self) -> None:
+        # Avoid 25 s main-thread freeze when Power Profiles activation stalls (ohio#153).
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("panels/power/cc-power-panel.c", text)
+        self.assertRegex(
+            text,
+            re.compile(r'^\+.*g_bus_watch_name \(G_BUS_TYPE_SYSTEM, "org\.freedesktop\.UPower\.PowerProfiles"', re.M),
+        )
+        self.assertRegex(
+            text,
+            re.compile(r"^\+.*g_dbus_proxy_new \(connection, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START", re.M),
+        )
+        self.assertRegex(
+            text,
+            re.compile(r"^-.*cc_object_storage_create_dbus_proxy_sync \(", re.M),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
