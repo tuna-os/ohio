@@ -98,7 +98,7 @@ class MimeappsMigrationTests(unittest.TestCase):
         ]
         return subprocess.run(args, capture_output=True, text=True, check=False)
 
-    def write_file(self, path: Path, content: bytes, mode: int = 0o644) -> None:
+    def write_file(self, path: Path, content: bytes, mode: int = 0o600) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
         os.chmod(path, mode)
