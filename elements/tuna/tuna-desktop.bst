@@ -2823,7 +2823,9 @@ config:
 
   install-commands:
   - |
-    for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+    # tuna-desktop retired the tuna-shell-host binary (840a415a); its crate
+    # still builds tuna-ibus-bridge, so -p tuna-shell-host stays above.
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
       install -Dm0755 "target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
   - install -Dm0644 share/wayland-sessions/tuna.desktop "%{install-root}%{datadir}/wayland-sessions/tuna.desktop"
