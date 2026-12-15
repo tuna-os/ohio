@@ -178,6 +178,7 @@ class MimeappsMigrationTests(unittest.TestCase):
             for mime_type in (*FIVE_BAZAAR_MIME_TYPES, "application/vnd.flatpak.ref"):
                 self.assertEqual(defaults[mime_type], BAZAAR_DESKTOP)
 
+            self.assertEqual(state.stat().st_mode & 0o777, 0o600)
             saved = json.loads(state.read_text(encoding="utf-8"))
             self.assertEqual(saved["conflicts"], {})
             self.assertEqual(
