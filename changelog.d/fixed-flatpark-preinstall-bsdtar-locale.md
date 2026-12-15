@@ -1,0 +1,1 @@
+First-boot installs of FlatPark apps (Compass, Tables, Letters, Decks) no longer log `bsdtar: Failed to set default locale` on systems with a regional locale the Flatpak runtimes lack, such as English with Danish formats; the preinstall service now unpacks under C.UTF-8 and the desktop locale is unchanged.

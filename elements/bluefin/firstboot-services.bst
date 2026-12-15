@@ -19,4 +19,5 @@ config:
   - install -d "%{install-root}/usr/lib/systemd/system/multi-user.target.wants"
   - ln -sf ../ublue-boot-timeout.service "%{install-root}/usr/lib/systemd/system/multi-user.target.wants/ublue-boot-timeout.service"
   - install -Dm644 "flatpak-preinstall.service.d/condition-check.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/condition-check.conf"
+  - install -Dm644 "flatpak-preinstall.service.d/archive-locale.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/archive-locale.conf"
   - "%{install-extra}"

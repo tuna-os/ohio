@@ -78,6 +78,16 @@ class FlatpakPreinstallTests(unittest.TestCase):
         status, _ = self.run_condition(255)
         self.assertEqual(status, 255)
 
+    def test_archive_extraction_uses_a_locale_every_runtime_has(self) -> None:
+        # bsdtar in FlatPark's apply_extra inherits this service's locale
+        # (tuna-os/ohio#189); scope C.UTF-8 to the service, not the desktop.
+        dropin = CONDITION.with_name("archive-locale.conf")
+        lines = dropin.read_text().splitlines()
+        self.assertIn("[Service]", lines)
+        self.assertEqual([l for l in lines if l.startswith("Environment=")], ["Environment=LC_ALL=C.UTF-8"])
+        element = (ROOT / "elements/bluefin/firstboot-services.bst").read_text()
+        self.assertIn("flatpak-preinstall.service.d/archive-locale.conf", element)
+
 
 class DesktopDefaultsTests(unittest.TestCase):
     def enabled_extensions(self) -> list[str]:
