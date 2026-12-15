@@ -230,10 +230,15 @@ config:
         [ -f "$bin" ] && install -Dm755 "$bin" "$BINDIR/$bin" || true
     done
 
-    # nvidia-settings desktop file and icon
+    # nvidia-settings desktop file and icon. NVIDIA's installer fills in
+    # the __UTILS_PATH__ and __PIXMAP_PATH__ placeholders; do the same.
     if [ -f nvidia-settings.desktop ]; then
-        install -Dm644 nvidia-settings.desktop \
-            "%{install-root}/usr/share/applications/nvidia-settings.desktop"
+        install -d "%{install-root}/usr/share/applications"
+        sed -e 's|__UTILS_PATH__|/usr/bin|g' \
+            -e 's|__PIXMAP_PATH__|/usr/share/pixmaps|g' \
+            nvidia-settings.desktop \
+            > "%{install-root}/usr/share/applications/nvidia-settings.desktop"
+        chmod 644 "%{install-root}/usr/share/applications/nvidia-settings.desktop"
     fi
     if [ -f nvidia-settings.png ]; then
         install -Dm644 nvidia-settings.png \
