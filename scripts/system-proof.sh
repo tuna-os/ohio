@@ -201,6 +201,27 @@ else
     fi
 fi
 
+echo "NVIDIA migration"
+if [ ! -x /usr/libexec/ohio-nvidia-migrate ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-nvidia-migrate"
+    else
+        fail "/usr/libexec/ohio-nvidia-migrate is not installed"
+    fi
+else
+    if /usr/libexec/ohio-nvidia-migrate check; then
+        ok "ohio-nvidia-migrate check passed"
+    else
+        fail "ohio-nvidia-migrate check reported leftover NVIDIA configuration"
+    fi
+    nvmig_state=$(systemctl is-failed ohio-nvidia-migrate.service 2>/dev/null || true)
+    if [ "$nvmig_state" != "failed" ]; then
+        ok "ohio-nvidia-migrate.service state is ${nvmig_state:-inactive}"
+    else
+        fail "ohio-nvidia-migrate.service is failed"
+    fi
+fi
+
 echo "Fonts"
 for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwaita Mono"; do
     generic=${pair%%:*}; want=${pair#*:}

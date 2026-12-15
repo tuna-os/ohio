@@ -158,6 +158,7 @@ depends:
   - tuna/pam-keyring-migrate.bst
   - tuna/flatpak-remote-migrate.bst
   - tuna/mimeapps-migrate.bst
+  - tuna/nvidia-migrate.bst
 
   - gnome-build-meta.bst:gnomeos-deps/snapd.bst
   # Incus — system container and VM manager.
