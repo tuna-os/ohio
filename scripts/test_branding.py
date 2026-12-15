@@ -89,14 +89,18 @@ class BrandingSourceTests(unittest.TestCase):
         keybindings = (ROOT / "files/dconf/06-dakota-keybindings").read_text()
         self.assertEqual(keybindings.count("command='/usr/bin/xdg-terminal-exec'"), 2)
 
-    def test_blueshell_windows_and_launchers_carry_its_app_id(self):
+    def test_blueshell_is_a_preinstalled_flatpak_not_built_into_the_image(self):
         install = element("tuna/blueshell.bst")
-        self.assertIn("Exec=ghostty --class=org.tunaos.blueshell ", install)
-        self.assertIn("'Open in Blueshell'", install)
-        self.assertIn("NoDisplay=true", install)
-        self.assertIn("rm -f \"%{install-root}%{datadir}\"/icons/hicolor/*/apps/com.mitchellh.ghostty.*",
-                      install)
-        self.assertRegex(install, r"\n    url: github_files:tuna-os/blueshell/archive/[0-9a-f]{40}\.tar\.gz\n")
+        self.assertIn("  path: files/tuna/blueshell\n", install)
+        self.assertIn("org.tunaos.blueshell.preinstall", install)
+        self.assertIn("'/usr/bin/flatpak', 'run', 'org.tunaos.blueshell'", install)
+        self.assertIn("nautilus-python/extensions/ghostty.py", install)
+        self.assertNotIn("github_files:tuna-os/blueshell/archive", install)
+        self.assertNotIn("zig build", install)
+        preinstall = (ROOT / "files/tuna/blueshell/org.tunaos.blueshell.preinstall").read_text()
+        self.assertIn("[Flatpak Preinstall org.tunaos.blueshell]", preinstall)
+        self.assertIn("Branch=stable", preinstall)
+        self.assertIn("FlatPark", preinstall)
 
     def test_fastfetch_is_tunaos_layout_without_bluefin_aliases(self):
         env = branding_env()

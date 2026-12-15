@@ -35,7 +35,7 @@ config:
 
     # Install dconf distro keyfile with correct command* keys (fixes: projectbluefin/dakota#228)
 
-    # Override bluefin-common's ptyxis keybindings with xdg-terminal-exec (Ghostty in dakota)
+    # Override bluefin-common's ptyxis keybindings with xdg-terminal-exec (the Blueshell Flatpak in Ohio)
     install -Dm644 06-dakota-keybindings \
       "%{install-root}%{sysconfdir}/dconf/db/distro.d/06-dakota-keybindings"
     # Extension defaults that must go through the dconf db (bundled schemas

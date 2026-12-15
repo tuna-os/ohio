@@ -1,0 +1,13 @@
+# Blueshell (tuna-os/blueshell), the container-native terminal, installed
+# once on first boot by flatpak-preinstall.service (bluefin/firstboot-services.bst)
+# from FlatPark, the GPG-signed remote the image already carries
+# (/usr/share/flatpak/remotes.d/flatpark.flatpakrepo, from
+# projectbluefin/common). FlatPark publishes org.tunaos.blueshell on stable;
+# no other configured remote has this id. Ohio does not build Ghostty or
+# Blueshell into the image: the Flatpak is the one terminal, so it is also
+# what xdg-terminal-exec, the dock, Ctrl+Alt+T and Ctrl+Alt+Return launch.
+# A person who uninstalls it keeps it uninstalled: flatpak preinstall never
+# puts back an app that was removed.
+[Flatpak Preinstall org.tunaos.blueshell]
+Branch=stable
+IsRuntime=false

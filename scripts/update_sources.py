@@ -198,11 +198,8 @@ PINNED = {
                        "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
                          "a new wallpaper is a branding decision",
-    "tuna/blueshell.bst": "Blueshell's last release predates its app id: a bump picks a "
-                          "ptyxis-port commit whose CI passed, then "
-                          "files/scripts/generate_blueshell_sources.py re-pins its Zig graph",
-    "tuna/blueshell-zig.bst": "moves only with tuna/blueshell.bst, through "
-                              "files/scripts/generate_blueshell_sources.py",
+    "tuna/blueshell-zig.bst": "moves only with the Blueshell source tooling; no native "
+                              "Blueshell build is wired into Ohio any more",
     "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "
                     "(patches/gtk); rebase the patches and move the release with each junction bump",
     "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
