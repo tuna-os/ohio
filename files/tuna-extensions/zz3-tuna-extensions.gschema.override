@@ -5,12 +5,14 @@
 #
 # Tuna extensions (out-of-process ports). Dakota's default GSConnect is
 # Valent here (owner decision): Valent's Flatpak is preinstalled and its
-# tile is on. Tailscale, Sync Folder Toggle
+# tile is on. Tailscale is on as well, the one exception to Dakota's set
+# (owner decision, #235): it shows nothing without a running tailscaled,
+# so it costs machines without Tailscale nothing. Sync Folder Toggle
 # and Power Status Color stay opt-in, as in Dakota. Only a GNOME
 # enabled-extensions list the user set carries over; this image default
 # never counts as the user's choice.
 [org.tuna.shell.extensions]
-enabled-extensions=['org.tuna.extensions.Valent', 'org.tuna.extensions.CommandMenu', 'org.tuna.extensions.BudsLink']
+enabled-extensions=['org.tuna.extensions.Valent', 'org.tuna.extensions.CommandMenu', 'org.tuna.extensions.BudsLink', 'org.tuna.extensions.Tailscale']
 
 # Built into Tuna's shell, off unless an image or the user turns them on.
 # Caffeine (caffeine@patapon.info): the Quick Settings toggle.
