@@ -88,7 +88,7 @@ bst *ARGS:
         "{{bst2_image}}" \
         bash -c 'bst --colors "$@"' -- ${EFFECTIVE_BST_FLAGS} {{ARGS}}
 
-# Generate the Dakota Secure Boot key pair. The certificate is public and
+# Generate the Ohio Secure Boot key pair. The certificate is public and
 # committed; the kernel trusts it for modules, and users enroll it as a MOK.
 # The private key stays in the gitignored files/boot-keys/private/ and goes
 # into the publish CI secret. `just secure-boot-keygen test` makes a
@@ -104,8 +104,8 @@ secure-boot-keygen kind="release":
         exit 1
     fi
     case "{{kind}}" in
-        release) cn="Dakota Secure Boot Signing Key" ;;
-        test) cn="TEST Dakota Secure Boot Signing Key - do not ship" ;;
+        release) cn="Ohio Secure Boot Signing Key" ;;
+        test) cn="TEST Ohio Secure Boot Signing Key - do not ship" ;;
         *) echo "kind must be release or test" >&2; exit 1 ;;
     esac
     conf="$(mktemp)"
@@ -116,8 +116,8 @@ secure-boot-keygen kind="release":
     prompt = no
     x509_extensions = ext
     [dn]
-    O = Project Bluefin
-    OU = Dakota
+    O = TunaOS
+    OU = Ohio
     CN = $cn
     [ext]
     basicConstraints = critical,CA:FALSE
@@ -130,7 +130,7 @@ secure-boot-keygen kind="release":
         -sha256 -nodes -days 36500 -keyout "$key" -out "$cert")
     chmod 644 "$cert"
     openssl x509 -in "$cert" -noout -subject -enddate -fingerprint -sha256
-    echo "Private key: $key (never commit; store it as the DAKOTA_SECURE_BOOT_KEY secret)"
+    echo "Private key: $key (never commit; store it as the OHIO_SECURE_BOOT_KEY secret)"
 
 # Update CI-managed source pins locally; never commit, push, or open a PR.
 [group('dev')]
@@ -143,13 +143,15 @@ update-sources *FLAGS:
 validate:
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_goa_override scripts.test_gtk_override scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_incus_packaging
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_gtk_override scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_incus_packaging
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_initramfs_list
     python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote
     python3 -m unittest scripts.test_render_card scripts.test_bst_progress
-    python3 -m unittest scripts.test_image_signing
+    python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
+    python3 -m unittest scripts.test_pam_migrate
+    python3 -m unittest scripts.test_pam_keyring_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
 
@@ -1092,6 +1094,27 @@ lint:
     $SUDO_CMD podman run --rm --privileged --pull=never \
         "{{image_name}}:{{image_tag}}" \
         bootc container lint
+
+    BUILD_IMAGE_NAME="{{image_name}}" BUILD_IMAGE_TAG="{{image_tag}}" just desktop-audit
+
+# ── Desktop entry audit ──────────────────────────────────────────────
+# Assert no unguarded .desktop entry has an unresolved Exec= launch command
+# (guards against #171-class bugs such as CUPS defaulting to absent htmlview).
+[group('test')]
+desktop-audit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Use sudo unless already root
+    SUDO_CMD=""
+    if [ "$(id -u)" -ne 0 ]; then
+        SUDO_CMD="sudo"
+    fi
+
+    echo "==> Auditing desktop entries in {{image_name}}:{{image_tag}}..."
+    $SUDO_CMD podman run --rm -i --pull=never \
+        "{{image_name}}:{{image_tag}}" \
+        python3 - --root / < "{{justfile_directory()}}/scripts/check_desktop_entries.py"
 
 # ── Swap audit ───────────────────────────────────────────────────────
 # Assert the image's swap architecture: zram disabled, zswap kargs present,

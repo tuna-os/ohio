@@ -22,7 +22,7 @@ sources:
 - kind: git_repo
   url: gnome:orca.git
   track: gnome-51
-  ref: 51.2-21-g3afdd5da0641a85918ed51b811f3c71dfefaaa10
+  ref: 51.2-23-g466b0435facb8f76e69d060ca89f25b25f456e5b
 - kind: patch_queue
   path: patches/orca
 

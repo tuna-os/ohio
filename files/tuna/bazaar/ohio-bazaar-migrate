@@ -1,0 +1,330 @@
+#!/usr/bin/python3 -I
+"""Reconcile inherited /etc/bazaar files with Ohio's canonical image defaults.
+
+When a host switches to Ohio from Bluefin, Dakota, or an earlier Ohio
+deployment, bootc preserves existing /etc/bazaar files if its /etc merge treats
+them as modified (or from an older lineage). Because Bazaar reads
+/run/host/etc/bazaar/bazaar.yaml from host /etc, stale inherited files leave
+out Ohio's tuna-curated.yaml row and tuna-hooks.sh hook, and legacy css-based
+curated.yaml files fail Bazaar 0.10+ schema validation.
+
+This boot-time reconciler compares each live file under /etc/bazaar against:
+  1. the sealed image copy under /usr/share/ohio/bazaar,
+  2. the last-applied sealed hash in /var/lib/ohio/bazaar-migration.json, and
+  3. known historical stock SHA-256 digests in
+     /usr/share/ohio/bazaar-stock-digests.json.
+
+Unmodified older stock files and missing initial files are updated atomically
+to the sealed image versions. Any file with local modifications is preserved
+untouched, its canonical counterpart is written alongside as <file>.ohio-new,
+and a clear conflict is reported to the journal and migration state file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import tempfile
+
+DEFAULT_CANONICAL_DIR = Path("/usr/share/ohio/bazaar")
+DEFAULT_LIVE_DIR = Path("/etc/bazaar")
+DEFAULT_DIGESTS_FILE = Path("/usr/share/ohio/bazaar-stock-digests.json")
+DEFAULT_STATE_FILE = Path("/var/lib/ohio/bazaar-migration.json")
+
+CONFLICT_SUFFIX = ".ohio-new"
+LEGACY_CSS_RE = re.compile(r"^css\s*:", re.MULTILINE)
+
+
+def sha256_file(path: Path) -> str:
+    """Return the lowercase hex SHA-256 digest of a regular file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def atomic_copy(src: Path, dst: Path, mode: int) -> None:
+    """Atomically copy src to dst with permissions mode."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out_f, src.open("rb") as in_f:
+            shutil.copyfileobj(in_f, out_f)
+            out_f.flush()
+            os.fsync(out_f.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_json(path: Path, payload: dict) -> None:
+    """Atomically write JSON payload to path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Root-only state (/var/lib/ohio): nothing unprivileged reads it.
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_json(path: Path, default: dict) -> dict:
+    """Read a JSON object from path, returning default if missing or invalid."""
+    if not path.is_file():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"ohio-bazaar-migrate: warning: ignoring unreadable {path}: {exc}",
+            file=sys.stderr,
+        )
+        return default
+    if not isinstance(data, dict):
+        return default
+    return data
+
+
+def load_stock_digests(path: Path) -> dict[str, set[str]]:
+    """Load mapping of relative filename -> set of known stock SHA-256 digests."""
+    raw = load_json(path, {})
+    digests: dict[str, set[str]] = {}
+    for name, values in raw.items():
+        if isinstance(name, str) and isinstance(values, list):
+            digests[name] = {v for v in values if isinstance(v, str)}
+    return digests
+
+
+def conflict_note(rel: str, dst: Path) -> str:
+    """Return file-specific guidance when a local Bazaar edit blocks migration."""
+    try:
+        text = dst.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+    notes: list[str] = []
+    if rel == "bazaar.yaml":
+        if "/run/host/etc/bazaar/tuna-curated.yaml" not in text:
+            notes.append("missing /run/host/etc/bazaar/tuna-curated.yaml in curated-config-paths")
+        if "/run/host/etc/bazaar/tuna-hooks.sh" not in text:
+            notes.append("missing tuna-extensions hook (/run/host/etc/bazaar/tuna-hooks.sh)")
+    elif rel == "curated.yaml" and LEGACY_CSS_RE.search(text):
+        notes.append("uses legacy top-level 'css:' which Bazaar 0.10+ rejects (BzRootCuratedConfig requires 'rows')")
+
+    if not notes:
+        return ""
+    return " (" + "; ".join(notes) + ")"
+
+
+def sidecar_path_for(dst: Path) -> Path:
+    """Return the .ohio-new conflict sidecar path for dst."""
+    return dst.with_name(f"{dst.name}{CONFLICT_SUFFIX}")
+
+
+def ensure_sidecar(src: Path, src_sha: str, mode: int, sidecar: Path, dry_run: bool) -> None:
+    """Write or refresh <dst>.ohio-new with the canonical file content."""
+    if sidecar.is_file() and not sidecar.is_symlink() and sha256_file(sidecar) == src_sha:
+        if stat.S_IMODE(sidecar.stat().st_mode) != mode and not dry_run:
+            os.chmod(sidecar, mode)
+        return
+    if not dry_run:
+        atomic_copy(src, sidecar, mode)
+
+
+def remove_sidecar(sidecar: Path, dry_run: bool) -> None:
+    """Remove a resolved .ohio-new conflict sidecar if present."""
+    if (sidecar.exists() or sidecar.is_symlink()) and not dry_run:
+        sidecar.unlink()
+
+
+def reconcile_file(
+    rel: str,
+    src: Path,
+    dst: Path,
+    stock_hashes: set[str],
+    has_prev_entry: bool,
+    prev_sha: str | None,
+    dry_run: bool,
+) -> tuple[str | None, dict | None]:
+    """Reconcile a single canonical file against its live counterpart.
+
+    Returns (new_tracked_sha_or_none, conflict_record_or_none).
+    """
+    src_sha = sha256_file(src)
+    src_mode = stat.S_IMODE(src.stat().st_mode)
+    sidecar = sidecar_path_for(dst)
+
+    if not dst.exists() and not dst.is_symlink():
+        remove_sidecar(sidecar, dry_run)
+        if has_prev_entry:
+            print(f"ohio-bazaar-migrate: preserved admin deletion of {dst}")
+            return None, None
+        if not dry_run:
+            atomic_copy(src, dst, src_mode)
+        print(f"ohio-bazaar-migrate: installed {dst} from {src}")
+        return src_sha, None
+
+    if dst.is_symlink():
+        try:
+            same_target = dst.resolve() == src.resolve()
+        except OSError:
+            same_target = False
+        if same_target:
+            remove_sidecar(sidecar, dry_run)
+            return src_sha, None
+        ensure_sidecar(src, src_sha, src_mode, sidecar, dry_run)
+        msg = (
+            f"CONFLICT: {dst} is a local symlink and was preserved; "
+            f"canonical Ohio version written to {sidecar} (source: {src})."
+        )
+        print(f"ohio-bazaar-migrate: {msg}", file=sys.stderr)
+        return prev_sha, {"path": str(dst), "sidecar": str(sidecar), "reason": "local_symlink"}
+
+    if dst.is_dir():
+        msg = (
+            f"CONFLICT: {dst} is a directory where a file was expected and was preserved "
+            f"(source: {src})."
+        )
+        print(f"ohio-bazaar-migrate: {msg}", file=sys.stderr)
+        return prev_sha, {"path": str(dst), "reason": "local_directory"}
+
+    dst_sha = sha256_file(dst)
+    if dst_sha == src_sha:
+        if stat.S_IMODE(dst.stat().st_mode) != src_mode and not dry_run:
+            os.chmod(dst, src_mode)
+        remove_sidecar(sidecar, dry_run)
+        return src_sha, None
+
+    if (prev_sha is not None and dst_sha == prev_sha) or dst_sha in stock_hashes:
+        if not dry_run:
+            atomic_copy(src, dst, src_mode)
+        remove_sidecar(sidecar, dry_run)
+        print(
+            f"ohio-bazaar-migrate: migrated {dst} "
+            f"(stock {dst_sha[:12]} -> {src_sha[:12]})"
+        )
+        return src_sha, None
+
+    ensure_sidecar(src, src_sha, src_mode, sidecar, dry_run)
+    extra = conflict_note(rel, dst)
+    msg = (
+        f"CONFLICT: {dst} has local edits and was preserved; "
+        f"canonical Ohio version written to {sidecar} (source: {src}){extra}. "
+        f"Review with: diff -u {dst} {sidecar}"
+    )
+    print(f"ohio-bazaar-migrate: {msg}", file=sys.stderr)
+    return prev_sha, {
+        "path": str(dst),
+        "sidecar": str(sidecar),
+        "reason": "local_edit",
+        "live_sha256": dst_sha,
+        "canonical_sha256": src_sha,
+    }
+
+
+def migrate(
+    canonical_dir: Path = DEFAULT_CANONICAL_DIR,
+    live_dir: Path = DEFAULT_LIVE_DIR,
+    digests_file: Path = DEFAULT_DIGESTS_FILE,
+    state_file: Path = DEFAULT_STATE_FILE,
+    dry_run: bool = False,
+) -> int:
+    """Reconcile live_dir against canonical_dir and update state_file."""
+    if not canonical_dir.is_dir():
+        print(f"ohio-bazaar-migrate: {canonical_dir} not present; nothing to do")
+        return 0
+
+    stock_digests = load_stock_digests(digests_file)
+    prev_state = load_json(state_file, {"version": 1, "files": {}, "conflicts": {}})
+    prev_files = prev_state.get("files")
+    if not isinstance(prev_files, dict):
+        prev_files = {}
+
+    if not dry_run:
+        live_dir.mkdir(parents=True, exist_ok=True)
+
+    new_files: dict[str, str | None] = {}
+    new_conflicts: dict[str, dict] = {}
+
+    canonical_files = sorted(
+        (p for p in canonical_dir.rglob("*") if p.is_file() and not p.is_symlink()),
+        key=lambda p: p.relative_to(canonical_dir).as_posix(),
+    )
+
+    for src in canonical_files:
+        rel = src.relative_to(canonical_dir).as_posix()
+        dst = live_dir / rel
+        has_prev = rel in prev_files
+        prev_sha = prev_files.get(rel)
+        if not isinstance(prev_sha, str):
+            prev_sha = None
+
+        tracked_sha, conflict = reconcile_file(
+            rel=rel,
+            src=src,
+            dst=dst,
+            stock_hashes=stock_digests.get(rel, set()),
+            has_prev_entry=has_prev,
+            prev_sha=prev_sha,
+            dry_run=dry_run,
+        )
+        if tracked_sha is not None or has_prev:
+            new_files[rel] = tracked_sha
+        if conflict is not None:
+            new_conflicts[rel] = conflict
+
+    new_state = {
+        "version": 1,
+        "files": new_files,
+        "conflicts": new_conflicts,
+    }
+    if not dry_run and new_state != prev_state:
+        atomic_write_json(state_file, new_state)
+
+    return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Reconcile inherited /etc/bazaar files with Ohio defaults."
+    )
+    parser.add_argument("--canonical-dir", type=Path, default=DEFAULT_CANONICAL_DIR)
+    parser.add_argument("--live-dir", type=Path, default=DEFAULT_LIVE_DIR)
+    parser.add_argument("--digests", type=Path, default=DEFAULT_DIGESTS_FILE)
+    parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_FILE)
+    parser.add_argument("--dry-run", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    return migrate(
+        canonical_dir=args.canonical_dir,
+        live_dir=args.live_dir,
+        digests_file=args.digests,
+        state_file=args.state_file,
+        dry_run=args.dry_run,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

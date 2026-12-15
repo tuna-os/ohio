@@ -406,6 +406,234 @@ class BazaarDefaultsTests(unittest.TestCase):
         )
 
 
+class BazaarMigrationTests(unittest.TestCase):
+    """Switch-path migration for inherited /etc/bazaar files (#160)."""
+
+    MIGRATE_SCRIPT = ROOT / "files/tuna/bazaar/ohio-bazaar-migrate"
+    MIGRATE_SERVICE = ROOT / "files/tuna/bazaar/ohio-bazaar-migrate.service"
+    DIGESTS_FILE = ROOT / "files/tuna/bazaar/stock-digests.json"
+
+    def run_migrate(
+        self,
+        canonical_dir: Path,
+        live_dir: Path,
+        state_file: Path,
+        digests_file: Path | None = None,
+        extra_args: list[str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        args = [
+            "python3",
+            str(self.MIGRATE_SCRIPT),
+            "--canonical-dir",
+            str(canonical_dir),
+            "--live-dir",
+            str(live_dir),
+            "--digests",
+            str(digests_file or self.DIGESTS_FILE),
+            "--state-file",
+            str(state_file),
+            *(extra_args or []),
+        ]
+        return subprocess.run(args, capture_output=True, text=True, check=False)
+
+    def write_file(self, path: Path, content: bytes, mode: int = 0o644) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(mode)
+
+    def make_canonical(self, root: Path) -> Path:
+        canonical = root / "canonical"
+        self.write_file(
+            canonical / "bazaar.yaml",
+            b"curated-config-paths:\n  - /run/host/etc/bazaar/tuna-curated.yaml\n  - /run/host/etc/bazaar/curated.yaml\nhooks:\n  - id: tuna-extensions\n    shell: exec sh /run/host/etc/bazaar/tuna-hooks.sh\n",
+        )
+        self.write_file(canonical / "curated.yaml", b"rows:\n- section:\n    title: Bluefin Recommends\n")
+        self.write_file(canonical / "blocklist.yaml", b"blocklists:\n  - block:\n    - com.epicgames.launcher\n")
+        self.write_file(canonical / "hooks.py", b"# ohio/common canonical hooks.py\n")
+        self.write_file(
+            canonical / "tuna-curated.yaml",
+            (ROOT / "files/tuna/bazaar/tuna-curated.yaml").read_bytes(),
+        )
+        self.write_file(
+            canonical / "tuna-hooks.sh",
+            (ROOT / "files/tuna/bazaar/tuna-hooks.sh").read_bytes(),
+            mode=0o755,
+        )
+        return canonical
+
+    def test_packaging_and_systemd_wiring(self) -> None:
+        common = (ROOT / "elements/bluefin/common.bst").read_text()
+        self.assertIn('install -d "%{install-root}%{datadir}/ohio/bazaar"', common)
+        self.assertIn('cp -a "%{install-root}%{sysconfdir}/bazaar/." "%{install-root}%{datadir}/ohio/bazaar/"', common)
+
+        element = (ROOT / "elements/tuna/bazaar.bst").read_text()
+        for expected in (
+            '%{datadir}/ohio/bazaar/tuna-hooks.sh"',
+            '%{datadir}/ohio/bazaar/tuna-curated.yaml"',
+            '%{datadir}/ohio/bazaar/tuna-banner.jpg"',
+            '%{datadir}/ohio/bazaar-stock-digests.json"',
+            '%{prefix}/libexec/ohio-bazaar-migrate"',
+            '%{indep-libdir}/systemd/system/ohio-bazaar-migrate.service"',
+            '%{indep-libdir}/systemd/system/multi-user.target.wants/ohio-bazaar-migrate.service"',
+            '%{indep-libdir}/systemd/system-preset/80-ohio-bazaar-migrate.preset"',
+        ):
+            self.assertIn(expected, element)
+
+        service = self.MIGRATE_SERVICE.read_text()
+        self.assertIn("Before=systemd-user-sessions.service", service)
+        self.assertIn("Before=display-manager.service", service)
+        self.assertIn("Before=gdm.service", service)
+        self.assertIn("ConditionPathIsDirectory=/usr/share/ohio/bazaar", service)
+        self.assertIn("ExecStart=/usr/libexec/ohio-bazaar-migrate", service)
+
+    def test_stock_digests_manifest_includes_reported_and_current_hashes(self) -> None:
+        import hashlib
+
+        digests = json.loads(self.DIGESTS_FILE.read_text())
+        for key in ("bazaar.yaml", "curated.yaml", "blocklist.yaml", "hooks.py", "tuna-curated.yaml", "tuna-hooks.sh"):
+            self.assertIn(key, digests)
+            self.assertTrue(digests[key])
+            for value in digests[key]:
+                self.assertRegex(value, r"^[0-9a-f]{64}$")
+
+        # Exact stock digests from #160 (2,167B bazaar.yaml & 16,376B css curated.yaml)
+        self.assertIn("43d4f9bd116dde4835f280f9b1922da846129dc9b7a5ad65bd3e76efcb04ba1f", digests["bazaar.yaml"])
+        self.assertIn("56d5dbd3517e5447904ac282adc1c41217046a002579674f777230b87ee27a64", digests["curated.yaml"])
+        # Ohio #112 and #144 bazaar.yaml digests
+        self.assertIn("71fa885ebf390fe8b1c3841e9f917c4a0181e42f3cd94df28f078aa1d816a660", digests["bazaar.yaml"])
+        self.assertIn("90c1d7202f072d0b83aede463652ecfdc87722a47a39a7ecdc88647d3bebe973", digests["bazaar.yaml"])
+        # Current tuna-curated.yaml and tuna-hooks.sh
+        for fname in ("tuna-curated.yaml", "tuna-hooks.sh"):
+            h = hashlib.sha256((ROOT / "files/tuna/bazaar" / fname).read_bytes()).hexdigest()
+            self.assertIn(h, digests[fname])
+
+    def test_switch_with_older_stock_files_migrates_cleanly(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            canonical = self.make_canonical(root)
+            live = root / "etc/bazaar"
+            state = root / "var/lib/ohio/bazaar-migration.json"
+            digests = root / "digests.json"
+
+            old_bazaar = b"curated-config-paths:\n  - /run/host/etc/bazaar/curated.yaml\n"
+            old_curated = b"css: |\n  window { color: red; }\n"
+            old_blocklist = b"blocklists:\n  - block:\n    - io.neovim.nvim\n"
+            old_hooks = b"# old hooks.py\n"
+
+            self.write_file(live / "bazaar.yaml", old_bazaar)
+            self.write_file(live / "curated.yaml", old_curated)
+            self.write_file(live / "blocklist.yaml", old_blocklist)
+            self.write_file(live / "hooks.py", old_hooks)
+            # Simulate bootc adding tuna-curated.yaml while retaining old files.
+            self.write_file(live / "tuna-curated.yaml", (canonical / "tuna-curated.yaml").read_bytes())
+
+            digests.write_text(
+                json.dumps(
+                    {
+                        "bazaar.yaml": [hashlib.sha256(old_bazaar).hexdigest()],
+                        "curated.yaml": [hashlib.sha256(old_curated).hexdigest()],
+                        "blocklist.yaml": [hashlib.sha256(old_blocklist).hexdigest()],
+                        "hooks.py": [hashlib.sha256(old_hooks).hexdigest()],
+                    }
+                )
+            )
+
+            res = self.run_migrate(canonical, live, state, digests_file=digests)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stderr, "")
+
+            for name in ("bazaar.yaml", "curated.yaml", "blocklist.yaml", "hooks.py", "tuna-curated.yaml", "tuna-hooks.sh"):
+                self.assertEqual((live / name).read_bytes(), (canonical / name).read_bytes(), name)
+                self.assertFalse((live / f"{name}.ohio-new").exists())
+            self.assertEqual(os.stat(live / "tuna-hooks.sh").st_mode & 0o777, 0o755)
+            self.assertIn("/run/host/etc/bazaar/tuna-curated.yaml", (live / "bazaar.yaml").read_text())
+            self.assertIn("/run/host/etc/bazaar/tuna-hooks.sh", (live / "bazaar.yaml").read_text())
+
+            saved = json.loads(state.read_text())
+            self.assertEqual(saved["conflicts"], {})
+
+            # Future Ohio upgrade updates unmodified tracked files even without digests entry.
+            self.write_file(canonical / "curated.yaml", b"rows:\n- section:\n    title: Updated\n")
+            res2 = self.run_migrate(canonical, live, state, digests_file=digests)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual((live / "curated.yaml").read_text(), "rows:\n- section:\n    title: Updated\n")
+
+    def test_local_edits_are_preserved_and_report_clear_conflict(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            canonical = self.make_canonical(root)
+            live = root / "etc/bazaar"
+            state = root / "var/lib/ohio/bazaar-migration.json"
+            digests = root / "digests.json"
+
+            custom_bazaar = b"curated-config-paths:\n  - /run/host/etc/bazaar/my-custom.yaml\n"
+            custom_curated = b"css: |\n  /* custom user css */\n"
+            old_blocklist = b"blocklists:\n  - block:\n    - old.app\n"
+
+            self.write_file(live / "bazaar.yaml", custom_bazaar)
+            self.write_file(live / "curated.yaml", custom_curated)
+            self.write_file(live / "blocklist.yaml", old_blocklist)
+            digests.write_text(json.dumps({"blocklist.yaml": [hashlib.sha256(old_blocklist).hexdigest()]}))
+
+            res = self.run_migrate(canonical, live, state, digests_file=digests)
+            self.assertEqual(res.returncode, 0)
+
+            # Locally edited files are untouched.
+            self.assertEqual((live / "bazaar.yaml").read_bytes(), custom_bazaar)
+            self.assertEqual((live / "curated.yaml").read_bytes(), custom_curated)
+            # Clear sidecars and conflict diagnostics are present.
+            self.assertEqual((live / "bazaar.yaml.ohio-new").read_bytes(), (canonical / "bazaar.yaml").read_bytes())
+            self.assertEqual((live / "curated.yaml.ohio-new").read_bytes(), (canonical / "curated.yaml").read_bytes())
+            self.assertIn("CONFLICT:", res.stderr)
+            self.assertIn("missing /run/host/etc/bazaar/tuna-curated.yaml", res.stderr)
+            self.assertIn("missing tuna-extensions hook", res.stderr)
+            self.assertIn("legacy top-level 'css:'", res.stderr)
+
+            # Unedited sibling files are still installed/migrated.
+            self.assertEqual((live / "blocklist.yaml").read_bytes(), (canonical / "blocklist.yaml").read_bytes())
+            self.assertEqual((live / "tuna-curated.yaml").read_bytes(), (canonical / "tuna-curated.yaml").read_bytes())
+            self.assertEqual((live / "tuna-hooks.sh").read_bytes(), (canonical / "tuna-hooks.sh").read_bytes())
+
+            saved = json.loads(state.read_text())
+            self.assertEqual(sorted(saved["conflicts"].keys()), ["bazaar.yaml", "curated.yaml"])
+
+            # Resolving a conflict removes its .ohio-new sidecar and clears its state entry.
+            self.write_file(live / "bazaar.yaml", (canonical / "bazaar.yaml").read_bytes())
+            res2 = self.run_migrate(canonical, live, state, digests_file=digests)
+            self.assertEqual(res2.returncode, 0)
+            self.assertFalse((live / "bazaar.yaml.ohio-new").exists())
+            saved2 = json.loads(state.read_text())
+            self.assertEqual(sorted(saved2["conflicts"].keys()), ["curated.yaml"])
+
+    def test_idempotent_and_preserves_admin_deletions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            canonical = self.make_canonical(root)
+            live = root / "etc/bazaar"
+            state = root / "var/lib/ohio/bazaar-migration.json"
+
+            self.assertEqual(self.run_migrate(canonical, live, state).returncode, 0)
+            mtime_before = state.stat().st_mtime_ns
+            res = self.run_migrate(canonical, live, state)
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout, "")
+            self.assertEqual(res.stderr, "")
+            self.assertEqual(state.stat().st_mtime_ns, mtime_before)
+
+            # Deleting a tracked file is preserved on subsequent boots.
+            (live / "blocklist.yaml").unlink()
+            res2 = self.run_migrate(canonical, live, state)
+            self.assertEqual(res2.returncode, 0)
+            self.assertFalse((live / "blocklist.yaml").exists())
+            res3 = self.run_migrate(canonical, live, state)
+            self.assertEqual(res3.returncode, 0)
+            self.assertFalse((live / "blocklist.yaml").exists())
+
+
 class FlatpakRepoHandlerTests(unittest.TestCase):
     """tuna/flatpakrepo-handler.bst: .flatpakrepo files, asked first (#109)."""
 
@@ -660,6 +888,19 @@ class TilingCompatibilityTests(unittest.TestCase):
 
     def test_wrong_extension_is_rejected(self) -> None:
         self.assertNotEqual(self.check_metadata(["51"], uuid="wrong@example.com"), 0)
+
+
+class SeatdPresetTests(unittest.TestCase):
+    """tuna/seatd-preset.bst: disable seatd.service so libseat uses logind (#156)."""
+
+    def test_seatd_preset_disables_service_and_is_in_the_image(self) -> None:
+        element = (ROOT / "elements/tuna/seatd-preset.bst").read_text()
+        self.assertIn("core/sandbox-tools.bst", element)
+        self.assertIn("freedesktop-sdk.bst:public-stacks/runtime-minimal.bst", element)
+        self.assertIn('%{indep-libdir}/systemd/system-preset/80-seatd.preset"', element)
+        self.assertIn("disable seatd.service", element)
+        self.assertNotIn("enable seatd.service", element)
+        self.assertIn("  - tuna/seatd-preset.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,13 @@
 Subject: Handle delayed Bluetooth initialization and companion installation
 Upstream-Status: Pending
 
+Upstream moved: the BudsLink-Companion Gnome-Extension branch is now a
+README-only stub pointing at maniacx/Bluetooth-Battery-Meter. Any
+upstream proposal must target that repo (lib/bluetoothToggle.js,
+lib/dbusClient.js) and needs rework, not a straight port: the code was
+restructured, and Ohio's 250 ms timeout_add polling rewrite and the
+_widgetMap / tracker-race fixes are not there.
+
 --- a/lib/budsLinkCompanion.js
 +++ b/lib/budsLinkCompanion.js
 @@ -26,14 +26,12 @@

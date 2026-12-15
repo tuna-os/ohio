@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-146-ge7623834324bcfc3333cea73ae8cbb5b0a84c011
+  ref: v2026.11-159-g0b0653b1942d92728981896cd13137c46780118d
 # 0002-ghostty-dual-theme is gone: common's Ghostty profile follows the
 # GNOME Dark/Light style itself now.
 # 0003-uwelcome-interactive-only is gone: common guards uwelcome on an
@@ -102,14 +102,16 @@ config:
     fi
 
     # Papers is preinstalled as a Flatpak, which cannot see the host's
-    # /usr/share/doc by default. Keep common's logo-menu Documentation entry
-    # pointed at the Flatpak but grant read-only access to Bluefin's doc dir.
+    # /usr/share/doc by default. common's logo-menu Documentation entry now
+    # passes the PDF through the document portal (`--file-forwarding ... @@
+    # <pdf> @@`), so Ohio's old --filesystem override is gone. Fail if
+    # upstream drops the forwarding, since the menu entry would then open
+    # nothing.
     DOC_MENU="system_files/bluefin/etc/dconf/db/distro.d/04-bluefin-custom-command-menu"
-    if [ "$(sed -n '\#flatpak run org\.gnome\.Papers /usr/share/doc/bluefin/bluefin\.pdf#p' "$DOC_MENU" | wc -l)" != 1 ]; then
-      echo "ERROR: common's Documentation menu entry changed upstream — re-fit the Flatpak filesystem override" >&2
+    if [ "$(sed -n '\#flatpak run --file-forwarding org\.gnome\.Papers @@ /usr/share/doc/bluefin/bluefin\.pdf @@#p' "$DOC_MENU" | wc -l)" != 1 ]; then
+      echo "ERROR: common's Documentation menu entry no longer forwards the PDF to Papers; re-fit the access" >&2
       exit 1
     fi
-    sed -i 's#flatpak run org\.gnome\.Papers /usr/share/doc/bluefin/bluefin\.pdf#flatpak run --filesystem=/usr/share/doc/bluefin:ro org.gnome.Papers /usr/share/doc/bluefin/bluefin.pdf#' "$DOC_MENU"
 
     cp -r system_files/bluefin/usr/./ "%{install-root}%{prefix}/"
     cp -r system_files/shared/usr/./ "%{install-root}%{prefix}/"
@@ -159,6 +161,12 @@ config:
       echo "ERROR: Bazaar hook text above still names Bluefin; extend the rebrand" >&2
       exit 1
     fi
+
+    # Mirror the image's canonical Bazaar files under /usr/share/ohio/bazaar
+    # so ohio-bazaar-migrate (tuna/bazaar.bst) can reconcile inherited
+    # /etc/bazaar files after a bootc switch or upgrade.
+    install -d "%{install-root}%{datadir}/ohio/bazaar"
+    cp -a "%{install-root}%{sysconfdir}/bazaar/." "%{install-root}%{datadir}/ohio/bazaar/"
 
     # policy.json requires ghcr.io/tuna-os/ohio to be signed by this key
     # (0007-policy-tuna-os-ohio-sigstore.patch). A wrong or missing key stops

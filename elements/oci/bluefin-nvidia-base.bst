@@ -24,6 +24,9 @@ build-depends:
   - filename: oci/chunkah-metadata-tool.bst
     config:
       location: /ownership-tool
+  - filename: oci/desktop-entry-check-tool.bst
+    config:
+      location: /desktop-check-tool
 
 environment:
   LD_PRELOAD: /usr/libexec/fakecap/fakecap.so
@@ -35,11 +38,11 @@ variables:
   sysroot-seed: 7f9c5d11-3a26-4b9e-8e21-1d4f3f9e2c57
   # Baked into org.opencontainers.image.ref.name: the `bootc upgrade`
   # origin. Gaming gets its own repo since tags are release channels.
-  image-repo: dakota-nvidia
+  image-repo: ohio-nvidia
   ownership-variant: nvidia
   (?):
   - gaming == true:
-      image-repo: dakota-nvidia-gaming
+      image-repo: ohio-nvidia-gaming
       ownership-variant: nvidia-gaming
 
 config:
@@ -106,6 +109,9 @@ config:
       done
 
     - |
+      python3 /desktop-check-tool/desktop-check-tool/check_desktop_entries.py --root /layer
+
+    - |
       cd "%{install-root}"
       build-oci <<EOF
       mode: oci
@@ -120,15 +126,15 @@ config:
         config:
           Labels:
             'com.github.containers.toolbox': 'true'
-            'org.opencontainers.image.title': 'Bluefin NVIDIA'
+            'org.opencontainers.image.title': 'Ohio NVIDIA'
             'org.opencontainers.image.description': 'A custom GNOME-based desktop image with NVIDIA proprietary driver'
-            'org.opencontainers.image.vendor': 'Project Bluefin'
+            'org.opencontainers.image.vendor': 'TunaOS'
             'org.opencontainers.image.licenses': 'Apache-2.0 AND LicenseRef-NVIDIA-SLA'
-            'org.opencontainers.image.url': 'https://projectbluefin.io'
-            'org.opencontainers.image.source': 'https://github.com/projectbluefin/dakota'
+            'org.opencontainers.image.url': 'https://tunaos.org'
+            'org.opencontainers.image.source': 'https://github.com/tuna-os/ohio'
             'containers.bootc': '1'
         index-annotations:
-          'org.opencontainers.image.ref.name': 'ghcr.io/projectbluefin/%{image-repo}:latest'
+          'org.opencontainers.image.ref.name': 'ghcr.io/tuna-os/%{image-repo}:latest'
       EOF
 
     # The NVIDIA compose layer is a full-root superset. Snapshot the completed

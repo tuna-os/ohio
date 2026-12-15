@@ -80,8 +80,8 @@ of a published `:testing` build; it never builds from `main`.
 ```text
 daily schedule or manual dispatch
   → build-ohio.yml (multi-runner build on tuna-os/bst-ci)
-      ├─ :testing, :testing-YYYYMMDD, :latest, :<sha>
-      └─ cosign keyless signature
+      ├─ :testing, :testing-YYYYMMDD, :latest, :nightly, :nightly-YYYYMMDD, :<sha>
+      └─ cosign keyless and tuna-os key signatures
   → build-iso.yml (live ISO and boot gate)
 
 promote-stable.yml (manual, or auto-promote-stable.yml)

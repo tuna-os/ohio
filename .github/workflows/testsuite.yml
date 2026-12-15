@@ -1,0 +1,50 @@
+name: Testsuite (nightly, advisory)
+
+# Runs projectbluefin/testsuite's shell-independent suites against the exact
+# image each successful testing build pushed:
+#   common    - Flatpak, portals, polkit, immutability, system health (SSH)
+#   lifecycle - bootc upgrade, rollback and migration (SSH)
+# The GUI `smoke` suite is left out: it drives GNOME Shell over AT-SPI and
+# org.gnome.Shell.Eval, so on Ohio it would fail on Tuna Desktop or, worse,
+# pass against a GNOME Shell session instead of Tuna. Tuna's GUI is covered
+# by tuna-desktop's own installed-image lanes.
+#
+# Advisory: a separate workflow chained by workflow_run, so a red run never
+# reddens the build or blocks promotion. One VM run per successful nightly;
+# no pull_request trigger, to keep load off the shared CI queue.
+
+on:
+  workflow_run:
+    workflows: ["Build Ohio (Multi-Runner)"]
+    types: [completed]
+    branches: [testing]
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Image to test'
+        type: string
+        default: 'ghcr.io/tuna-os/ohio:testing'
+
+permissions: {}
+
+concurrency:
+  group: testsuite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testsuite:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event != 'pull_request')
+    permissions:
+      contents: read
+      packages: write  # the testsuite pushes its composed test image and screenshots to GHCR
+    # Pinned by full SHA (tuna-os/.github#152); this is projectbluefin/testsuite's v1 tag.
+    uses: projectbluefin/testsuite/.github/workflows/e2e.yml@060e3fa6830822cb2127d3cae97ea82a62bf991a # v1
+    with:
+      # The build tags every pushed image with its commit, so this is the
+      # exact candidate rather than whatever :testing points at by now.
+      image: ${{ github.event_name == 'workflow_dispatch' && inputs.image || format('ghcr.io/tuna-os/ohio:{0}', github.event.workflow_run.head_sha) }}
+      suites: common,lifecycle
+      test_ref: 060e3fa6830822cb2127d3cae97ea82a62bf991a

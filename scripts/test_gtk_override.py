@@ -40,6 +40,19 @@ class GtkOverrideTests(unittest.TestCase):
         self.assertIn('#define SENSITIVE_HINT_MIME_TYPE "x-kde-passwordManagerHint"', text)
         self.assertIn('#define SENSITIVE_HINT_VALUE "secret"', text)
 
+    def test_the_hint_is_written_without_waiting_for_the_reader(self) -> None:
+        # The reader supplies the fd and the request is handled in the main
+        # loop, so a blocking write would let it freeze the application.
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        added = "\n".join(line[1:] for line in text.splitlines() if line.startswith("+"))
+        start = added.index("if (g_str_equal (mime_type, SENSITIVE_HINT_MIME_TYPE))")
+        block = added[start:added.index("return;", start)]
+        nonblocking = "if (!g_unix_set_fd_nonblocking (fd, TRUE, NULL))"
+        write = "write (fd, hint, len)"
+        self.assertIn(write, block)
+        self.assertIn(nonblocking, block)
+        self.assertLess(block.index(nonblocking), block.index(write))
+
 
 if __name__ == "__main__":
     unittest.main()

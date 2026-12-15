@@ -21,6 +21,11 @@ depends:
   - bluefin/brew-tarball.bst
   # GeoClue's agent, LocalSearch and default fonts in Tuna's session.
   - tuna/session-integration.bst
+  # Disable seatd.service so libseat uses systemd-logind instead of starting
+  # an unused seatd daemon without a seat group.
+  - tuna/seatd-preset.bst
+  # xprop for at-spi2-core's Xwayland hook, which publishes AT_SPI_BUS (#159).
+  - tuna/xprop.bst
   # GNOME Shell's and Mutter's schemas and Settings' shortcut lists, which
   # Tuna Desktop honours without GNOME Shell.
   - tuna/gnome-keybinding-schemas.bst
@@ -148,6 +153,8 @@ depends:
 
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
+  - tuna/pam-migrate.bst
+  - tuna/pam-keyring-migrate.bst
 
   - gnome-build-meta.bst:gnomeos-deps/snapd.bst
   # Incus — system container and VM manager.

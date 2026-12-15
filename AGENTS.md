@@ -55,7 +55,7 @@ Copilot. Load only the skill matching the task; do not read every skill.
 
 ## Development workflow
 
-- Branch from `upstream/testing` unless the task explicitly targets `next`.
+- Branch from `upstream/testing`. Ohio has no `next` stream.
 - Push PR branches to `upstream`, never a personal fork.
 - Run `just --list` before inventing maintenance commands. Add a Justfile recipe
   when a repeatable repository operation has no existing entry.
