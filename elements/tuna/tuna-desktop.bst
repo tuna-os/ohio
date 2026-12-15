@@ -8,10 +8,7 @@
 # - 0001 migrates GNOME's enabled-extensions before connecting the settings
 #   watch or calling reload() so migrated-off defaults never launch and fail
 #   with BrokenPipe (tuna-os/ohio#183).
-# - 0002 routes org.gtk.Notifications app.* actions to non-unique callers
-#   by unique bus name and ignores departed non-unique senders instead of
-#   D-Bus activating a closed instance (tuna-os/ohio#164).
-# - 0003 replays dimming after the owned connector resumes scanout
+# - 0002 replays dimming after the owned connector resumes scanout
 #   (tuna-os/ohio#191).
 # Drop each once tuna-os/tuna-desktop ships the fix.
 

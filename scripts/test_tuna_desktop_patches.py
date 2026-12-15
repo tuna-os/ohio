@@ -22,7 +22,7 @@ class TunaDesktopPatchTests(unittest.TestCase):
     def test_the_patch_queue_exists_exactly_when_patches_do(self) -> None:
         element = ELEMENT.read_text()
         if self.patches():
-            self.assertIn(PATCH_QUEUE, element)
+            self.assertEqual(element.count(PATCH_QUEUE), 1)
             self.assertLess(element.index(PATCH_QUEUE), element.index("- kind: cargo2\n"))
         else:
             self.assertNotIn("patches/tuna-desktop", element)
