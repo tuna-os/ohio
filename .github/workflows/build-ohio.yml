@@ -370,6 +370,10 @@ jobs:
         env:
           BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
           BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
+          # Check out the signed images built above: without the option,
+          # oci/bluefin*.bst resolve to the unsigned cache keys, which this
+          # job never built.
+          BUILD_SECURE_BOOT_SIGNING: 'true'
           OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
           OCI_IMAGE_REVISION: ${{ github.sha }}
           OCI_IMAGE_VERSION: testing
