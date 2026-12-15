@@ -30,9 +30,12 @@ class PatchedSourcesTests(unittest.TestCase):
 
     def test_a_junction_bump_fetches_what_its_patches_patch(self) -> None:
         selected = ps.select(self.patched, ["elements/gnome-build-meta.bst"])
-        self.assertEqual(selected, ["gnome-build-meta.bst:core-deps/oo7-pam.bst"])
+        self.assertEqual(selected, ["gnome-build-meta.bst:core-deps/oo7-pam.bst",
+                                    "gnome-build-meta.bst:core/gnome-settings-daemon.bst"])
         selected = ps.select(self.patched, ["patches/gnome-build-meta/0108-oo7-pam-no-authtok-length.patch"])
         self.assertIn("gnome-build-meta.bst:core-deps/oo7-pam.bst", selected)
+        selected = ps.select(self.patched, ["patches/gnome-build-meta/0110-gnome-settings-daemon-keyboard-null-options.patch"])
+        self.assertIn("gnome-build-meta.bst:core/gnome-settings-daemon.bst", selected)
 
     def test_an_element_or_patch_change_fetches_that_element(self) -> None:
         self.assertEqual(ps.select(self.patched, ["patches/gtk/0001-new.patch"]), ["tuna/gtk.bst"])
