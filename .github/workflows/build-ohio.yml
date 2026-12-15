@@ -383,6 +383,10 @@ jobs:
           # NVIDIA export still needs it for its checkout. Drop the cache on
           # the second export, before podman copies the layers twice.
           just export default
+          # The first export's sudo podman leaves a root-owned crun cache in
+          # the runner's /run/user/<uid>/crun, and the rootless podman that
+          # runs bst for the second checkout cannot open it (run 49490432216).
+          sudo rm -rf "/run/user/$(id -u)/crun"
           EXPORT_DROP_BST_CACHE=1 just export nvidia
           df -h /
 
