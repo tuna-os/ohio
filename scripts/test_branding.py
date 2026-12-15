@@ -139,6 +139,16 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertEqual((ROOT / "files/plymouth/ohio-boot-logo.png").read_bytes(),
                          (BRANDING / "ohio-boot-logo.png").read_bytes())
 
+    def test_bluetooth_ertm_karg_overrides_retained_legacy_value(self):
+        # bluetooth.disable_ertm=0 (the kernel default) so a retained legacy
+        # =1 from an earlier deployment cannot make bluetoothd fail its
+        # L2CAP listeners with EINVAL (tuna-os/ohio#168).
+        self.assertIn("  - tuna/bluetooth-kargs.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+        kargs = element("tuna/bluetooth-kargs.bst")
+        self.assertIn('kargs = ["bluetooth.disable_ertm=0"]', kargs)
+        self.assertIn("/usr/lib/bootc/kargs.d/31-bluetooth.toml", kargs)
+        self.assertNotIn('kargs = ["bluetooth.disable_ertm=1"]', kargs)
+
     def test_os_release_names_no_other_project(self):
         text = (ROOT / "include/os-release.yml").read_text()
         self.assertNotIn("projectbluefin", text)

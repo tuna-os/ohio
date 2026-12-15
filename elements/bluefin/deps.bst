@@ -60,6 +60,7 @@ depends:
   - bluefin/just-overrides.bst
   - bluefin/zswap-config.bst
   - tuna/splash-kargs.bst
+  - tuna/bluetooth-kargs.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
   - bluefin/firstboot-date.bst

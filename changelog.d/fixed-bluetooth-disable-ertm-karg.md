@@ -1,0 +1,1 @@
+Machines switching from a deployment that set `bluetooth.disable_ertm=1` no longer lose BlueZ's L2CAP profile listeners (AVCTP/OBEX) to "Invalid argument" errors: Ohio now ships `bluetooth.disable_ertm=0` in its bootc kargs, the kernel default, which overrides the retained legacy value on switch.
