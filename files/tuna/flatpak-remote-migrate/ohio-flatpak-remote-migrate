@@ -1,0 +1,280 @@
+#!/usr/bin/python3 -I
+"""Reconcile inherited vendor Flatpak remote filters with Ohio defaults.
+
+When a host switches in-place to Ohio from Bluefin or Dakota, persistent
+system Flatpak repository state under /var/lib/flatpak/repo/config can retain
+an inherited vendor filter such as xa.filter=/usr/share/ublue-os/flatpak-blocklist
+alongside a backup copy at /var/lib/flatpak/repo/<remote>.filter. Because Ohio
+does not ship that blocklist file and Flatpak never re-applies
+/usr/share/flatpak/remotes.d/*.flatpakrepo for already-configured remotes,
+Flatpak falls back to the stale backup filter and hides or blocks updates for
+apps listed there.
+
+This boot-time reconciler inspects system remotes in
+/var/lib/flatpak/repo/config:
+  - Missing vendor filter paths under /usr/share/ (excluding /usr/local/share/)
+    on remotes declared in /etc/flatpak/remotes.d/ or
+    /usr/share/flatpak/remotes.d/ are reconciled against the active
+    .flatpakrepo declaration via `flatpak remote-modify`.
+  - Available policy sources (existing filter files) and explicit
+    administrator filter paths outside /usr/share/ are preserved untouched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import os
+from pathlib import Path
+import posixpath
+import re
+import shutil
+import subprocess
+import sys
+
+DEFAULT_REPO_CONFIG = Path("/var/lib/flatpak/repo/config")
+DEFAULT_REPO_DIR = Path("/var/lib/flatpak/repo")
+DEFAULT_ETC_REMOTES_DIR = Path("/etc/flatpak/remotes.d")
+DEFAULT_SYSTEM_REMOTES_DIR = Path("/usr/share/flatpak/remotes.d")
+DEFAULT_VENDOR_PREFIX = "/usr/share"
+DEFAULT_FLATPAK_BIN = "/usr/bin/flatpak"
+
+REMOTE_SECTION_RE = re.compile(r'^remote "(.+)"$')
+BACKUP_HEADER_PREFIX = "# backup copy of "
+BACKUP_HEADER_SUFFIX = ", do not edit!"
+
+
+def normalize_path(raw: str) -> str:
+    """Return a normalized POSIX path string without resolving symlinks."""
+    return posixpath.normpath(raw.strip())
+
+
+def is_under_prefix(path_str: str, prefix: str) -> bool:
+    """Return True when normalized path_str is strictly inside prefix."""
+    norm_path = normalize_path(path_str)
+    norm_prefix = normalize_path(prefix)
+    if norm_prefix == "/":
+        return norm_path.startswith("/") and norm_path != "/"
+    return norm_path.startswith(f"{norm_prefix}/")
+
+
+def is_missing_vendor_filter(filter_path: str, vendor_prefix: str) -> bool:
+    """Return True when filter_path is a missing vendor path under vendor_prefix."""
+    if not filter_path:
+        return False
+    norm = normalize_path(filter_path)
+    if not norm.startswith("/"):
+        return False
+    if not is_under_prefix(norm, vendor_prefix):
+        return False
+    return not os.path.exists(norm)
+
+
+def parse_ini(path: Path) -> configparser.RawConfigParser | None:
+    """Parse an INI/GKeyFile file without interpolation or case folding."""
+    parser = configparser.RawConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str  # type: ignore[assignment]
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            parser.read_file(handle)
+    except (OSError, configparser.Error) as exc:
+        print(
+            f"ohio-flatpak-remote-migrate: warning: failed to parse {path}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    return parser
+
+
+def find_remote_declaration(
+    remote_name: str,
+    etc_remotes_dir: Path,
+    system_remotes_dir: Path,
+) -> tuple[Path, str | None] | None:
+    """Return (repo_file, Filter_value) for remote_name, honoring /etc first."""
+    for directory in (etc_remotes_dir, system_remotes_dir):
+        candidate = directory / f"{remote_name}.flatpakrepo"
+        if not candidate.is_file():
+            continue
+        parsed = parse_ini(candidate)
+        if parsed is None or not parsed.has_section("Flatpak Repo"):
+            return None
+        filter_val = parsed.get("Flatpak Repo", "Filter", fallback="").strip() or None
+        return candidate, filter_val
+    return None
+
+
+def parse_backup_filter_source(backup_path: Path) -> str | None:
+    """Return the source path recorded in Flatpak's <remote>.filter header, if any."""
+    if not backup_path.is_file():
+        return None
+    try:
+        with backup_path.open("r", encoding="utf-8", errors="replace") as handle:
+            first_line = handle.readline().rstrip("\r\n")
+    except OSError:
+        return None
+    if not first_line.startswith(BACKUP_HEADER_PREFIX):
+        return None
+    rest = first_line[len(BACKUP_HEADER_PREFIX) :]
+    if rest.endswith(BACKUP_HEADER_SUFFIX):
+        rest = rest[: -len(BACKUP_HEADER_SUFFIX)]
+    source = rest.strip()
+    return source or None
+
+
+def run_remote_modify(
+    flatpak_bin: str,
+    args: list[str],
+    dry_run: bool,
+) -> bool:
+    """Run `flatpak remote-modify --system ...` and return True on success."""
+    cmd = [flatpak_bin, "remote-modify", "--system", *args]
+    if dry_run:
+        return True
+    exe = flatpak_bin if os.path.isabs(flatpak_bin) else shutil.which(flatpak_bin)
+    if not exe or not os.access(exe, os.X_OK):
+        print(
+            f"ohio-flatpak-remote-migrate: error: flatpak binary not executable: {flatpak_bin}",
+            file=sys.stderr,
+        )
+        return False
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        print(
+            f"ohio-flatpak-remote-migrate: error running {' '.join(cmd)}: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        print(
+            f"ohio-flatpak-remote-migrate: error running {' '.join(cmd)} "
+            f"(rc={proc.returncode}): {detail}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def reconcile_remotes(
+    repo_config: Path,
+    repo_dir: Path,
+    etc_remotes_dir: Path,
+    system_remotes_dir: Path,
+    vendor_prefix: str = DEFAULT_VENDOR_PREFIX,
+    flatpak_bin: str = DEFAULT_FLATPAK_BIN,
+    dry_run: bool = False,
+) -> int:
+    """Inspect system Flatpak remotes and reconcile missing inherited vendor filters."""
+    if not repo_config.is_file():
+        return 0
+
+    config = parse_ini(repo_config)
+    if config is None:
+        return 1
+
+    rc = 0
+    for section in config.sections():
+        match = REMOTE_SECTION_RE.match(section)
+        if not match:
+            continue
+        remote_name = match.group(1)
+        if not remote_name or "/" in remote_name or remote_name in {".", ".."}:
+            continue
+        filter_value = config.get(section, "xa.filter", fallback="").strip()
+        backup_file = repo_dir / f"{remote_name}.filter"
+
+        if not filter_value:
+            # Clean up an orphaned backup copy only if it came from a missing vendor path.
+            backup_src = parse_backup_filter_source(backup_file)
+            if backup_src and is_missing_vendor_filter(backup_src, vendor_prefix):
+                if not dry_run:
+                    backup_file.unlink(missing_ok=True)
+                print(
+                    f"ohio-flatpak-remote-migrate: removed orphaned backup filter "
+                    f"{backup_file} (was backup of missing vendor filter '{backup_src}')"
+                )
+            continue
+
+        if not is_missing_vendor_filter(filter_value, vendor_prefix):
+            # Available policy source (file exists) or explicit administrator path.
+            continue
+
+        decl = find_remote_declaration(remote_name, etc_remotes_dir, system_remotes_dir)
+        if decl is None:
+            print(
+                f"ohio-flatpak-remote-migrate: warning: remote '{remote_name}' has missing "
+                f"vendor filter '{filter_value}' but no .flatpakrepo declaration; leaving unchanged",
+                file=sys.stderr,
+            )
+            continue
+
+        repo_file, target_filter = decl
+        if target_filter:
+            norm_target = normalize_path(target_filter)
+            if not Path(norm_target).is_file():
+                print(
+                    f"ohio-flatpak-remote-migrate: warning: {repo_file} declares missing "
+                    f"Filter='{target_filter}' for remote '{remote_name}'; leaving unchanged",
+                    file=sys.stderr,
+                )
+                continue
+            if not run_remote_modify(flatpak_bin, [f"--filter={norm_target}", remote_name], dry_run):
+                rc = 1
+                continue
+            print(
+                f"ohio-flatpak-remote-migrate: updated stale vendor filter '{filter_value}' "
+                f"-> '{norm_target}' on system remote '{remote_name}' (from {repo_file})"
+            )
+        else:
+            if not run_remote_modify(flatpak_bin, ["--no-filter", remote_name], dry_run):
+                rc = 1
+                continue
+            print(
+                f"ohio-flatpak-remote-migrate: cleared stale vendor filter '{filter_value}' "
+                f"on system remote '{remote_name}' (from {repo_file})"
+            )
+            backup_src = parse_backup_filter_source(backup_file)
+            if backup_src and (
+                normalize_path(backup_src) == normalize_path(filter_value)
+                or is_missing_vendor_filter(backup_src, vendor_prefix)
+            ):
+                if not dry_run:
+                    backup_file.unlink(missing_ok=True)
+                print(
+                    f"ohio-flatpak-remote-migrate: removed stale backup filter {backup_file}"
+                )
+
+    return rc
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-config", type=Path, default=DEFAULT_REPO_CONFIG)
+    parser.add_argument("--repo-dir", type=Path, default=DEFAULT_REPO_DIR)
+    parser.add_argument("--etc-remotes-dir", type=Path, default=DEFAULT_ETC_REMOTES_DIR)
+    parser.add_argument("--system-remotes-dir", type=Path, default=DEFAULT_SYSTEM_REMOTES_DIR)
+    parser.add_argument("--vendor-prefix", default=DEFAULT_VENDOR_PREFIX)
+    parser.add_argument("--flatpak-bin", default=DEFAULT_FLATPAK_BIN)
+    parser.add_argument("--dry-run", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for ohio-flatpak-remote-migrate."""
+    args = build_parser().parse_args(argv)
+    return reconcile_remotes(
+        repo_config=args.repo_config,
+        repo_dir=args.repo_dir,
+        etc_remotes_dir=args.etc_remotes_dir,
+        system_remotes_dir=args.system_remotes_dir,
+        vendor_prefix=args.vendor_prefix,
+        flatpak_bin=args.flatpak_bin,
+        dry_run=args.dry_run,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
