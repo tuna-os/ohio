@@ -249,4 +249,11 @@ config:
 
     # Add BudsLink to default system flatpaks
     echo 'flatpak "io.github.maniacx.BudsLink"' >> "%{install-root}%{datadir}/ublue-os/homebrew/system-flatpaks.Brewfile"
+
+    # Mirror the image's canonical /etc/xdg/mimeapps.list under
+    # /usr/share/ohio/xdg/mimeapps.list so ohio-mimeapps-migrate
+    # (tuna/mimeapps-migrate.bst) can reconcile retained stock MIME defaults
+    # after an in-place bootc switch or upgrade.
+    install -Dm0644 "%{install-root}%{sysconfdir}/xdg/mimeapps.list" \
+      "%{install-root}%{datadir}/ohio/xdg/mimeapps.list"
   - "%{install-extra}"
