@@ -89,6 +89,16 @@ class FlatpakPreinstallTests(unittest.TestCase):
         self.assertIn("flatpak-preinstall.service.d/archive-locale.conf", element)
 
 
+    def test_system_helper_skips_revokefs_for_sandboxed_stores(self) -> None:
+        # Bazaar's sandboxed revokefs-fuse mount fails on the host and
+        # Flatpak falls back to a copying pull anyway (tuna-os/ohio#161).
+        dropin = ROOT / "files/service-overrides/flatpak-system-helper.service.d/no-revokefs.conf"
+        lines = dropin.read_text().splitlines()
+        self.assertIn("[Service]", lines)
+        self.assertEqual([l for l in lines if l.startswith("Environment=")], ["Environment=FLATPAK_DISABLE_REVOKEFS=1"])
+        element = (ROOT / "elements/bluefin/firstboot-services.bst").read_text()
+        self.assertIn("/usr/lib/systemd/system/flatpak-system-helper.service.d/no-revokefs.conf", element)
+
 class DesktopDefaultsTests(unittest.TestCase):
     def enabled_extensions(self) -> list[str]:
         matches = re.findall(r"^\s*enabled-extensions=(\[.*\])$", EXTENSIONS.read_text(), re.M)
