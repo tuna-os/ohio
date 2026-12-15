@@ -18,7 +18,7 @@ body:
         |---|---|---|
         | Specific report | "Screen blanks on suspend on AMD ZBook, `journalctl` shows `amdgpu: failed to idle ring`" | Goes to **Ready** — an agent can pick this up today |
 
-        **Prefer the built-in reporter.** `ujust report` (or **Report a Problem** from the app grid) captures your image, kernel, extensions, hardware, and failed units, shows you the report, and files the issue for you. If it already filed an issue on your behalf, add a comment there instead of opening a second one. Use this form when the reporter is unavailable.
+        **Start from `ujust report`** (or **Report a Problem** from the app grid). It opens this form, and `ujust report` also prints a system summary (image, kernel, state, failed units) to paste below. The summary is collected locally and nothing is uploaded. Bluefin's reporter app can't file issues for Ohio yet, so please use this form.
 
   - type: markdown
     attributes:
