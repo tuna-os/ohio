@@ -18,6 +18,7 @@ sources:
 build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+- freedesktop-sdk.bst:components/sed.bst
 
 variables:
   strip-binaries: ""
@@ -26,7 +27,9 @@ config:
   install-commands:
   - install -Dm0644 org.tunaos.blueshell.preinstall "%{install-root}%{datadir}/flatpak/preinstall.d/org.tunaos.blueshell.preinstall"
   # Files' "Open in" entry names and opens the Blueshell Flatpak; the host
-  # has no ghostty binary to launch any more.
+  # has no ghostty binary to launch any more. Ghostty's extension comes from
+  # files/tuna/blueshell, since Ghostty's source is no longer built here.
+  - install -Dm0644 ghostty_nautilus.py "%{install-root}%{datadir}/nautilus-python/extensions/ghostty.py"
   - |
     sed -i -e "s|_('Open in Ghostty')|'Open in Blueshell'|" \
       -e "s|icon='com.mitchellh.ghostty'|icon='org.tunaos.blueshell'|" \
