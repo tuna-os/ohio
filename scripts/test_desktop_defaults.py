@@ -999,5 +999,18 @@ class UresourcedSessionProtectionTests(unittest.TestCase):
         self.assertIn("install -m0644 /usr/share/ohio/uresourced.conf /etc/uresourced.conf", element)
 
 
+class GdmFallbackSessionTests(unittest.TestCase):
+    """Tuna stays GDM's fallback even when /etc/gdm/custom.conf is replaced."""
+
+    def test_greeter_rewrites_gdms_built_in_default(self) -> None:
+        element = (ROOT / "elements/tuna/greeter.bst").read_text()
+        self.assertIn("schemas=%{datadir}/gdm/gdm.schemas", element)
+        self.assertIn("s#<default>gnome</default>#<default>tuna</default>#", element)
+        self.assertIn("re-fit Tuna as the fallback", element)
+
+    def test_custom_conf_still_names_tuna(self) -> None:
+        self.assertIn("FallbackSession=tuna", (ROOT / "files/tuna/custom.conf").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
