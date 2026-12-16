@@ -33,6 +33,9 @@
 #     hook and unit instead. That proves the move and the single greeting
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
+#   - gvfs ships the cloud-drive backends Online Accounts hands to Files
+#     (a .mount file and the daemon it names), so an account's "Files"
+#     switch has something to mount.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -743,6 +746,26 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "-c", "exec bash -xil 2>\"
         systemctl --user daemon-reload
     fi
 fi
+echo "Cloud drive backends"
+# Online Accounts' "Files" switch only works if gvfs has the provider's
+# backend: gvfs-goa-volume-monitor mounts the account through the daemon a
+# .mount file names. OneDrive (Microsoft 365) comes from gnome-build-meta's
+# gvfs. Google Drive is not in the list: gnome-build-meta builds gvfs with
+# -Dgoogle=false, as that backend needs libgdata, which still requires
+# libsoup 2 (tuna-os/tuna-desktop#1976). Add google when the image ships it.
+for backend in onedrive; do
+    mount=/usr/share/gvfs/mounts/$backend.mount
+    if [ ! -f "$mount" ]; then
+        fail "$mount is not installed"
+        continue
+    fi
+    exe=$(sed -n 's/^Exec=//p' "$mount" | head -1)
+    if [ -n "$exe" ] && [ -x "$exe" ]; then
+        ok "$backend.mount runs $exe"
+    else
+        fail "$backend.mount names ${exe:-no Exec}, which is not an executable"
+    fi
+done
 
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
