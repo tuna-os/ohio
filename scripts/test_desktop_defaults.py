@@ -464,6 +464,8 @@ class BazaarDefaultsTests(unittest.TestCase):
         self.assertIn("0010-bazaar-tuna-curated-row-first.patch", common)
         self.assertIn('s/ on Bluefin / on ${OS_NAME} /g', common)
         self.assertIn('s/@OS_NAME@/${OS_NAME}/g', common)
+        # common's MEGAsync notice (projectbluefin/common#1897) names the OS too.
+        self.assertIn('s/ Bluefin installs / ${OS_NAME} installs /g', common)
         hook = (ROOT / "patches/common/0009-bazaar-tuna-extensions-hook.patch").read_text()
         self.assertIn("Do Not Run on @OS_NAME@", hook)
         self.assertNotIn("Ohio", "".join(l for l in hook.splitlines() if l.startswith("+")))
