@@ -983,5 +983,21 @@ class SeatdPresetTests(unittest.TestCase):
         self.assertIn("  - tuna/seatd-preset.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
 
 
+class UresourcedSessionProtectionTests(unittest.TestCase):
+    """The active desktop keeps a memory floor that covers Tuna's session.slice."""
+
+    def test_config_raises_the_user_and_session_floors(self) -> None:
+        conf = configparser.ConfigParser(interpolation=None)
+        conf.read_string((ROOT / "files/tuna/integration/uresourced.conf").read_text())
+        self.assertEqual(conf["ActiveUser"]["MemoryMin"], "1G")
+        self.assertEqual(conf["SessionSlice"]["MemoryMin"], "768M")
+        self.assertEqual(conf["Global"]["MaxMemoryMin"], "10%")
+
+    def test_element_installs_it_over_etc(self) -> None:
+        element = (ROOT / "elements/tuna/session-integration.bst").read_text()
+        self.assertIn('install -Dm0644 uresourced.conf "%{install-root}%{datadir}/ohio/uresourced.conf"', element)
+        self.assertIn("install -m0644 /usr/share/ohio/uresourced.conf /etc/uresourced.conf", element)
+
+
 if __name__ == "__main__":
     unittest.main()
