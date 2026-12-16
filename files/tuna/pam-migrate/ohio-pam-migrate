@@ -58,6 +58,7 @@ SIMPLE_CONTROLS = frozenset({"required", "requisite", "sufficient", "optional", 
 NON_ENFORCING_ACTIONS = frozenset({"ignore", "ok", "done", "default"})
 DEFAULT_BACKUP_REL = "var/lib/ohio/pam-backups"
 DEFAULT_STATUS_REL = "run/ohio-pam-migrate/status.json"
+ROLLBACK_HOLD_FILENAME = "rollback-hold.json"
 GDM_ENTRYPOINTS = ("gdm-password", "gdm-autologin", "gdm-fingerprint", "gdm-smartcard", "tuna-lock", "tuna-lock-fingerprint")
 
 
@@ -122,8 +123,12 @@ class FilePlan:
         )
 
 
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return _sha256_bytes(text.encode("utf-8"))
 
 
 def _resolve_within_root(root: Path, candidate: Path) -> Path | None:
@@ -739,6 +744,35 @@ def _atomic_write_bytes(target: Path, data: bytes, mode: int) -> None:
         raise
 
 
+def _hold_file_path(backup_base: Path) -> Path:
+    return backup_base / ROLLBACK_HOLD_FILENAME
+
+
+def _is_held_after_rollback(root: Path, plans: list[FilePlan], backup_base: Path) -> bool:
+    """Return True if all planned files match an active explicit rollback hold."""
+    hold_path = _hold_file_path(backup_base)
+    if not hold_path.is_file() or not plans:
+        return False
+    try:
+        hold = json.loads(hold_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    expected = hold.get("files", {})
+    if not isinstance(expected, dict) or not expected:
+        return False
+    for plan in plans:
+        if expected.get(plan.path) != plan.original_sha256:
+            return False
+        target = root / plan.path.lstrip("/")
+        if not target.is_file() or _sha256_bytes(target.read_bytes()) != plan.original_sha256:
+            return False
+    return True
+
+
+def _clear_rollback_hold(backup_base: Path) -> None:
+    _hold_file_path(backup_base).unlink(missing_ok=True)
+
+
 def apply_plans(root: Path, plans: list[FilePlan], backup_base: Path) -> dict[str, Any]:
     """Back up original PAM files and apply surgical migrations atomically."""
     if not plans:
@@ -798,6 +832,7 @@ def apply_plans(root: Path, plans: list[FilePlan], backup_base: Path) -> dict[st
         _atomic_write_bytes(target, plan.migrated_text.encode("utf-8"), plan.mode)
         applied.append(plan.path)
 
+    _clear_rollback_hold(backup_base)
     return {"applied": applied, "backup_id": backup_id, "backup_dir": str(backup_dir)}
 
 
@@ -821,13 +856,15 @@ def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     restored: list[str] = []
+    hold_files: dict[str, str] = {}
     for item in manifest.get("files", []):
         backup_file = _resolve_within_root(target_dir, target_dir / item["backup_rel"])
         if backup_file is None or not backup_file.is_file():
             raise FileNotFoundError(f"backup payload missing for {item.get('path')}")
         payload = backup_file.read_bytes()
+        digest = _sha256_bytes(payload)
         expected_sha = item.get("original_sha256")
-        if expected_sha and hashlib.sha256(payload).hexdigest() != expected_sha:
+        if expected_sha and digest != expected_sha:
             raise RuntimeError(f"backup checksum mismatch for {backup_file}")
         rel_path = item["path"].lstrip("/")
         dest = root / rel_path
@@ -835,6 +872,21 @@ def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None)
             raise RuntimeError(f"refusing to overwrite symlink {dest}")
         _atomic_write_bytes(dest, payload, int(item.get("mode", 0o644)))
         restored.append(item["path"])
+        hold_files[item["path"]] = digest
+
+    backup_base.mkdir(parents=True, exist_ok=True)
+    os.chmod(backup_base, 0o700)
+    hold_payload = {
+        "schema": 1,
+        "backup_id": manifest.get("backup_id"),
+        "rolled_back_at": datetime.now(timezone.utc).isoformat(),
+        "files": hold_files,
+    }
+    _atomic_write_bytes(
+        _hold_file_path(backup_base),
+        (json.dumps(hold_payload, indent=2) + "\n").encode("utf-8"),
+        0o600,
+    )
 
     return {"backup_id": manifest.get("backup_id"), "restored": restored}
 
@@ -976,7 +1028,26 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         print(_format_report(scan))
+        manual = [asdict(f) for f in scan["findings"] if f.severity == "manual_review"]
         applied_res = {"applied": [], "backup_id": None, "backup_dir": None}
+
+        if scan["plans"] and _is_held_after_rollback(root, scan["plans"], backup_dir):
+            print(
+                "ohio-pam-migrate: skipping auto-migration because a user rollback is active; "
+                "run 'ujust migrate-pam apply' to re-apply."
+            )
+            _write_status(
+                status_file,
+                {
+                    "status": "held_after_rollback",
+                    "migrated": [],
+                    "backup_id": None,
+                    "backup_dir": None,
+                    "manual_review": manual,
+                },
+            )
+            return 0
+
         if scan["plans"]:
             try:
                 applied_res = apply_plans(root, scan["plans"], backup_dir)
@@ -990,7 +1061,6 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
 
-        manual = [asdict(f) for f in scan["findings"] if f.severity == "manual_review"]
         if manual:
             print(
                 "ohio-pam-migrate: WARNING: manual PAM review required; run 'ujust check-pam' for details.",

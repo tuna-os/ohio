@@ -147,6 +147,32 @@ class PamMigrateTests(unittest.TestCase):
         self.assertEqual(rb.returncode, 0, rb.stderr)
         self.assertEqual((root / "etc/pam.d/postlogin").read_text(), CLASSIC_POSTLOGIN)
 
+    def test_boot_after_rollback_holds_and_apply_clears_hold(self) -> None:
+        root = self.make_tree(postlogin=CLASSIC_POSTLOGIN)
+        self.assertEqual(self.run_cli("boot", "--root", str(root)).returncode, 0)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), SEALED_POSTLOGIN)
+
+        rb = self.run_cli("rollback", "--root", str(root))
+        self.assertEqual(rb.returncode, 0, rb.stderr)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), CLASSIC_POSTLOGIN)
+
+        # The next boot must not undo the explicit rollback.
+        boot_after_rb = self.run_cli("boot", "--root", str(root))
+        self.assertEqual(boot_after_rb.returncode, 0, boot_after_rb.stderr)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), CLASSIC_POSTLOGIN)
+        status = json.loads((root / "run/ohio-pam-migrate/status.json").read_text())
+        self.assertEqual(status["status"], "held_after_rollback")
+        self.assertTrue((root / "var/lib/ohio/pam-backups/rollback-hold.json").is_file())
+
+        # Explicit apply clears the hold and re-applies the migration.
+        apply_res = self.run_cli("apply", "--root", str(root))
+        self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), SEALED_POSTLOGIN)
+        self.assertFalse((root / "var/lib/ohio/pam-backups/rollback-hold.json").exists())
+
+        self.assertEqual(self.run_cli("boot", "--root", str(root)).returncode, 0)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), SEALED_POSTLOGIN)
+
     def test_preserves_local_policy_comments_and_trailing_session_rules(self) -> None:
         custom = (
             "#%PAM-1.0\n"
