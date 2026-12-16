@@ -1,0 +1,42 @@
+#!/bin/bash
+# Remove /etc/systemd/system/*.wants|*.requires symlinks whose unit no longer
+# exists (inherited from Bluefin/Dakota), then apply presets enable-only.
+# Runs once per machine (stamp file). Regular files are never touched.
+set -u
+root="${OHIO_ROOT:-}"
+etc="$root/etc/systemd/system"
+stamp="$root/var/lib/ohio/systemd-links-migrate.done"
+unit_dirs=("$etc" "$root/usr/lib/systemd/system" "$root/usr/local/lib/systemd/system" "$root/run/systemd/system")
+
+unit_exists() {
+    local name="$1" tmpl="" d
+    case "$name" in
+        *@?*.*) tmpl="${name%%@*}@.${name##*.}" ;;
+    esac
+    for d in "${unit_dirs[@]}"; do
+        [ -e "$d/$name" ] && return 0
+        [ -n "$tmpl" ] && [ -e "$d/$tmpl" ] && return 0
+    done
+    return 1
+}
+
+[ -e "$stamp" ] && exit 0
+[ -d "$etc" ] || exit 0
+
+for dir in "$etc"/*.wants "$etc"/*.requires; do
+    [ -d "$dir" ] || continue
+    for link in "$dir"/*; do
+        [ -L "$link" ] || continue
+        name="${link##*/}"
+        if ! unit_exists "$name"; then
+            echo "ohio-systemd-links-migrate: removing stale link $link"
+            rm -f -- "$link"
+        fi
+    done
+done
+
+if [ -z "$root" ]; then
+    systemctl preset-all --preset-mode=enable-only || true
+fi
+mkdir -p "$(dirname "$stamp")"
+: > "$stamp"
