@@ -327,6 +327,10 @@ RELEASES = {
     "bluefin/tealdeer.bst": Release(
         "tealdeer-rs/tealdeer", r"download/(?P<version>v[0-9.]+)/", "download/{tag}/",
         urls=4, skip="aarch64"),
+    # The x86_64 binary and its LICENSE; the ARM binary stays paused.
+    "tuna/omp.bst": Release(
+        "can1357/oh-my-pi", r"download/(?P<version>v[0-9.]+)/", "download/{tag}/",
+        urls=2, skip="arm64"),
     "bluefin/open-vm-tools.bst": Release(
         "vmware/open-vm-tools",
         r"download/(?P<version>stable-[0-9.]+)/open-vm-tools-[0-9.]+-[0-9]+\.tar\.gz",

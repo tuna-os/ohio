@@ -2,7 +2,9 @@
 # session and the login screen that replace GNOME Shell in Ohio. Built from
 # `main` and bumped by track-bst-sources; the crate list is regenerated from
 # Cargo.lock by `bst source track` (cargo2). The install mirrors the upstream
-# package recipe, packaging/arch/PKGBUILD `package()`.
+# package recipe, packaging/arch/PKGBUILD `package()`, including the opt-in
+# agent features (tuna-os/ohio#237); the agent quota meter (tuna-desktop#1919)
+# arrives with the extension ports below.
 #
 # Ohio carries patches in patches/tuna-desktop/:
 # - 0001 migrates GNOME's enabled-extensions before connecting the settings
@@ -2821,9 +2823,18 @@ config:
     if grep -q '"crates/extension-ports"' Cargo.toml; then
       ports="-p tuna-extension-ports"
     fi
+    # The opt-in agent features (tuna-os/ohio#237), once the tracked source
+    # has them: the crash-to-agent service (tuna-desktop#1927), the tuna-mcp
+    # server (#1920) and the dictation IBus engine (#1925).
+    agents=""
+    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation; do
+      if grep -q "\"crates/${crate%%:*}\"" Cargo.toml; then
+        agents="$agents -p ${crate#*:}"
+      fi
+    done
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-      -p tuna-x11-frames -p tuna-greeter $ports
+      -p tuna-x11-frames -p tuna-greeter $ports $agents
 
   install-commands:
   - |
@@ -2844,6 +2855,40 @@ config:
   - install -Dm0644 packaging/marlin/tuna-portals.conf "%{install-root}%{datadir}/xdg-desktop-portal/tuna-portals.conf"
   - install -Dm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service "%{install-root}%{datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service"
   - install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+  # Tuna's own keys in Settings > Keyboard, the open-agent shortcut among
+  # them, as packaging/arch/PKGBUILD installs them.
+  - install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml "%{install-root}%{datadir}/gnome-control-center/keybindings/50-tuna-shell.xml"
+  # The opt-in agent features (tuna-os/ohio#237), as packaging/arch/PKGBUILD
+  # installs them. Each is installed only; files/dconf/15-tuna-agents leaves
+  # every one off. Each step is skipped while the tracked source predates it.
+  - |
+    # Crash to agent (tuna-desktop#1927): tuna-session.target wants the unit,
+    # which stays idle while org.tuna.shell default-agent is empty.
+    if [ -x target/release/tuna-crash-agent ]; then
+      install -Dm0755 target/release/tuna-crash-agent "%{install-root}%{bindir}/tuna-crash-agent"
+      install -Dm0644 share/systemd/user/tuna-crash-agent.service \
+        "%{install-root}%{prefix}/lib/systemd/user/tuna-crash-agent.service"
+    fi
+  - |
+    # The coding-agent MCP server and Agent Skill (tuna-desktop#1920): no
+    # agent's configuration is touched.
+    if [ -x target/release/tuna-mcp ]; then
+      install -Dm0755 target/release/tuna-mcp "%{install-root}%{bindir}/tuna-mcp"
+      install -Dm0644 share/tuna-desktop/agent-skill/tuna-desktop/SKILL.md \
+        "%{install-root}%{datadir}/tuna-desktop/agent-skill/tuna-desktop/SKILL.md"
+      install -Dm0755 share/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py \
+        "%{install-root}%{datadir}/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py"
+    fi
+  - |
+    # Dictation (tuna-desktop#1925): ibus-daemon starts the engine only once
+    # the person adds and selects the "Dictation (Tuna)" input source.
+    if [ -x target/release/tuna-dictation-engine ]; then
+      install -Dm0755 target/release/tuna-dictation-engine "%{install-root}%{prefix}/libexec/tuna-dictation-engine"
+      install -Dm0644 share/ibus/component/tuna-dictation.xml \
+        "%{install-root}%{datadir}/ibus/component/tuna-dictation.xml"
+      install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
+        "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+    fi
   - install -Dm0755 packaging/marlin/tuna-geoclue-agent-policy "%{install-root}%{prefix}/libexec/tuna-geoclue-agent-policy"
   - install -d "%{install-root}%{datadir}/tuna-desktop/icons"
   - cp -a share/tuna-desktop/icons/. "%{install-root}%{datadir}/tuna-desktop/icons/"
