@@ -1,0 +1,1 @@
+Ohio's kernel, modules and boot loader are now signed with Ohio's own Secure Boot key instead of Dakota's. With Secure Boot on, a machine that enrolled Dakota's key must enroll Ohio's: turn Secure Boot off, boot Ohio, run `ujust enroll-secure-boot-key`, then turn Secure Boot on again.
