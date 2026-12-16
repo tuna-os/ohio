@@ -17,7 +17,10 @@
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
-#     (files/dconf/10-tuna-blur).
+#     (files/dconf/10-tuna-blur);
+#   - gvfs ships the cloud-drive backends Online Accounts hands to Files
+#     (a .mount file and the daemon it names), so an account's "Files"
+#     switch has something to mount.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -372,6 +375,27 @@ else:
         ok "no BrokenPipe errors from tuna-ext-* in this boot's journal"
     fi
 fi
+
+echo "Cloud drive backends"
+# Online Accounts' "Files" switch only works if gvfs has the provider's
+# backend: gvfs-goa-volume-monitor mounts the account through the daemon a
+# .mount file names. OneDrive (Microsoft 365) comes from gnome-build-meta's
+# gvfs. Google Drive is not in the list: gnome-build-meta builds gvfs with
+# -Dgoogle=false, as that backend needs libgdata, which still requires
+# libsoup 2 (tuna-os/tuna-desktop#1976). Add google when the image ships it.
+for backend in onedrive; do
+    mount=/usr/share/gvfs/mounts/$backend.mount
+    if [ ! -f "$mount" ]; then
+        fail "$mount is not installed"
+        continue
+    fi
+    exe=$(sed -n 's/^Exec=//p' "$mount" | head -1)
+    if [ -n "$exe" ] && [ -x "$exe" ]; then
+        ok "$backend.mount runs $exe"
+    else
+        fail "$backend.mount names ${exe:-no Exec}, which is not an executable"
+    fi
+done
 
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
