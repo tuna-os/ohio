@@ -163,6 +163,7 @@ config:
       exit 1
     fi
     sed -i -e "s/ on Bluefin / on ${OS_NAME} /g" -e "s/On Bluefin, /On ${OS_NAME}, /g" \
+      -e "s/ Bluefin installs / ${OS_NAME} installs /g" \
       -e "s/@OS_NAME@/${OS_NAME}/g" "${BAZAAR_YAML}"
     if [ "$(sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" | wc -l)" != 0 ]; then
       sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" >&2
