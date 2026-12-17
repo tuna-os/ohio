@@ -17,7 +17,10 @@
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
-#     (files/dconf/10-tuna-blur).
+#     (files/dconf/10-tuna-blur);
+#   - after the Tuna login, the boot transaction finished: no systemd job
+#     left (plymouth-quit-wait), multi-user.target and graphical.target
+#     active, the system not "starting", and Power Profiles answers on D-Bus.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -59,6 +62,39 @@ fails=0
 ok() { echo "  ok: $*"; }
 fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
 journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }
+
+echo "System targets"
+# GDM must release Plymouth when Tuna logs in. A plymouth-quit-wait job left
+# running holds multi-user.target and graphical.target open, the system stays
+# "starting", and power-profiles-daemon is never activated.
+settled=""
+for _ in $(seq 1 24); do
+    if ! systemctl list-jobs --no-legend 2>/dev/null | grep -q .; then settled=1; break; fi
+    sleep 5
+done
+if [ -n "$settled" ]; then
+    ok "no systemd jobs left after login"
+else
+    fail "systemd jobs still queued after login:"
+    systemctl list-jobs --after --no-pager 2>&1 | sed 's/^/    | /'
+fi
+for target in multi-user.target graphical.target; do
+    state=$(systemctl is-active "$target" 2>/dev/null || true)
+    if [ "$state" = active ]; then ok "$target is active"; else fail "$target is $state"; fi
+done
+state=$(systemctl is-system-running 2>/dev/null || true)
+case "$state" in
+    running|degraded) ok "systemctl is-system-running = $state" ;;
+    *) fail "systemctl is-system-running = $state" ;;
+esac
+start=$(date +%s)
+if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
+        --object-path /org/freedesktop/UPower/PowerProfiles \
+        --method org.freedesktop.DBus.Peer.Ping >/dev/null; then
+    ok "Power Profiles answered in $(( $(date +%s) - start )) s"
+else
+    fail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
+fi
 
 echo "LocalSearch"
 start=$(date +%s)
