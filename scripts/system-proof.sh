@@ -130,6 +130,9 @@ if [ -e /etc/pam.d/gdm-autologin ]; then
     grep -q 'pam_oo7.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin runs pam_oo7" || fail "gdm-autologin has no pam_oo7"
     ! grep -q 'pam_gnome_keyring.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin has no pam_gnome_keyring" || fail "gdm-autologin still references pam_gnome_keyring"
 fi
+# GDM dropped its gdm-pin service in 41.3; the file loaded pam_pin.so, which
+# nothing ships (elements/tuna/greeter.bst removes it).
+[ ! -e /etc/pam.d/gdm-pin ] && ok "no vestigial /etc/pam.d/gdm-pin" || fail "/etc/pam.d/gdm-pin is installed again"
 since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-password "$USER_NAME" "$PASSWORD" | sed 's/^/    | /'
