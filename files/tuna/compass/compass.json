@@ -1,0 +1,5 @@
+// Ohio's system-wide Compass defaults. The person's own compass.json wins key by key.
+{
+  // No Compass icon in the top bar; Super+Space opens it.
+  "tray": { "enabled": false }
+}
