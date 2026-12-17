@@ -194,6 +194,25 @@ config:
     export BLUEFIN_SHELL_ENABLE_MOTD
     EOF
 
+    # Switched Bluefin machines keep bluefin-cli from the removed
+    # ublue-os/experimental-tap (stuck at 0.11, shows its own MOTD beside
+    # uwelcome; tuna-os/ohio#257). Reinstall it from tuna-os/tap once per user
+    # in the background; the marker stops retries.
+    install -Dm644 /dev/null "%{install-root}%{sysconfdir}/profile.d/ohio-bluefin-cli-migrate.sh"
+    cat > "%{install-root}%{sysconfdir}/profile.d/ohio-bluefin-cli-migrate.sh" <<'EOF'
+    case "$-" in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
+    _ohio_brew=/home/linuxbrew/.linuxbrew/bin/brew
+    _ohio_mark="${XDG_STATE_HOME:-$HOME/.local/state}/ohio-bluefin-cli-migrated"
+    if [ -x "$_ohio_brew" ] && [ ! -e "$_ohio_mark" ] \
+      && grep -qs 'ublue-os/experimental-tap' /home/linuxbrew/.linuxbrew/Cellar/bluefin-cli/*/INSTALL_RECEIPT.json; then
+      mkdir -p "${_ohio_mark%/*}" && : > "$_ohio_mark"
+      ( "$_ohio_brew" tap tuna-os/tap \
+        && "$_ohio_brew" uninstall --ignore-dependencies bluefin-cli \
+        && "$_ohio_brew" install tuna-os/tap/bluefin-cli ) >/dev/null 2>&1 &
+    fi
+    unset _ohio_brew _ohio_mark
+    EOF
+
     # Generate ujust completions to match the upstream common image.
     install -d \
       "%{install-root}%{datadir}/bash-completion/completions" \
