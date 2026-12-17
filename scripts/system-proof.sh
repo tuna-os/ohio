@@ -54,7 +54,7 @@ for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
 done
 
 # shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} OHIO_TARGETS_PROOF=${OHIO_SYSTEM_PROOF:-${OHIO_BRANDING_PROOF:-required}} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} OHIO_TARGETS_PROOF=${OHIO_TARGETS_PROOF:-optional} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -64,15 +64,15 @@ fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
 journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }
 
 echo "System targets"
-# Until the installed payload carries the GDM session-registration fix
-# (tuna-desktop#1846), these are warnings when OHIO_SYSTEM_PROOF=optional, or
-# when it is unset and OHIO_BRANDING_PROOF=optional (a pull request installs
-# the older :stable payload, which the workflow signals that way).
+# Until elements/tuna/tuna-desktop.bst is pinned past the GDM
+# session-registration fix (tuna-desktop#1846), problems here are warnings on
+# every run. The default flips to required in the PR that bumps that pin;
+# OHIO_TARGETS_PROOF=required makes them fail the proof explicitly.
 tfail() {
-    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ] || [ "${OHIO_TARGETS_PROOF:-required}" = optional ]; then
-        echo "  warn: $*"
-    else
+    if [ "${OHIO_TARGETS_PROOF:-optional}" = required ]; then
         fail "$*"
+    else
+        echo "  warn: $*"
     fi
 }
 # GDM must release Plymouth when Tuna logs in. A plymouth-quit-wait job left
