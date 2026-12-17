@@ -8,10 +8,20 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "files/tuna/systemd-links-migrate/ohio-systemd-links-migrate"
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "files/tuna/systemd-links-migrate/ohio-systemd-links-migrate"
+ELEMENT = ROOT / "elements/tuna/systemd-links-migrate.bst"
 
 
 class SystemdLinksMigrateTest(unittest.TestCase):
+    def test_element_does_not_strip(self):
+        # A manual element strips by default with freedesktop-sdk-stripper,
+        # which core/sandbox-tools.bst does not provide: the build fails with
+        # exit 127. The payload has no binaries, so stripping is turned off.
+        lines = ELEMENT.read_text().splitlines()
+        self.assertIn("variables:", lines)
+        self.assertIn('  strip-binaries: ""', lines)
+
     def test_removes_only_stale_links(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
