@@ -1,0 +1,5 @@
+# Compass reads system defaults from compass/compass.json under
+# XDG_CONFIG_DIRS. Its sandbox cannot see the host's /etc/xdg, but does see
+# the host's /usr at /run/host/usr (host-os:ro), so Ohio's live there.
+[Environment]
+XDG_CONFIG_DIRS=/app/etc/xdg:/etc/xdg:/run/host/usr/share/tuna/xdg
