@@ -279,6 +279,60 @@ class TailscaleFeedTests(unittest.TestCase):
             updater.tailscale_release_tag("not JSON")
 
 
+class ReleaseLinksTests(unittest.TestCase):
+    """The changelog links a tracked update puts in its commit and PR."""
+
+    def release(self, repo="owner/project", link=""):
+        return updater.Release(repo, r"(?P<version>[0-9.]+)", "{version}", link=link)
+
+    def test_github_release_links_to_the_tag_and_the_comparison(self):
+        self.assertEqual(
+            updater.release_links(self.release(), "1.2.3", "v1.3.0"),
+            "[release](https://github.com/owner/project/releases/tag/v1.3.0)"
+            " · [compare](https://github.com/owner/project/compare/v1.2.3...v1.3.0)")
+
+    def test_comparison_keeps_the_tags_v_prefix_convention(self):
+        links = updater.release_links(self.release(), "v1.2.3", "1.3.0")
+        self.assertIn("compare/1.2.3...1.3.0", links)
+        links = updater.release_links(self.release(), "1.2.3", "1.3.0")
+        self.assertIn("compare/1.2.3...1.3.0", links)
+
+    def test_several_old_versions_get_no_comparison(self):
+        links = updater.release_links(self.release(), "1.2.3, 1.2.4", "v1.3.0")
+        self.assertEqual(links, "[release](https://github.com/owner/project/releases/tag/v1.3.0)")
+
+    def test_commit_pin_links_only_the_comparison(self):
+        old, new = "a" * 40, "b" * 40
+        self.assertEqual(updater.release_links(self.release(), old, new),
+                         f"[compare](https://github.com/owner/project/compare/{old}...{new})")
+
+    def test_release_outside_github_uses_its_changelog_link(self):
+        release = self.release(repo="", link="https://example.invalid/notes/{version}")
+        self.assertEqual(updater.release_links(release, "1.2", "v1.3"),
+                         "[release](https://example.invalid/notes/1.3)")
+        self.assertEqual(updater.release_links(self.release(repo=""), "1.2", "v1.3"), "")
+
+
+class GnomeShellVersionTests(unittest.TestCase):
+    def read(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "elements").mkdir()
+            (Path(tmp) / "elements/gnome-build-meta.bst").write_text(text)
+            with mock.patch.object(updater, "ROOT", Path(tmp)):
+                return updater.gnome_shell_version()
+
+    def test_reads_the_tracked_gnome_major_version(self):
+        self.assertEqual(self.read("sources:\n- kind: git\n  track: gnome-49\n"), "49")
+
+    def test_ignores_other_track_lines(self):
+        self.assertEqual(self.read("  track: master\n  # track: gnome-1\n  track: gnome-50\n"), "50")
+
+    def test_unreadable_track_fails_closed(self):
+        for text in ("", "  track: master\n", "  track: gnome-49-beta\n"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.read(text)
+
+
 # Actual CLI subprocesses with recording tools on PATH. No network, Podman,
 # host changes, GitHub writes, or source changes in the real checkout.
 STUB = r'''import json, os, pathlib, re, sys
