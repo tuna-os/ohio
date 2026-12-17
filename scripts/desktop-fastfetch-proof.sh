@@ -6,7 +6,7 @@
 # then open the default terminal, Blueshell, through xdg-terminal-exec running
 # fastfetch, screendump it through the QEMU monitor, and require tesseract to
 # read fastfetch back (scripts/fastfetch-ocr-match.sh) and the window to be
-# Blueshell's. A payload without Blueshell (a pull request installs :testing
+# Blueshell's. A payload without the Blueshell Flatpak (a pull request installs :testing
 # before Blueshell merged) falls back to scripts/vte_term.py.
 #
 #   desktop-fastfetch-proof.sh <ssh_port> <monitor_socket> <user> <password> <out.png>
@@ -44,7 +44,8 @@ BRANDING=0
 bash "$HERE/branding-proof.sh" "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" || BRANDING=$?
 
 BLUESHELL=0
-"${SSH[@]}" test -e /usr/share/applications/org.tunaos.blueshell.desktop && BLUESHELL=1
+# Blueshell is a first-boot Flatpak preinstall (the branding proof waited for it).
+"${SSH[@]}" flatpak info org.tunaos.blueshell >/dev/null 2>&1 && BLUESHELL=1
 [ "$BLUESHELL" = 1 ] || {
     echo "::warning::the installed payload has no Blueshell; opening fastfetch in vte_term.py"
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/vte_term.py" "${USER_NAME}@127.0.0.1:/var/tmp/vte_term.py"
@@ -66,6 +67,8 @@ socket=$(printf '%s\n' "$env" | sed -n "s/^WAYLAND_DISPLAY=//p")
 [ -n "$socket" ] || socket=$(cd "$XDG_RUNTIME_DIR" && ls -t wayland-[0-9] tuna-nested-[0-9]* 2>/dev/null | grep -v "\.lock$" | head -1)
 [ -n "$socket" ] || { echo "no Wayland socket for $(id -un): is the session logged in?" >&2; ls -la "$XDG_RUNTIME_DIR" >&2; exit 1; }
 desktop=$(printf '%s\n' "$env" | sed -n "s/^XDG_CURRENT_DESKTOP=//p")
+data_dirs=$(printf '%s\n' "$env" | sed -n "s/^XDG_DATA_DIRS=//p")
+data_dirs="${data_dirs:-/usr/local/share:/usr/share}:/var/lib/flatpak/exports/share"
 command="fastfetch; echo OHIO-E2E-FASTFETCH"
 if [ "$BLUESHELL" = 1 ]; then
     set -- xdg-terminal-exec bash -c "$command; exec bash --norc --noprofile"
@@ -74,7 +77,7 @@ else
 fi
 systemd-run --user --collect --unit=ohio-e2e-fastfetch \
     -E WAYLAND_DISPLAY="$socket" -E XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-    -E XDG_CURRENT_DESKTOP="${desktop:-Tuna:GNOME}" "$@"
+    -E XDG_CURRENT_DESKTOP="${desktop:-Tuna:GNOME}" -E XDG_DATA_DIRS="$data_dirs" "$@"
 GUEST
 
 sleep 15
@@ -96,10 +99,10 @@ for attempt in $(seq 1 24); do
         if bash "$HERE/fastfetch-ocr-match.sh" "${WORK}/ocr.txt"; then
             echo "fastfetch read back from the desktop (attempt ${attempt})"
             if [ "$BLUESHELL" = 1 ]; then
-                # The window is Blueshell's, opened with its app id.
+                # The window is Blueshell's: the Flatpak's process carries its app id.
                 # shellcheck disable=SC2016 # expanded by the guest shell
-                "${SSH[@]}" 'pgrep -u "$(id -u)" -af ghostty' | tee "${WORK}/terminal.txt"
-                grep -q -- '--class=org.tunaos.blueshell' "${WORK}/terminal.txt" ||
+                "${SSH[@]}" 'pgrep -u "$(id -u)" -af org.tunaos.blueshell' | tee "${WORK}/terminal.txt"
+                grep -q -- 'org.tunaos.blueshell' "${WORK}/terminal.txt" ||
                     { echo "xdg-terminal-exec did not open Blueshell" >&2; exit 1; }
                 echo "OHIO_TERMINAL_OK terminal=org.tunaos.blueshell.desktop via=xdg-terminal-exec"
             fi
