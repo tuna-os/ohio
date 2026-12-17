@@ -148,7 +148,7 @@ validate:
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_initramfs_list
     python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote
-    python3 -m unittest scripts.test_render_card
+    python3 -m unittest scripts.test_render_card scripts.test_bst_progress
     python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
