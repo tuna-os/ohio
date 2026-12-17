@@ -34,6 +34,14 @@ sudo bootc switch ghcr.io/tuna-os/ohio:stable
 
 Use `:testing` for the daily build.
 
+**Secure Boot:** Ohio signs its kernel and boot loader with its own key, not Dakota's or Bluefin's. With Secure Boot on, the firmware refuses Ohio's kernel until that key is enrolled. This also applies to an Ohio machine that enrolled Dakota's key before Ohio got its own. Turn Secure Boot off in your firmware settings before you switch or update, boot Ohio, and run:
+
+```sh
+ujust enroll-secure-boot-key
+```
+
+Finish the enrolment in MokManager at the next boot, then turn Secure Boot on again. If Ohio does not boot, pick the previous entry in the boot menu to start the system you switched from.
+
 **NVIDIA GPUs:** `ghcr.io/tuna-os/ohio` is the non-NVIDIA image (AMD, Intel, and Nouveau). If you are switching from an NVIDIA image (such as `ghcr.io/projectbluefin/dakota-nvidia`) and want to keep the proprietary NVIDIA driver stack (open kernel modules for Turing+ GPUs: GTX 16xx, RTX 20xx–50xx), switch to `ghcr.io/tuna-os/ohio-nvidia:testing` instead — `:stable` promotion for `ohio-nvidia` is not wired yet (tracked in [#201](https://github.com/tuna-os/ohio/issues/201)):
 
 ```sh
