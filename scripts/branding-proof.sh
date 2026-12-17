@@ -12,7 +12,9 @@
 #   - plain `fastfetch`, in an interactive login shell, is not an alias and
 #     prints the image's lettermark and "<name> · part of <project>";
 #   - verify-sibling-branding (the boot-time contract) passes;
-#   - xdg-terminal-exec picks Blueshell.
+#   - xdg-terminal-exec picks Blueshell: the image preinstalls the
+#     org.tunaos.blueshell Flatpak and names it first in every
+#     xdg-terminals.list, and xdg-terminal-exec resolves to it.
 # It also screendumps the desktop, before any window opens, to
 # <out_dir>/desktop-wallpaper.png, and writes its log to
 # <out_dir>/branding-proof.log.
@@ -91,11 +93,38 @@ attribution="${SIBLING_NAME}  ·  part of ${TUNAOS_PROJECT_NAME}"
 if printf '%s\n' "$out" | grep -qF -- "$attribution"; then ok "fastfetch prints '$attribution'"; else fail "fastfetch did not print '$attribution'"; fi
 if printf '%s\n' "$out" | grep -qiwE 'bluefin|aurora|bazzite|ublue'; then fail "fastfetch names an upstream project"; fi
 
+# Blueshell is a Flatpak that flatpak-preinstall.service installs on first
+# boot (tuna/blueshell.bst), not part of the image, and the installer copies
+# no Flatpaks: the installed VM may not have it yet. Its desktop entry is then
+# stood in for by a minimal TerminalEmulator entry, so the image's own
+# xdg-terminal-exec and lists still have to choose it; the session finds the
+# real one in the Flatpak exports, which this ssh shell's default
+# XDG_DATA_DIRS leaves out. Because xdg-terminal-exec falls back to any
+# TerminalEmulator entry, the lists must also name Blueshell first.
+PREINSTALL=/usr/share/flatpak/preinstall.d/org.tunaos.blueshell.preinstall
+if grep -qxF '[Flatpak Preinstall org.tunaos.blueshell]' "$PREINSTALL" 2>/dev/null; then ok "$PREINSTALL preinstalls org.tunaos.blueshell"
+else fail "$PREINSTALL does not preinstall org.tunaos.blueshell"; fi
+for list in /usr/share/xdg-terminal-exec/tuna-xdg-terminals.list \
+            /usr/share/xdg-terminal-exec/gnome-xdg-terminals.list /etc/xdg/xdg-terminals.list; do
+    first=$(grep -v -e '^#' -e '^[[:space:]]*$' "$list" 2>/dev/null | head -1)
+    if [ "$first" = org.tunaos.blueshell.desktop ]; then ok "$list names $first first"
+    else fail "$list names '${first:-nothing}' first"; fi
+done
+TERMINAL_DATA=/var/lib/flatpak/exports/share
+if ! flatpak info --system org.tunaos.blueshell >/dev/null 2>&1; then
+    TERMINAL_DATA=$(mktemp -d)
+    mkdir -p "$TERMINAL_DATA/applications"
+    printf '%s\n' '[Desktop Entry]' Type=Application Name=Blueshell Exec=/usr/bin/true \
+        'Categories=System;TerminalEmulator;' >"$TERMINAL_DATA/applications/org.tunaos.blueshell.desktop"
+    echo "  note: org.tunaos.blueshell is not installed yet; a stand-in desktop entry takes its place"
+fi
 for desktop in Tuna:GNOME GNOME ""; do
-    id=$(XDG_CURRENT_DESKTOP="$desktop" xdg-terminal-exec --print-id 2>&1)
+    id=$(XDG_DATA_DIRS="$TERMINAL_DATA:/usr/local/share:/usr/share" XDG_CURRENT_DESKTOP="$desktop" \
+         xdg-terminal-exec --print-id 2>&1)
     if [ "$id" = org.tunaos.blueshell.desktop ]; then ok "xdg-terminal-exec (XDG_CURRENT_DESKTOP='$desktop') picks $id"
     else fail "xdg-terminal-exec (XDG_CURRENT_DESKTOP='$desktop') picks $id"; fi
 done
+[ "$TERMINAL_DATA" = /var/lib/flatpak/exports/share ] || rm -rf "$TERMINAL_DATA"
 
 . /usr/lib/os-release
 for field in "PRETTY_NAME=$PRETTY_NAME" "LOGO=$LOGO" "ANSI_COLOR=$ANSI_COLOR" "DOCUMENTATION_URL=$DOCUMENTATION_URL"; do
