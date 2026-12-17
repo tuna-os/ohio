@@ -12,7 +12,7 @@
 #   - plain `fastfetch`, in an interactive login shell, is not an alias and
 #     prints the image's lettermark and "<name> · part of <project>";
 #   - verify-sibling-branding (the boot-time contract) passes;
-#   - xdg-terminal-exec picks Blueshell.
+#   - xdg-terminal-exec picks Blueshell, the Flatpak preinstalled on first boot.
 # It also screendumps the desktop, before any window opens, to
 # <out_dir>/desktop-wallpaper.png, and writes its log to
 # <out_dir>/branding-proof.log.
@@ -90,6 +90,17 @@ if printf '%s\n' "$out" | grep -qF -- "$logo"; then ok "fastfetch draws the ${SI
 attribution="${SIBLING_NAME}  ·  part of ${TUNAOS_PROJECT_NAME}"
 if printf '%s\n' "$out" | grep -qF -- "$attribution"; then ok "fastfetch prints '$attribution'"; else fail "fastfetch did not print '$attribution'"; fi
 if printf '%s\n' "$out" | grep -qiwE 'bluefin|aurora|bazzite|ublue'; then fail "fastfetch names an upstream project"; fi
+
+# Blueshell is a first-boot FlatPark preinstall, which needs the network:
+# give it time, and search the Flatpak exports the session's
+# XDG_DATA_DIRS carries.
+for _ in $(seq 1 60); do
+    flatpak info org.tunaos.blueshell >/dev/null 2>&1 && break
+    sleep 10
+done
+if flatpak info org.tunaos.blueshell >/dev/null 2>&1; then ok "org.tunaos.blueshell is installed"
+else fail "org.tunaos.blueshell was not installed by the first-boot preinstall"; fi
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/flatpak/exports/share"
 
 for desktop in Tuna:GNOME GNOME ""; do
     id=$(XDG_CURRENT_DESKTOP="$desktop" xdg-terminal-exec --print-id 2>&1)
