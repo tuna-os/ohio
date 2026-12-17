@@ -63,50 +63,6 @@ ok() { echo "  ok: $*"; }
 fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
 journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }
 
-echo "System targets"
-# Until elements/tuna/tuna-desktop.bst is pinned past the GDM
-# session-registration fix (tuna-desktop#1846), problems here are warnings on
-# every run. The default flips to required in the PR that bumps that pin;
-# OHIO_TARGETS_PROOF=required makes them fail the proof explicitly.
-tfail() {
-    if [ "${OHIO_TARGETS_PROOF:-optional}" = required ]; then
-        fail "$*"
-    else
-        echo "  warn: $*"
-    fi
-}
-# GDM must release Plymouth when Tuna logs in. A plymouth-quit-wait job left
-# running holds multi-user.target and graphical.target open, the system stays
-# "starting", and power-profiles-daemon is never activated.
-settled=""
-for _ in $(seq 1 24); do
-    if ! systemctl list-jobs --no-legend 2>/dev/null | grep -q .; then settled=1; break; fi
-    sleep 5
-done
-if [ -n "$settled" ]; then
-    ok "no systemd jobs left after login"
-else
-    tfail "systemd jobs still queued after login:"
-    systemctl list-jobs --after --no-pager 2>&1 | sed 's/^/    | /'
-fi
-for target in multi-user.target graphical.target; do
-    state=$(systemctl is-active "$target" 2>/dev/null || true)
-    if [ "$state" = active ]; then ok "$target is active"; else tfail "$target is $state"; fi
-done
-state=$(systemctl is-system-running 2>/dev/null || true)
-case "$state" in
-    running|degraded) ok "systemctl is-system-running = $state" ;;
-    *) tfail "systemctl is-system-running = $state" ;;
-esac
-start=$(date +%s)
-if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
-        --object-path /org/freedesktop/UPower/PowerProfiles \
-        --method org.freedesktop.DBus.Peer.Ping >/dev/null; then
-    ok "Power Profiles answered in $(( $(date +%s) - start )) s"
-else
-    tfail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
-fi
-
 echo "LocalSearch"
 start=$(date +%s)
 if timeout 60 gdbus call --session --dest org.freedesktop.Tracker3.Miner.Files \
@@ -418,6 +374,50 @@ else:
     else
         ok "no BrokenPipe errors from tuna-ext-* in this boot's journal"
     fi
+fi
+
+echo "System targets"
+# Until elements/tuna/tuna-desktop.bst is pinned past the GDM
+# session-registration fix (tuna-desktop#1846), problems here are warnings on
+# every run. The default flips to required in the PR that bumps that pin;
+# OHIO_TARGETS_PROOF=required makes them fail the proof explicitly.
+tfail() {
+    if [ "${OHIO_TARGETS_PROOF:-optional}" = required ]; then
+        fail "$*"
+    else
+        echo "  warn: $*"
+    fi
+}
+# GDM must release Plymouth when Tuna logs in. A plymouth-quit-wait job left
+# running holds multi-user.target and graphical.target open, the system stays
+# "starting", and power-profiles-daemon is never activated.
+settled=""
+for _ in $(seq 1 24); do
+    if ! systemctl list-jobs --no-legend 2>/dev/null | grep -q .; then settled=1; break; fi
+    sleep 5
+done
+if [ -n "$settled" ]; then
+    ok "no systemd jobs left after login"
+else
+    tfail "systemd jobs still queued after login:"
+    systemctl list-jobs --after --no-pager 2>&1 | sed 's/^/    | /' || true
+fi
+for target in multi-user.target graphical.target; do
+    state=$(systemctl is-active "$target" 2>/dev/null || true)
+    if [ "$state" = active ]; then ok "$target is active"; else tfail "$target is $state"; fi
+done
+state=$(systemctl is-system-running 2>/dev/null || true)
+case "$state" in
+    running|degraded) ok "systemctl is-system-running = $state" ;;
+    *) tfail "systemctl is-system-running = $state" ;;
+esac
+start=$(date +%s)
+if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
+        --object-path /org/freedesktop/UPower/PowerProfiles \
+        --method org.freedesktop.DBus.Peer.Ping >/dev/null; then
+    ok "Power Profiles answered in $(( $(date +%s) - start )) s"
+else
+    tfail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
 fi
 
 echo "${fails} failure(s)"
