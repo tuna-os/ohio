@@ -343,6 +343,10 @@ class CompassDefaultsTests(unittest.TestCase):
         launcher = parser["org/tuna/shell/launcher"]
         self.assertEqual(launcher["app-ids"], "['org.tunaos.compass']")
         self.assertEqual(launcher["list-windows-allowed-clients"], "['org.tunaos.compass']")
+        # tuna-os/ohio#98: Compass may read the clipboard history without a prompt,
+        # and the grant does not switch the history itself on.
+        self.assertEqual(launcher["clipboard-history-allowed-clients"], "['org.tunaos.compass']")
+        self.assertNotIn("clipboard-history-denied-clients", launcher)
         providers = parser["org/gnome/desktop/search-providers"]
         self.assertIn("'org.tunaos.compass.desktop'", providers["enabled"])
         self.assertNotIn("ai", providers["enabled"].lower())
