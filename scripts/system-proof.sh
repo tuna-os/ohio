@@ -64,6 +64,15 @@ fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
 journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }
 
 echo "System targets"
+# Until the installed payload carries the GDM session-registration fix
+# (tuna-desktop#1846), OHIO_SYSTEM_PROOF=optional reports these as warnings.
+tfail() {
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  warn: $*"
+    else
+        fail "$*"
+    fi
+}
 # GDM must release Plymouth when Tuna logs in. A plymouth-quit-wait job left
 # running holds multi-user.target and graphical.target open, the system stays
 # "starting", and power-profiles-daemon is never activated.
@@ -75,17 +84,17 @@ done
 if [ -n "$settled" ]; then
     ok "no systemd jobs left after login"
 else
-    fail "systemd jobs still queued after login:"
+    tfail "systemd jobs still queued after login:"
     systemctl list-jobs --after --no-pager 2>&1 | sed 's/^/    | /'
 fi
 for target in multi-user.target graphical.target; do
     state=$(systemctl is-active "$target" 2>/dev/null || true)
-    if [ "$state" = active ]; then ok "$target is active"; else fail "$target is $state"; fi
+    if [ "$state" = active ]; then ok "$target is active"; else tfail "$target is $state"; fi
 done
 state=$(systemctl is-system-running 2>/dev/null || true)
 case "$state" in
     running|degraded) ok "systemctl is-system-running = $state" ;;
-    *) fail "systemctl is-system-running = $state" ;;
+    *) tfail "systemctl is-system-running = $state" ;;
 esac
 start=$(date +%s)
 if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
@@ -93,7 +102,7 @@ if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
         --method org.freedesktop.DBus.Peer.Ping >/dev/null; then
     ok "Power Profiles answered in $(( $(date +%s) - start )) s"
 else
-    fail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
+    tfail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
 fi
 
 echo "LocalSearch"
