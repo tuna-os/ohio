@@ -20,6 +20,14 @@ config:
     EOF
 
   - |
+    # avahi-daemon is the single mDNS responder; resolved must not also bind 5353.
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/resolved.conf.d/ohio-mdns.conf"
+    cat > "%{install-root}%{indep-libdir}/systemd/resolved.conf.d/ohio-mdns.conf" <<'EOF'
+    [Resolve]
+    MulticastDNS=no
+    EOF
+
+  - |
     install -Dm644 /dev/null "%{install-root}%{sysconfdir}/hosts"
     cat > "%{install-root}%{sysconfdir}/hosts" <<'EOF'
     127.0.0.1   localhost
