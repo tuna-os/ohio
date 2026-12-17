@@ -13,6 +13,11 @@ build-depends:
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
+# The sandbox has no freedesktop-sdk-stripper, and there is nothing to strip:
+# the payload is a shell script and a unit file.
+variables:
+  strip-binaries: ""
+
 config:
   install-commands:
   - install -Dm0755 ohio-systemd-links-migrate "%{install-root}%{prefix}/libexec/ohio-systemd-links-migrate"
