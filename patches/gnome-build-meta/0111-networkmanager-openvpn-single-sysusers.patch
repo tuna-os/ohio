@@ -1,0 +1,31 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta stops installing its own NetworkManager-openvpn sysusers file.
+Subject: gnomeos-deps/NetworkManager-openvpn: drop duplicate sysusers file
+
+NetworkManager-openvpn already installs nm-openvpn-sysusers.conf. The
+extra nm-openvpn.conf makes systemd-sysusers log a conflict on every boot.
+
+diff --git a/elements/gnomeos-deps/NetworkManager-openvpn.bst b/elements/gnomeos-deps/NetworkManager-openvpn.bst
+index 090cd8d..c2145f2 100644
+--- a/elements/gnomeos-deps/NetworkManager-openvpn.bst
++++ b/elements/gnomeos-deps/NetworkManager-openvpn.bst
+@@ -5,8 +5,6 @@ sources:
+   url: gnome:NetworkManager-openvpn.git
+   track: '*.*'
+   ref: 1.12.5-0-gd03d6a636866e9be9fbec7977ef377c191fb2988
+-- kind: local
+-  path: files/NetworkManager-openvpn/sysusers.conf
+ 
+ build-depends:
+ - (@): include/gcc-for-recc.yml
+@@ -23,10 +21,3 @@ depends:
+ variables:
+   conf-local: >-
+     --with-gtk4
+-
+-config:
+-  install-commands:
+-    (>):
+-    - |
+-      sysusersdir="$(pkg-config --variable=sysusersdir systemd)"
+-      install -Dm644 sysusers.conf "%{install-root}${sysusersdir}/nm-openvpn.conf"
