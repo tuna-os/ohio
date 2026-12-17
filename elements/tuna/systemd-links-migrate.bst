@@ -1,6 +1,6 @@
 # One-shot cleanup of /etc/systemd/system/*.wants links to units Ohio does not
-# ship, inherited from an in-place bootc switch from Bluefin (tuna-os/ohio#262),
-# followed by `systemctl preset-all --preset-mode=enable-only`.
+# ship, inherited from an in-place bootc switch from Bluefin (tuna-os/ohio#262).
+# It only removes links; it does not apply presets (tuna-os/ohio#274).
 kind: manual
 
 sources:
