@@ -135,7 +135,9 @@ sleep 1
 sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-password "$USER_NAME" "$PASSWORD" | sed 's/^/    | /'
 [ "${PIPESTATUS[0]}" = 0 ] && ok "gdm-password authenticated $USER_NAME" || fail "gdm-password did not authenticate $USER_NAME"
 sleep 2
-keyring_faults=$(journal | grep -E 'pam_gnome_keyring\.so' || true)
+# ohio-pam-keyring-migrate.service's own description and messages name
+# pam_gnome_keyring.so; they are not faults (its result is checked below).
+keyring_faults=$(journal | grep -E 'pam_gnome_keyring\.so' | grep -v 'ohio-pam-keyring-migrate' || true)
 if [ -n "$keyring_faults" ]; then
     fail "pam_gnome_keyring errors reported in this boot's journal:"
     printf '%s\n' "$keyring_faults" | sed 's/^/    | /'
