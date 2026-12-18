@@ -110,6 +110,8 @@ depends:
   - bluefin/nfs-utils.bst
   # LDAP client library for SSSD, adcli and realmd (#116).
   - bluefin/openldap.bst
+  # Active Directory join tool, used by realmd and SSSD (#116).
+  - bluefin/adcli.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
