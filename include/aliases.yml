@@ -52,7 +52,6 @@ aliases:
   netfilter_pub: https://www.netfilter.org/pub/
   nuget: https://api.nuget.org/
   nvidia: https://us.download.nvidia.com/
-  openldap: https://openldap.org/
   openvpn: https://swupdate.openvpn.org/community/releases/
   pagure_releases: https://releases.pagure.org/
   phosh: https://sources.phosh.mobi/releases/
