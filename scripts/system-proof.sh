@@ -123,7 +123,7 @@ done
 [ -n "$pam_dir" ] || missing="$missing pam_mkhomedir.so"
 # GOA's Kerberos provider ships goa-identity-service; it is built only with
 # -Dkerberos=true.
-goa_identity=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 2 -name goa-identity-service -type f 2>/dev/null | head -n 1)
+goa_identity=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 2 -name goa-identity-service -type f 2>/dev/null | head -n 1 || true)
 [ -n "$goa_identity" ] || missing="$missing goa-identity-service"
 if [ -z "$missing" ]; then
     ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, pam_mkhomedir.so and goa-identity-service are installed"
