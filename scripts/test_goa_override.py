@@ -23,6 +23,15 @@ class GoaOverrideTests(unittest.TestCase):
         self.assertRegex(element, r"url: gnome_downloads:gnome-online-accounts/3\.\d+/gnome-online-accounts-3\.\d+\.\d+\.tar\.xz")
         self.assertIn("- kind: patch_queue\n  path: patches/gnome-online-accounts\n", element)
 
+    def test_the_element_builds_goas_kerberos_provider(self) -> None:
+        # Settings > Users > Enterprise Login and Online Accounts' Kerberos
+        # row need GOA's kerberos provider and goa-identity-service (#116).
+        element = ELEMENT.read_text()
+        self.assertRegex(element, r"(?m)^  meson-local: >-\n(?:    .*\n)*?    -Dkerberos=true$")
+        self.assertIn("- freedesktop-sdk.bst:components/krb5.bst\n", element)
+        proof = (ROOT / "scripts/system-proof.sh").read_text()
+        self.assertIn("goa-identity-service", proof)
+
     def test_every_patch_says_where_it_stands_upstream(self) -> None:
         patches = sorted(PATCHES.glob("*.patch"))
         self.assertTrue(patches)

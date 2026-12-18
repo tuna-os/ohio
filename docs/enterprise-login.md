@@ -11,6 +11,8 @@ needs.
 - `adcli` for Active Directory joins (`bluefin/adcli.bst`).
 - `realmd` for `realm join` and Settings > Users > Enterprise Login
   (`bluefin/realmd.bst`).
+- GNOME Online Accounts with its Kerberos provider and
+  `goa-identity-service` (`tuna/gnome-online-accounts.bst`, `-Dkerberos=true`).
 - `pam_mkhomedir.so` from Linux-PAM creates home directories for directory
   users. Ohio does not ship oddjob.
 
