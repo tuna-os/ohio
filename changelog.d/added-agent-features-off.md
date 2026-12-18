@@ -1,0 +1,1 @@
+Tuna's agent features ship installed and off: Oh My Pi (omp) and the Agents app (from FlatPark), crash diagnosis, the tuna-mcp server and agent skill, dictation and the quota meter. Shift+Ctrl+Super+A opens your agent once you pick one; until then it does nothing.

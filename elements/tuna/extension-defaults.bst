@@ -16,6 +16,9 @@
 #   (files/dconf/13-tuna-compass; the app is tuna/compass.bst).
 # - Bazaar as the store behind the app menu's App Details and Uninstall…
 #   (files/dconf/14-tuna-bazaar; Ohio's Bazaar files are tuna/bazaar.bst).
+# - Tuna's opt-in agent features, all off: an empty default agent and the
+#   open-agent key, which does nothing until one is picked
+#   (files/dconf/15-tuna-agents).
 kind: manual
 
 sources:
@@ -45,4 +48,5 @@ config:
   - install -Dm644 dconf/12-tuna-shake-to-find "%{install-root}%{sysconfdir}/dconf/db/distro.d/12-tuna-shake-to-find"
   - install -Dm644 dconf/13-tuna-compass "%{install-root}%{sysconfdir}/dconf/db/distro.d/13-tuna-compass"
   - install -Dm644 dconf/14-tuna-bazaar "%{install-root}%{sysconfdir}/dconf/db/distro.d/14-tuna-bazaar"
+  - install -Dm644 dconf/15-tuna-agents "%{install-root}%{sysconfdir}/dconf/db/distro.d/15-tuna-agents"
   - install -Dm644 tuna-extensions/zz3-tuna-extensions.gschema.override "%{install-root}%{datadir}/glib-2.0/schemas/zz3-tuna-extensions.gschema.override"

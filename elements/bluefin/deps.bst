@@ -70,6 +70,10 @@ depends:
   # Text Editor as the plain-text default.
   - tuna/office-suite.bst
   - tuna/compass.bst
+  # The agent features' apps, off until the person picks an agent: Agents
+  # (a FlatPark preinstall) and its backend omp.
+  - tuna/agents.bst
+  - tuna/omp.bst
   # Ohio's Bazaar hook and bazaar.service preset, on top of common's Bazaar.
   - tuna/bazaar.bst
   # Opens .flatpakrepo files (Bazaar does not).

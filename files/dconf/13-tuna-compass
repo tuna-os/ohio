@@ -19,9 +19,16 @@ switch-input-source-backward=['<Shift><Super><Alt>space']
 # (tuna-desktop#1687). Ohio pre-grants it to Compass, so its window switcher
 # works without a first-use prompt. Keys this image's Tuna Desktop does not
 # know yet are ignored by dconf readers until those land.
+# Clipboard history (tuna-desktop#1651, tuna-os/ohio#98): the read grant for
+# org.tuna.Shell.ClipboardHistory1 lives here with the other launcher grants,
+# not in org/tuna/shell/clipboard, so Compass uses Tuna's history
+# (tuna-os/compass#480) without a first-use prompt. Sensitive copies are
+# never served, nothing is served while locked, history itself stays off
+# until the person turns it on, and the person can revoke the grant.
 [org/tuna/shell/launcher]
 app-ids=['org.tunaos.compass']
 list-windows-allowed-clients=['org.tunaos.compass']
+clipboard-history-allowed-clients=['org.tunaos.compass']
 
 # Compass's search provider (tuna-os/compass#482) ships DefaultDisabled; Ohio
 # switches it on in the overview. The local AI provider
