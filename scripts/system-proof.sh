@@ -126,6 +126,14 @@ for d in /usr/lib64/security /usr/lib/security /usr/lib/x86_64-linux-gnu/securit
 done
 [ -n "$pam_dir" ] || missing="$missing pam_mkhomedir.so"
 [ -e "$pam_dir/pam_sss.so" ] || missing="$missing pam_sss.so"
+# PAM and NSS wiring: pam_localuser must keep local users safe beside pam_sss.
+for f in /etc/pam.d/system-auth /etc/pam.d/password-auth; do
+    for mod in pam_sss.so pam_localuser.so; do
+        grep -q "$mod" "$f" 2>/dev/null || missing="$missing $f:$mod"
+    done
+done
+grep -Eq '^passwd:.*[[:space:]]sss([[:space:]]|$)' /etc/nsswitch.conf 2>/dev/null || missing="$missing nsswitch-sss"
+getent passwd root >/dev/null 2>&1 || missing="$missing getent-passwd-root"
 # SSSD and its Kerberos credential cache server.
 for bin in sssd sssctl; do
     command -v "$bin" >/dev/null 2>&1 || missing="$missing $bin"
@@ -137,7 +145,7 @@ sssd_libexec=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 3 -name sssd_kcm 
 goa_identity=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 2 -name goa-identity-service -type f 2>/dev/null | head -n 1 || true)
 [ -n "$goa_identity" ] || missing="$missing goa-identity-service"
 if [ -z "$missing" ]; then
-    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, libldb, libdhash, libini_config, sssd, sssctl, sssd_kcm, pam_sss.so, pam_mkhomedir.so and goa-identity-service are installed"
+    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, libldb, libdhash, libini_config, sssd, sssctl, sssd_kcm, pam_sss.so, pam_mkhomedir.so and goa-identity-service are installed, PAM and NSS are wired for sss, and root still resolves"
 elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
 else
