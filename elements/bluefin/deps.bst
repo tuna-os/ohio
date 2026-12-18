@@ -123,6 +123,8 @@ depends:
   - bluefin/tevent.bst
   - bluefin/tdb.bst
   - bluefin/ldb.bst
+  # SSSD's dhash and ini_config libraries (#116).
+  - bluefin/ding-libs.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
