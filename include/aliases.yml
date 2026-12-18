@@ -22,6 +22,7 @@ aliases:
   fedora_rpms: https://src.fedoraproject.org/rpms/
   ghostty_deps: https://deps.files.ghostty.org/
   ghostty_releases: https://release.files.ghostty.org/
+  openldap: https://www.openldap.org/software/download/OpenLDAP/openldap-release/
   onepassword_cli: https://cache.agilebits.com/dist/1P/op2/pkg/
   onepassword_files: https://downloads.1password.com/
 
@@ -51,7 +52,6 @@ aliases:
   netfilter_pub: https://www.netfilter.org/pub/
   nuget: https://api.nuget.org/
   nvidia: https://us.download.nvidia.com/
-  openldap: https://openldap.org/
   openvpn: https://swupdate.openvpn.org/community/releases/
   pagure_releases: https://releases.pagure.org/
   phosh: https://sources.phosh.mobi/releases/
