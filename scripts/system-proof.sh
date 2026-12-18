@@ -115,6 +115,10 @@ for tool in kinit klist kdestroy ldapsearch adcli; do
 done
 ldso=$(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null || true)
 case "$ldso" in *libldap.so*) ;; *) missing="$missing libldap" ;; esac
+# Samba support libraries SSSD links against.
+for lib in libtalloc.so.2 libtevent.so.0 libtdb.so.1; do
+    case "$ldso" in *"$lib"*) ;; *) missing="$missing $lib" ;; esac
+done
 # Home directories for directory users come from Linux-PAM, not oddjob.
 pam_dir=""
 for d in /usr/lib64/security /usr/lib/security /usr/lib/x86_64-linux-gnu/security /usr/lib/aarch64-linux-gnu/security; do
@@ -126,7 +130,7 @@ done
 goa_identity=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 2 -name goa-identity-service -type f 2>/dev/null | head -n 1 || true)
 [ -n "$goa_identity" ] || missing="$missing goa-identity-service"
 if [ -z "$missing" ]; then
-    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, pam_mkhomedir.so and goa-identity-service are installed"
+    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, pam_mkhomedir.so and goa-identity-service are installed"
 elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
 else

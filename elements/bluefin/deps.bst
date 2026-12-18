@@ -118,6 +118,10 @@ depends:
   - bluefin/adcli.bst
   # Domain join service behind `realm join` and Enterprise Login (#116).
   - bluefin/realmd.bst
+  # Samba support libraries SSSD links against; sssd follows (#116).
+  - bluefin/talloc.bst
+  - bluefin/tevent.bst
+  - bluefin/tdb.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
