@@ -1,8 +1,8 @@
 kind: autotools
 description: |
   OpenLDAP client libraries (libldap, liblber) and tools (ldapsearch and
-  friends), for SSSD, adcli and realmd enterprise logins (#116). The slapd
-  server is not built.
+  friends), for SSSD, adcli and realmd enterprise logins (#116). Built with
+  Cyrus SASL for GSSAPI binds. The slapd server is not built.
 
 sources:
 - kind: tar
@@ -15,6 +15,7 @@ build-depends:
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 - freedesktop-sdk.bst:components/openssl.bst
+- freedesktop-sdk.bst:components/cyrus-sasl.bst
 
 variables:
   # Merged-usr layout: keep binaries out of /usr/sbin (see nfs-utils.bst).
@@ -25,7 +26,7 @@ variables:
     --disable-static
     --enable-ipv6
     --with-tls=openssl
-    --without-cyrus-sasl
+    --with-cyrus-sasl
     --disable-balanced
     --disable-dynamic-backends
 
