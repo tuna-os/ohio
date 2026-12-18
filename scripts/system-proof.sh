@@ -125,12 +125,19 @@ for d in /usr/lib64/security /usr/lib/security /usr/lib/x86_64-linux-gnu/securit
     [ -e "$d/pam_mkhomedir.so" ] && pam_dir=$d
 done
 [ -n "$pam_dir" ] || missing="$missing pam_mkhomedir.so"
+[ -e "$pam_dir/pam_sss.so" ] || missing="$missing pam_sss.so"
+# SSSD and its Kerberos credential cache server.
+for bin in sssd sssctl; do
+    command -v "$bin" >/dev/null 2>&1 || missing="$missing $bin"
+done
+sssd_libexec=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 3 -name sssd_kcm -type f 2>/dev/null | head -n 1 || true)
+[ -n "$sssd_libexec" ] || missing="$missing sssd_kcm"
 # GOA's Kerberos provider ships goa-identity-service; it is built only with
 # -Dkerberos=true.
 goa_identity=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 2 -name goa-identity-service -type f 2>/dev/null | head -n 1 || true)
 [ -n "$goa_identity" ] || missing="$missing goa-identity-service"
 if [ -z "$missing" ]; then
-    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, libldb, libdhash, libini_config, pam_mkhomedir.so and goa-identity-service are installed"
+    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, libldb, libdhash, libini_config, sssd, sssctl, sssd_kcm, pam_sss.so, pam_mkhomedir.so and goa-identity-service are installed"
 elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
 else
