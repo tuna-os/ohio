@@ -31,7 +31,7 @@ depends:
 - freedesktop-sdk.bst:components/linux-pam-base.bst
 - freedesktop-sdk.bst:components/openssl.bst
 - freedesktop-sdk.bst:components/p11-kit.bst
-- freedesktop-sdk.bst:components/pcre2.bst
+- freedesktop-sdk.bst:bootstrap/pcre2.bst
 - freedesktop-sdk.bst:components/popt.bst
 - freedesktop-sdk.bst:components/systemd-libs.bst
 - freedesktop-sdk.bst:components/util-linux.bst
