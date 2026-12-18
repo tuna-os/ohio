@@ -178,6 +178,7 @@ PINNED = {
     "bluefin/tdb.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/tdb",
     "bluefin/ldb.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/ldb",
     "bluefin/ding-libs.bst": "no release-monitoring project id recorded yet; bump by hand from github.com/SSSD/ding-libs/releases",
+    "bluefin/sssd.bst": "no release-monitoring project id recorded yet; bump by hand from github.com/SSSD/sssd/releases",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
     # Upstream's desktop-mode fallback now calls steamosctl, whose session
     # switching only writes SDDM configuration; Dakota uses GDM.
