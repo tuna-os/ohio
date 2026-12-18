@@ -106,6 +106,14 @@ for factory in NMWwanFactory NMBluezManager; do
     if printf '%s\n' "$plugins" | grep -q "Loaded device plugin: $factory"; then ok "loaded $factory"; else fail "$factory did not load"; fi
 done
 
+echo "Enterprise login clients (#116)"
+# realmd cannot install packages on a bootc image, so the Kerberos client
+# tools and the LDAP client must already be present.
+for tool in kinit klist kdestroy ldapsearch; do
+    if command -v "$tool" >/dev/null 2>&1; then ok "$tool is installed"; else fail "$tool is not installed"; fi
+done
+if ldconfig -p | grep -q 'libldap\.so'; then ok "libldap is installed"; else fail "libldap is not installed"; fi
+
 echo "Initramfs"
 kver=$(uname -r)
 listing=$(python3 -I /var/tmp/initramfs-list.py "/usr/lib/modules/$kver/initramfs.img")
