@@ -115,8 +115,14 @@ for tool in kinit klist kdestroy ldapsearch adcli; do
 done
 ldso=$(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null || true)
 case "$ldso" in *libldap.so*) ;; *) missing="$missing libldap" ;; esac
+# Home directories for directory users come from Linux-PAM, not oddjob.
+pam_dir=""
+for d in /usr/lib64/security /usr/lib/security /usr/lib/x86_64-linux-gnu/security /usr/lib/aarch64-linux-gnu/security; do
+    [ -e "$d/pam_mkhomedir.so" ] && pam_dir=$d
+done
+[ -n "$pam_dir" ] || missing="$missing pam_mkhomedir.so"
 if [ -z "$missing" ]; then
-    ok "kinit, klist, kdestroy, ldapsearch, adcli and libldap are installed"
+    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap and pam_mkhomedir.so are installed"
 elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
 else
