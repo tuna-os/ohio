@@ -31,6 +31,7 @@ depends:
 - freedesktop-sdk.bst:components/linux-pam-base.bst
 - freedesktop-sdk.bst:components/openssl.bst
 - freedesktop-sdk.bst:components/p11-kit.bst
+- freedesktop-sdk.bst:components/pcre2.bst
 - freedesktop-sdk.bst:components/popt.bst
 - freedesktop-sdk.bst:components/systemd-libs.bst
 - freedesktop-sdk.bst:components/util-linux.bst
@@ -76,6 +77,8 @@ config:
     NSUPDATE="$PWD/nsupdate-stub/nsupdate" %{configure}
     # Point the compiled-in nsupdate path at the real location, not the stub.
     sed -i "s|^#define NSUPDATE_PATH .*|#define NSUPDATE_PATH \"%{bindir}/nsupdate\"|" config.h
+    # Fail the build if the patch did not apply, rather than baking in the stub path.
+    grep -q '^#define NSUPDATE_PATH "%{bindir}/nsupdate"$' config.h
 
   install-commands:
     (>):
