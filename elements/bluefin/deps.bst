@@ -116,6 +116,8 @@ depends:
   - bluefin/openldap.bst
   # Active Directory join tool, used by realmd and SSSD (#116).
   - bluefin/adcli.bst
+  # Domain join service behind `realm join` and Enterprise Login (#116).
+  - bluefin/realmd.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
