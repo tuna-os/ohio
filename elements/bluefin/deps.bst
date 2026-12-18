@@ -122,6 +122,7 @@ depends:
   - bluefin/talloc.bst
   - bluefin/tevent.bst
   - bluefin/tdb.bst
+  - bluefin/ldb.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
