@@ -30,12 +30,28 @@ needs.
   HBAC rules or certificate tracking. `freeipa-client` is not shipped, because
   of its Python stack.
 
-## Not wired yet
+## How the wiring works
 
-The SSSD daemon and `pam_sss.so` are installed, but the image does not yet add
-`pam_sss` to the PAM stacks (`system-auth`, `password-auth`, GDM) or `sss` to
-`nsswitch.conf`, and there is no `authselect`. Until that lands, `realm join`
-completes the join but directory users can't log in. The PAM stacks are
-overridden as whole files (`bluefin/fprintd-system-auth.bst`,
-`bluefin/password-auth.bst`), so the wiring has to change those and keep
-`pam_tuna` ordering, which needs a maintainer decision.
+- `bluefin/fprintd-system-auth.bst` (`system-auth`) and
+  `bluefin/password-auth.bst` (`password-auth`, used by GDM) carry the
+  `pam_sss` lines of Fedora authselect's `sssd` profile with `with-mkhomedir`.
+  The image has no `authselect`, so the files are edited statically.
+- `bluefin/nsswitch-sss.bst` adds `sss` after `files` on the `passwd`, `group`
+  and `shadow` lines of `/etc/nsswitch.conf`; the other lines stay as upstream.
+
+Ordering contract:
+
+- In `account`, `pam_localuser.so` and `pam_usertype.so issystem` come before
+  `pam_sss.so`. Local and systemd-homed users then pass even when no domain is
+  joined and sssd is not running.
+- `pam_sss` is `sufficient` in `auth`, after `pam_unix`; `pam_fprintd` stays
+  above `pam_unix`.
+- Ohio has no `pam_tuna` element. When it lands it must go before `pam_sss`.
+
+Drop the overrides once the image gains `authselect`.
+
+## Testing
+
+`scripts/system-proof.sh` checks the PAM and NSS wiring and that
+`getent passwd root` still resolves. The end-to-end join test against the
+tuna-auth test servers needs a VM and is done by hand.

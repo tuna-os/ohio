@@ -127,6 +127,8 @@ depends:
   - bluefin/ding-libs.bst
   # SSSD and sssd-kcm for FreeIPA, AD and LDAP logins (#116).
   - bluefin/sssd.bst
+  # NSS and PAM wiring for SSSD (#116).
+  - bluefin/nsswitch-sss.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
