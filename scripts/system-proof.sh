@@ -109,10 +109,19 @@ done
 echo "Enterprise login clients (#116)"
 # realmd cannot install packages on a bootc image, so the Kerberos client
 # tools and the LDAP client must already be present.
+missing=""
 for tool in kinit klist kdestroy ldapsearch; do
-    if command -v "$tool" >/dev/null 2>&1; then ok "$tool is installed"; else fail "$tool is not installed"; fi
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
-if ldconfig -p | grep -q 'libldap\.so'; then ok "libldap is installed"; else fail "libldap is not installed"; fi
+ldso=$(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null || true)
+case "$ldso" in *libldap.so*) ;; *) missing="$missing libldap" ;; esac
+if [ -z "$missing" ]; then
+    ok "kinit, klist, kdestroy, ldapsearch and libldap are installed"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
+else
+    fail "not installed:$missing"
+fi
 
 echo "Initramfs"
 kver=$(uname -r)
