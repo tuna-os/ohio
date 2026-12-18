@@ -1,0 +1,1 @@
+Added `ohio-systemd-links-migrate.service`, a one-shot that removes `/etc/systemd/system/*.wants`/`*.requires` symlinks to units Ohio does not ship (inherited from Bluefin). It does not apply presets, so a service that an admin disabled stays disabled.

@@ -8,6 +8,8 @@
 # - The LocalSearch indexer (Tracker3.Miner.Files) starts in a Tuna session.
 # - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #   fonts, as on Fedora, instead of DejaVu.
+# - uresourced protects the active desktop with larger memory floors
+#   (uresourced.conf): Tuna's session lives in session.slice.
 kind: manual
 
 sources:
@@ -34,3 +36,11 @@ config:
   - install -Dm0644 56-ohio-adwaita-fonts.conf "%{install-root}%{datadir}/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf"
   - mkdir -p "%{install-root}%{sysconfdir}/fonts/conf.d"
   - ln -s ../../../usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf "%{install-root}%{sysconfdir}/fonts/conf.d/56-ohio-adwaita-fonts.conf"
+  - install -Dm0644 uresourced.conf "%{install-root}%{datadir}/ohio/uresourced.conf"
+
+public:
+  bst:
+    integration-commands:
+    # uresourced's own element ships /etc/uresourced.conf; replace it after
+    # staging rather than overlap the file.
+    - install -m0644 /usr/share/ohio/uresourced.conf /etc/uresourced.conf

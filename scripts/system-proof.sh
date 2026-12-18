@@ -106,6 +106,23 @@ for factory in NMWwanFactory NMBluezManager; do
     if printf '%s\n' "$plugins" | grep -q "Loaded device plugin: $factory"; then ok "loaded $factory"; else fail "$factory did not load"; fi
 done
 
+echo "Enterprise login clients (#116)"
+# realmd cannot install packages on a bootc image, so the Kerberos client
+# tools and the LDAP client must already be present.
+missing=""
+for tool in kinit klist kdestroy ldapsearch adcli; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+ldso=$(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null || true)
+case "$ldso" in *libldap.so*) ;; *) missing="$missing libldap" ;; esac
+if [ -z "$missing" ]; then
+    ok "kinit, klist, kdestroy, ldapsearch, adcli and libldap are installed"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
+else
+    fail "not installed:$missing"
+fi
+
 echo "Initramfs"
 kver=$(uname -r)
 listing=$(python3 -I /var/tmp/initramfs-list.py "/usr/lib/modules/$kver/initramfs.img")
@@ -130,12 +147,17 @@ if [ -e /etc/pam.d/gdm-autologin ]; then
     grep -q 'pam_oo7.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin runs pam_oo7" || fail "gdm-autologin has no pam_oo7"
     ! grep -q 'pam_gnome_keyring.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin has no pam_gnome_keyring" || fail "gdm-autologin still references pam_gnome_keyring"
 fi
+# GDM dropped its gdm-pin service in 41.3; the file loaded pam_pin.so, which
+# nothing ships (elements/tuna/greeter.bst removes it).
+[ ! -e /etc/pam.d/gdm-pin ] && ok "no vestigial /etc/pam.d/gdm-pin" || fail "/etc/pam.d/gdm-pin is installed again"
 since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-password "$USER_NAME" "$PASSWORD" | sed 's/^/    | /'
 [ "${PIPESTATUS[0]}" = 0 ] && ok "gdm-password authenticated $USER_NAME" || fail "gdm-password did not authenticate $USER_NAME"
 sleep 2
-keyring_faults=$(journal | grep -E 'pam_gnome_keyring\.so' || true)
+# ohio-pam-keyring-migrate.service's own description and messages name
+# pam_gnome_keyring.so; they are not faults (its result is checked below).
+keyring_faults=$(journal | grep -E 'pam_gnome_keyring\.so' | grep -v 'ohio-pam-keyring-migrate' || true)
 if [ -n "$keyring_faults" ]; then
     fail "pam_gnome_keyring errors reported in this boot's journal:"
     printf '%s\n' "$keyring_faults" | sed 's/^/    | /'

@@ -31,6 +31,24 @@ public:
     integration-commands:
     - install -Dm0644 %{datadir}/tuna-desktop/greeter/gnome-login.session.conf %{sysconfdir}/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf
     - rm -fv %{datadir}/wayland-sessions/gnome*.desktop %{datadir}/xsessions/gnome*.desktop
+    # GDM dropped its gdm-pin service in 41.3 ("Drop vestigial gdm-pin
+    # service"), but gnome-build-meta still installs its 2019 PAM file, which
+    # loads pam_pin.so that nothing ships. Removed here, not by a patch to
+    # core/gdm.bst, so GDM keeps Dakota's cache key.
+    - rm -fv %{sysconfdir}/pam.d/gdm-pin
+    # Tuna is GDM's built-in FallbackSession too, not only custom.conf's:
+    # an admin's or a test harness's own /etc/gdm/custom.conf (automatic
+    # login, say) drops our [daemon] FallbackSession=tuna, and GDM then
+    # falls back to "gnome" (removed above) and next to the first session
+    # by name, gdm/greeter's gnome-greeter, which starts the greeter in the
+    # user's session (tuna-os/ohio#170, tuna-desktop#1842).
+    - |
+      schemas=%{datadir}/gdm/gdm.schemas
+      sed -i '\#<key>daemon/FallbackSession</key>#,\#</schema>#s#<default>gnome</default>#<default>tuna</default>#' "$schemas"
+      sed -n '\#<key>daemon/FallbackSession</key>#,\#</schema>#p' "$schemas" | grep -q '<default>tuna</default>' || {
+        echo "ERROR: GDM's daemon/FallbackSession default in $schemas changed upstream; re-fit Tuna as the fallback" >&2
+        exit 1
+      }
     # GNOME Initial Setup without GNOME Shell (tuna-desktop #1430/#1431):
     # once Tuna Desktop ships the drop-in, it replaces gnome-initial-setup's
     # own, so a fresh install can create its first account.

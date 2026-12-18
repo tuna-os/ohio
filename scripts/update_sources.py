@@ -170,6 +170,8 @@ DERIVED = {
 # A reason is a decision someone must make before the pin can move, not a
 # missing updater.
 PINNED = {
+    "bluefin/openldap.bst": "no release-monitoring project id recorded yet; bump by hand to the newest 2.6.x LTS",
+    "bluefin/adcli.bst": "no release-monitoring project id recorded yet; bump by hand",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
     # Upstream's desktop-mode fallback now calls steamosctl, whose session
     # switching only writes SDDM configuration; Dakota uses GDM.

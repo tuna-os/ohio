@@ -112,6 +112,10 @@ depends:
   - bluefin/vte.bst
   - bluefin/network.bst
   - bluefin/nfs-utils.bst
+  # LDAP client library for SSSD, adcli and realmd (#116).
+  - bluefin/openldap.bst
+  # Active Directory join tool, used by realmd and SSSD (#116).
+  - bluefin/adcli.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
@@ -162,6 +166,7 @@ depends:
   - tuna/pam-keyring-migrate.bst
   - tuna/flatpak-remote-migrate.bst
   - tuna/mimeapps-migrate.bst
+  - tuna/systemd-links-migrate.bst
   - tuna/nvidia-migrate.bst
 
   - gnome-build-meta.bst:gnomeos-deps/snapd.bst
