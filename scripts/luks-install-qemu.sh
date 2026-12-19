@@ -25,9 +25,8 @@ install_qemu_init
 RECIPE_TMP=$(mktemp /tmp/luks-recipe-XXXXXX.json)
 trap 'rm -f "${RECIPE_TMP}"' EXIT
 
-# A first user, because Ohio's installed system cannot yet run GNOME Initial
-# Setup on Tuna (tuna-desktop#1431): without one, GDM would start initial
-# setup instead of the Tuna greeter the boot check expects.
+# A first user, so GDM shows the Tuna greeter the boot check expects instead
+# of starting GNOME Initial Setup (the Initial Setup proof is plain-install only).
 COMPOSEFS_JSON=$(jq -n \
 	--arg disk "${DISK}" --arg fs "${FILESYSTEM}" --arg target "${PAYLOAD_IMAGE}" --arg image "${INSTALL_IMAGE}" \
 	--arg bootloader "${BOOTLOADER}" --arg hostname "ohio-luks-test" --arg passphrase "${PASSPHRASE}" \

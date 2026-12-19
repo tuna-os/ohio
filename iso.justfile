@@ -540,6 +540,20 @@ plain-test-qemu target installer_channel="stable":
             "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
             "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}"
     fi
+    # INITIAL_SETUP_PROOF=1: the install has no user, so the unit from
+    # scripts/initial-setup-proof-prepare.sh prints a serial marker once
+    # gnome-initial-setup runs under GDM.
+    if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
+        LOG="{{plain-qemu-serial-installed}}"
+        for _ in $(seq 1 120); do
+            sudo grep -qE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
+            sleep 5
+        done
+        echo "screendump ${INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm}" \
+            | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
+        sudo grep -aE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" || true
+        sudo grep -aq OHIO_INITIAL_SETUP_OK "$LOG"
+    fi
 
 # Speech proof on the installed system that plain-test-qemu left running
 # with DESKTOP_PROOF=1 (scripts/spiel-tts-proof.sh): Spiel and both
