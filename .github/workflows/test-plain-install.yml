@@ -21,6 +21,7 @@ on:
       - 'iso.justfile'
       - 'scripts/lib-install-qemu.sh'
       - 'scripts/plain-install-qemu.sh'
+      - 'scripts/initial-setup-proof-prepare.sh'
       - 'scripts/desktop-proof-prepare.sh'
       - 'scripts/desktop-fastfetch-proof.sh'
       - 'scripts/valent-proof.sh'
@@ -54,6 +55,10 @@ on:
         description: 'Exact candidate OCI ref (empty uses the committed payload_ref)'
         type: string
         default: ''
+      initial_setup_proof:
+        description: 'Also run the advisory GNOME Initial Setup boot proof'
+        type: boolean
+        default: false
   schedule:
     # Weekly on Tuesday 04:00 UTC, staggered from the LUKS e2e (Monday).
     - cron: '0 4 * * 2'
@@ -421,3 +426,98 @@ jobs:
         run: |
           echo "::error::Speech proof failed — see the speech step and the plain-e2e-speech artifact"
           exit 1
+
+  initial-setup-proof:
+    # Advisory until it has gone green once: continue-on-error, and nothing
+    # in promote-stable.yml depends on it (a workflow_call never runs it).
+    if: github.event_name == 'workflow_dispatch' && inputs.initial_setup_proof
+    name: Initial Setup proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Select candidate payload
+        if: inputs.payload_ref != ''
+        env:
+          PAYLOAD_REF: ${{ inputs.payload_ref }}
+        run: printf '%s\n' "$PAYLOAD_REF" > ohio/payload_ref
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
+        with:
+          tool-cache: true
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - name: Expose just to sudo/root
+        run: sudo ln -sf "$(command -v just)" /usr/local/bin/just
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            podman skopeo mtools xorriso squashfs-tools \
+            qemu-system-x86 qemu-utils ovmf socat sshpass imagemagick jq tesseract-ocr -qq
+
+      - name: Log in to GHCR
+        run: |
+          echo "$GITHUB_TOKEN" | \
+            sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build debug ISO
+        run: |
+          sudo mkdir -p /var/iso-build
+          mkdir -p output
+          sudo "$(command -v just)" debug=1 installer_channel=stable \
+            output_dir=/var/iso-build iso-sd-boot "$TARGET"
+          sudo cp "/var/iso-build/${TARGET}-live.iso" "/var/iso-build/${TARGET}-payload-ref" output/
+          sudo chown -R "$USER:$(id -gn)" output/
+          sudo rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/just"
+
+      - name: Install without a user and wait for Initial Setup
+        run: |
+          INITIAL_SETUP_PROOF=1 INITIAL_SETUP_PROOF_OUT=/tmp/initial-setup.ppm \
+            just output_dir=output plain-test-qemu "$TARGET" stable
+
+      - name: Screenshot to the step summary
+        if: always()
+        run: |
+          sudo chmod a+r /tmp/initial-setup.ppm 2>/dev/null || true
+          [[ -f /tmp/initial-setup.ppm ]] || exit 0
+          convert /tmp/initial-setup.ppm output/initial-setup.png
+          {
+            echo "## Initial Setup proof"
+            echo ""
+            echo "Marker: $(sudo grep -aoE 'OHIO_INITIAL_SETUP_(OK|FAIL)' /tmp/ohio-qemu-plain-installed-serial.log | head -n1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: initial-setup-proof
+          path: output/initial-setup.png
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Make serial logs readable
+        if: always()
+        run: sudo chmod a+r /tmp/ohio-qemu-plain-*.log 2>/dev/null || true
+
+      - name: Upload serial logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: initial-setup-proof-serial-logs
+          path: |
+            /tmp/ohio-qemu-plain-live-serial.log
+            /tmp/ohio-qemu-plain-installed-serial.log
+          if-no-files-found: ignore
+          retention-days: 14
