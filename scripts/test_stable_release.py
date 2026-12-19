@@ -7,7 +7,6 @@ that log their calls. Nothing reaches a registry or GitHub.
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -385,10 +384,29 @@ class WorkflowContractTests(unittest.TestCase):
 
 
 def upload_artifact_names(text):
-    return re.findall(
-        r"uses:\s*actions/upload-artifact@[^\n]+\n(?:[ \t]+(?!- name:)[^\n]*\n)*?[ \t]+name:\s*([^\n]+)",
-        text,
-    )
+    """Return each upload-artifact step's ``name:`` value (line-based, no regex)."""
+    lines = text.splitlines()
+    names = []
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            stripped = stripped[2:].strip()
+        if not stripped.startswith("uses: actions/upload-artifact@"):
+            continue
+        key_indent = len(line) - len(line.lstrip())
+        if line.lstrip().startswith("- "):
+            key_indent += 2
+        for following in lines[index + 1:]:
+            body = following.strip()
+            if not body:
+                continue
+            indent = len(following) - len(following.lstrip())
+            if body.startswith("- ") or indent < key_indent:
+                break
+            if body.startswith("name:"):
+                names.append(body[len("name:"):].strip())
+                break
+    return names
 
 
 def run_step_script(workflow, name, **env):
