@@ -1,0 +1,10 @@
+# Valent (tuna-os/valent), installed once on first boot by
+# flatpak-preinstall.service from FlatPark, the GPG-signed remote the image
+# already carries (/usr/share/flatpak/remotes.d/flatpark.flatpakrepo, from
+# projectbluefin/common). FlatPark publishes org.tunaos.valent on stable;
+# no other configured remote has this id. A person who uninstalls it keeps
+# it uninstalled: flatpak preinstall never puts back an app that was
+# removed.
+[Flatpak Preinstall org.tunaos.valent]
+Branch=stable
+IsRuntime=false

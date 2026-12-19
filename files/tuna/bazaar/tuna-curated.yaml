@@ -1,7 +1,7 @@
 # Ohio's row on Bazaar's curated page, listed ahead of Bluefin's
 # (patches/common/0010-bazaar-tuna-curated-row-first.patch). Every app is
-# on a remote the image configures: the org.tunaos ones on FlatPark, Valent
-# on Flathub. Schema: gitlab.gnome.org/World/bazaar src/curated-types.vala.
+# on a remote the image configures (FlatPark).
+# Schema: gitlab.gnome.org/World/bazaar src/curated-types.vala.
 rows:
 - banner:
     height: 400
@@ -22,4 +22,4 @@ rows:
       - org.tunaos.letters
       - org.tunaos.tables
       - org.tunaos.decks
-      - ca.andyholmes.Valent
+      - org.tunaos.valent
