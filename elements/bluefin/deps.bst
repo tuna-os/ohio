@@ -37,6 +37,7 @@ depends:
   - bluefin/tailscale-setup.bst
   - bluefin/syncthing.bst
   - tuna/extension-defaults.bst
+  - tuna/valent.bst
   - tuna/valent-nautilus.bst
   - bluefin/uupd.bst
   - bluefin/chairlift.bst

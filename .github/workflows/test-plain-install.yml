@@ -207,7 +207,11 @@ jobs:
         # starts on the session bus with its device model.
         id: valent
         if: steps.plain_test.outcome == 'success'
-        continue-on-error: true
+        env:
+          # A pull request installs the committed payload_ref (:testing),
+          # which carries org.tunaos.valent only once the PR that adds it has
+          # merged; every other run requires it.
+          OHIO_VALENT_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}
         run: bash scripts/valent-proof.sh 2223 ohiotest ohiotest
 
       - name: Convert and publish screenshot
@@ -389,6 +393,7 @@ jobs:
             echo "| Build time | ${{ steps.build.outputs.duration }}s |"
             echo "| Plain test time | ${{ steps.plain_test.outputs.duration }}s |"
             echo "| Speech proof | ${{ steps.speech.outcome }} |"
+            echo "| Valent proof | ${{ steps.valent.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect serial logs
