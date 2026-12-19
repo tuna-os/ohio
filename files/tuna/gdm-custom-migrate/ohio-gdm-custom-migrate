@@ -1,0 +1,244 @@
+#!/usr/bin/python3 -I
+"""Repair a retained /etc/gdm/custom.conf that names a removed fallback session.
+
+Ohio makes "tuna" GDM's built-in FallbackSession default in gdm.schemas
+(tuna-os/ohio#249), so a custom.conf with no FallbackSession key, or no
+custom.conf at all, already resolves to Tuna.  That fix cannot reach a
+custom.conf carried over from another GNOME deployment that explicitly sets
+FallbackSession to a session Ohio no longer ships (for example "gnome"): the
+explicit value overrides the schema default, GDM then falls through to the
+first installed session by name, and gdm/greeter's gnome-greeter can start the
+login greeter inside the user's session (tuna-os/ohio#170).
+
+This one-shot boot helper rewrites only that case: [daemon] FallbackSession is
+present and does not resolve to an installed user session.  A missing key, a
+missing file, and a fallback that still resolves to an installed session are
+left alone.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+TARGET_SESSION = "tuna"
+CUSTOM_REL = Path("etc/gdm/custom.conf")
+# Session directories GDM searches for a user session.  Deliberately excludes
+# /usr/share/gdm/greeter/wayland-sessions: gnome-greeter and
+# gnome-initial-setup are GDM launch-environment sessions, never valid
+# fallbacks for a logged-in user (GDM searches that directory for the greeter,
+# and a fallback that resolves there would start the login screen in the
+# user's session).
+SESSION_DIRS = (
+    Path("usr/local/share/wayland-sessions"),
+    Path("usr/local/share/xsessions"),
+    Path("usr/share/wayland-sessions"),
+    Path("usr/share/xsessions"),
+    Path("etc/X11/sessions"),
+)
+
+
+def parse_section(line: str) -> str | None:
+    """Return the section name for a "[name]" header line, else None."""
+    text = line.strip()
+    if not text.startswith("["):
+        return None
+    end = text.find("]")
+    if end < 2:
+        return None
+    rest = text[end + 1 :].strip()
+    if rest and rest[0] not in "#;":
+        return None
+    return text[1:end].strip()
+
+
+def parse_fallback(line: str) -> tuple[str, str, str] | None:
+    """Split a FallbackSession line into (prefix, value, suffix), else None."""
+    key, sep, rest = line.partition("=")
+    if not sep or key.strip() != "FallbackSession":
+        return None
+    prefix = key + sep
+    stripped = rest.lstrip()
+    prefix += rest[: len(rest) - len(stripped)]
+    cut = len(stripped)
+    for index, char in enumerate(stripped):
+        if char in "#;" or char.isspace():
+            cut = index
+            break
+    return prefix, stripped[:cut], stripped[cut:]
+
+
+def log(message: str) -> None:
+    print(f"ohio-gdm-custom-migrate: {message}")
+
+
+def installed_sessions(root: Path) -> set[str]:
+    """Session names GDM can resolve for a user, excluding greeter-only ones."""
+    sessions: set[str] = set()
+    for rel in SESSION_DIRS:
+        directory = root / rel
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_file() and entry.suffix == ".desktop":
+                    sessions.add(entry.stem)
+            except OSError:
+                continue
+    return sessions
+
+
+def newline_for(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+def patch_fallback(text: str, newline: str) -> str:
+    """Return text with the first [daemon] FallbackSession set to the target."""
+    lines = text.split(newline)
+    section = None
+    for index, line in enumerate(lines):
+        name = parse_section(line)
+        if name is not None:
+            section = name
+            continue
+        if section == "daemon":
+            key = parse_fallback(line)
+            if key:
+                lines[index] = f"{key[0]}{TARGET_SESSION}{key[2]}"
+                break
+    return newline.join(lines)
+
+
+def current_fallback(text: str) -> str | None:
+    """Return the first [daemon] FallbackSession value in key-file text."""
+    section = None
+    for line in text.splitlines():
+        name = parse_section(line)
+        if name is not None:
+            section = name
+            continue
+        if section == "daemon":
+            key = parse_fallback(line)
+            if key:
+                return key[1]
+    return None
+
+
+def copy_metadata(source: Path, info: os.stat_result, target: Path) -> None:
+    """Preserve the original file's owner, mode and extended attributes."""
+    try:
+        os.chown(target, info.st_uid, info.st_gid)
+    except OSError as exc:
+        log(f"warning: could not preserve ownership on {target}: {exc}")
+    try:
+        os.chmod(target, stat.S_IMODE(info.st_mode))
+    except OSError as exc:
+        log(f"warning: could not preserve mode on {target}: {exc}")
+    try:
+        names = os.listxattr(source, follow_symlinks=False)
+    except (OSError, AttributeError):
+        return
+    for name in names:
+        try:
+            value = os.getxattr(source, name, follow_symlinks=False)
+            os.setxattr(target, name, value, follow_symlinks=False)
+        except OSError:
+            # Some security labels cannot be written by an unprivileged
+            # caller or onto a temporary inode; SELinux relabels on boot.
+            continue
+
+
+def reconcile(root: Path, dry_run: bool = False, check: bool = False) -> int:
+    custom = root / CUSTOM_REL
+    sessions = installed_sessions(root)
+
+    if TARGET_SESSION not in sessions:
+        log(f"{TARGET_SESSION}.desktop is not installed; leaving {custom} unchanged")
+        return 0
+
+    if custom.is_symlink() or (custom.exists() and not custom.is_file()):
+        log(f"{custom} is not a regular file; leaving it unchanged")
+        return 0
+    if not custom.exists():
+        log(f"{custom} does not exist; GDM's schema default selects {TARGET_SESSION}")
+        return 0
+
+    # newline="" keeps CRLF line endings intact so the rewrite does not
+    # silently convert the whole file.
+    with custom.open(encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        existing = handle.read()
+    value = current_fallback(existing)
+    if value is None:
+        log(f"{custom} has no FallbackSession; GDM's schema default selects {TARGET_SESSION}")
+        return 0
+    if value == TARGET_SESSION:
+        log(f"{custom} already selects {TARGET_SESSION}")
+        return 0
+    if value in sessions:
+        log(f"preserving locally selected fallback session {value!r}")
+        return 0
+    updated = patch_fallback(existing, newline_for(existing))
+
+    if check:
+        log(f"would update {custom} to select {TARGET_SESSION}")
+        return 1
+    if dry_run:
+        log(f"would update {custom} to select {TARGET_SESSION}")
+        return 0
+
+    source_stat = custom.stat()
+    # Preserve the original file's metadata and security context on the
+    # replacement rather than the temporary file's defaults.
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{custom.name}.", dir=custom.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(
+            fd, "w", encoding="utf-8", errors="surrogateescape", newline=""
+        ) as handle:
+            handle.write(updated)
+            handle.flush()
+            os.fsync(handle.fileno())
+        copy_metadata(custom, source_stat, tmp)
+        os.replace(tmp, custom)
+        try:
+            dir_fd = os.open(custom.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+    log(f"set FallbackSession={TARGET_SESSION} in {custom}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dry-run", action="store_true", help="report changes without writing"
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="exit 1 if a change is needed"
+    )
+    args = parser.parse_args(argv)
+    try:
+        # The system root is fixed: a command-line controlled root would be an
+        # uncontrolled path.  Tests call reconcile() with a scratch root.
+        return reconcile(Path("/"), dry_run=args.dry_run, check=args.check)
+    except OSError as exc:
+        log(f"error: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

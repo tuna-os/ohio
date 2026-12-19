@@ -1,10 +1,23 @@
-# Ohio's login screen: Tuna Desktop's greeter on GDM's daemon in place of
-# GNOME Shell (tuna-desktop docs/greeter.md, "Integration point"). The
-# package installs the gnome-login drop-in inactive; Ohio enables it by
-# placing it in /etc, where it replaces GDM's drop-in of the same name.
-# Tuna is GDM's FallbackSession, and the GNOME Shell sessions that
-# gnome-session installs are removed: Ohio ships no gnome-shell. GNOME
-# Initial Setup's session gets the same replacement.
+# Ohio's login screen integration and the boot-time reconciliation of a
+# retained /etc/gdm/custom.conf.
+#
+# The login screen is Tuna Desktop's greeter on GDM's daemon in place of GNOME
+# Shell (tuna-desktop docs/greeter.md, "Integration point").  The package
+# installs the gnome-login drop-in inactive; Ohio enables it by placing it in
+# /etc, where it replaces GDM's drop-in of the same name.  Tuna is GDM's
+# FallbackSession, and the GNOME Shell sessions that gnome-session installs
+# are removed: Ohio ships no gnome-shell.  GNOME Initial Setup's session gets
+# the same replacement.
+#
+# Tuna is also GDM's built-in FallbackSession default (gdm.schemas rewrite in
+# the integration commands, tuna-os/ohio#249), so a custom.conf without a
+# FallbackSession key, or no custom.conf, already selects Tuna.  That cannot
+# help a retained custom.conf that explicitly names a removed session such as
+# "gnome": GDM then falls through to gdm/greeter's gnome-greeter and starts the
+# greeter in the user's session (tuna-os/ohio#170).
+# ohio-gdm-custom-migrate.service runs before GDM and repairs only that
+# explicitly stale value.  The upstream greeter session guard is the second
+# line of defence.
 kind: manual
 
 variables:
@@ -13,6 +26,8 @@ variables:
 sources:
 - kind: local
   path: files/tuna/custom.conf
+- kind: local
+  path: files/tuna/gdm-custom-migrate
 
 build-depends:
 - core/sandbox-tools.bst
@@ -21,10 +36,19 @@ build-depends:
 depends:
 - tuna/tuna-desktop.bst
 - gnome-build-meta.bst:core/gdm.bst
+- freedesktop-sdk.bst:components/python3.bst
 
 config:
   install-commands:
   - install -Dm0644 custom.conf "%{install-root}%{sysconfdir}/gdm/custom.conf"
+  - install -Dm0755 ohio-gdm-custom-migrate "%{install-root}%{prefix}/libexec/ohio-gdm-custom-migrate"
+  - install -Dm0644 ohio-gdm-custom-migrate.service "%{install-root}%{indep-libdir}/systemd/system/ohio-gdm-custom-migrate.service"
+  # Enabled through the preset only, not a wants symlink.
+  - install -d "%{install-root}%{indep-libdir}/systemd/system-preset"
+  - |
+    cat > "%{install-root}%{indep-libdir}/systemd/system-preset/80-ohio-gdm-custom-migrate.preset" <<'PRESET'
+    enable ohio-gdm-custom-migrate.service
+    PRESET
 
 public:
   bst:
