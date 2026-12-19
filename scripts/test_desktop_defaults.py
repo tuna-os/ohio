@@ -533,7 +533,7 @@ class BazaarDefaultsTests(unittest.TestCase):
         apps = re.findall(r"^      - (\S+)$", text, re.M)
         self.assertEqual(
             apps,
-            ["org.tunaos.compass", "org.tunaos.letters", "org.tunaos.tables", "org.tunaos.decks", "ca.andyholmes.Valent"],
+            ["org.tunaos.compass", "org.tunaos.letters", "org.tunaos.tables", "org.tunaos.decks", "org.tunaos.valent"],
         )
         # Never the tuna-os remote: nothing here names a remote at all.
         self.assertNotIn("flatpakrepo", text)

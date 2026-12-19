@@ -150,9 +150,11 @@ validate:
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote
     python3 -m unittest scripts.test_render_card
     python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
+    python3 -m unittest scripts.test_migrate_common
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate
+    python3 -m unittest scripts.test_valent_proof
     python3 -m unittest scripts.test_mimeapps_migrate
     python3 -m unittest scripts.test_systemd_links_migrate
     python3 -m unittest scripts.test_nvidia_migrate
