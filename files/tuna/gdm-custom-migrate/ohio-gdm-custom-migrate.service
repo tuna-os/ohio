@@ -1,14 +1,15 @@
 [Unit]
-Description=Reconcile a retained GDM custom.conf with Ohio's Tuna session
+Description=Repair a retained GDM custom.conf that names a removed fallback session
 Documentation=https://github.com/tuna-os/ohio/issues/170
 After=local-fs.target
-# The migration must finish before GDM reads /etc/gdm/custom.conf and before
+# GDM's schema default (#249) covers a missing FallbackSession; this only
+# repairs an explicitly stale one.  It must finish before GDM reads /etc/gdm/custom.conf and before
 # automatic login starts a user manager.
 Before=display-manager.service
 Before=gdm.service
 Before=systemd-user-sessions.service
 Before=accounts-daemon.service
-ConditionPathExists=/usr/share/ohio/gdm/custom.conf
+ConditionPathExists=/usr/libexec/ohio-gdm-custom-migrate
 
 [Service]
 Type=oneshot

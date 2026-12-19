@@ -1,18 +1,19 @@
 #!/usr/bin/python3 -I
-"""Reconcile a retained /etc/gdm/custom.conf with Ohio's Tuna session.
+"""Repair a retained /etc/gdm/custom.conf that names a removed fallback session.
 
-An in-place switch from another GNOME deployment can carry an older
-/etc/gdm/custom.conf in /etc.  If it has no FallbackSession, GDM falls back to
-its built-in "gnome" name and then to the first installed session in
-alphabetical order.  On Ohio that can select gnome-greeter from
-/usr/share/gdm/greeter/wayland-sessions and run the login greeter inside the
-user's session (tuna-os/ohio#170).
+Ohio makes "tuna" GDM's built-in FallbackSession default in gdm.schemas
+(tuna-os/ohio#249), so a custom.conf with no FallbackSession key, or no
+custom.conf at all, already resolves to Tuna.  That fix cannot reach a
+custom.conf carried over from another GNOME deployment that explicitly sets
+FallbackSession to a session Ohio no longer ships (for example "gnome"): the
+explicit value overrides the schema default, GDM then falls through to the
+first installed session by name, and gdm/greeter's gnome-greeter can start the
+login greeter inside the user's session (tuna-os/ohio#170).
 
-This one-shot boot helper ensures [daemon] FallbackSession names a session
-installed on the image.  Local GDM settings are preserved: an explicitly
-configured fallback that still resolves to an installed session is left alone,
-and a missing FallbackSession is filled in with "tuna".  Missing files are
-seeded from the image's canonical /usr/share/ohio/gdm/custom.conf.
+This one-shot boot helper rewrites only that case: [daemon] FallbackSession is
+present and does not resolve to an installed user session.  A missing key, a
+missing file, and a fallback that still resolves to an installed session are
+left alone.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ import tempfile
 from pathlib import Path
 
 TARGET_SESSION = "tuna"
-CANONICAL_REL = Path("usr/share/ohio/gdm/custom.conf")
 CUSTOM_REL = Path("etc/gdm/custom.conf")
 # Session directories GDM searches for a user session.  Deliberately excludes
 # /usr/share/gdm/greeter/wayland-sessions: gnome-greeter and
@@ -94,72 +94,40 @@ def installed_sessions(root: Path) -> set[str]:
     return sessions
 
 
-def canonical_text(root: Path) -> str:
-    try:
-        return (root / CANONICAL_REL).read_text(encoding="utf-8")
-    except OSError:
-        return (
-            "# Ohio: Tuna Desktop is the only session.\n"
-            "[daemon]\n"
-            f"FallbackSession={TARGET_SESSION}\n"
-        )
-
-
 def newline_for(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
 def patch_fallback(text: str, newline: str) -> str:
-    """Return text with [daemon] FallbackSession set to the target session."""
+    """Return text with the first [daemon] FallbackSession set to the target."""
     lines = text.split(newline)
     section = None
-    daemon_header = None
-    fallback_index = None
-
     for index, line in enumerate(lines):
         name = parse_section(line)
         if name is not None:
             section = name
-            if section == "daemon" and daemon_header is None:
-                daemon_header = index
             continue
         if section == "daemon":
             key = parse_fallback(line)
-            if key and fallback_index is None:
-                fallback_index = index
-
-    if fallback_index is not None:
-        key = parse_fallback(lines[fallback_index])
-        lines[fallback_index] = f"{key[0]}{TARGET_SESSION}{key[2]}"
-        return newline.join(lines)
-
-    if daemon_header is not None:
-        lines.insert(daemon_header + 1, f"FallbackSession={TARGET_SESSION}")
-        return newline.join(lines)
-
-    while lines and lines[-1] == "":
-        lines.pop()
-    lines.extend(["", "[daemon]", f"FallbackSession={TARGET_SESSION}", ""])
+            if key:
+                lines[index] = f"{key[0]}{TARGET_SESSION}{key[2]}"
+                break
     return newline.join(lines)
 
 
-def current_fallback(text: str) -> tuple[str | None, bool]:
-    """Return (fallback value, has [daemon] section) from key-file text."""
+def current_fallback(text: str) -> str | None:
+    """Return the first [daemon] FallbackSession value in key-file text."""
     section = None
-    has_daemon = False
-    value = None
     for line in text.splitlines():
         name = parse_section(line)
         if name is not None:
             section = name
-            if section == "daemon":
-                has_daemon = True
             continue
         if section == "daemon":
             key = parse_fallback(line)
-            if key and value is None:
-                value = key[1]
-    return value, has_daemon
+            if key:
+                return key[1]
+    return None
 
 
 def copy_metadata(source: Path, info: os.stat_result, target: Path) -> None:
@@ -186,20 +154,60 @@ def copy_metadata(source: Path, info: os.stat_result, target: Path) -> None:
             continue
 
 
-def atomic_write(target: Path, text: str, mode: int | None = None) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+def reconcile(root: Path, dry_run: bool = False, check: bool = False) -> int:
+    custom = root / CUSTOM_REL
+    sessions = installed_sessions(root)
+
+    if TARGET_SESSION not in sessions:
+        log(f"{TARGET_SESSION}.desktop is not installed; leaving {custom} unchanged")
+        return 0
+
+    if custom.is_symlink() or (custom.exists() and not custom.is_file()):
+        log(f"{custom} is not a regular file; leaving it unchanged")
+        return 0
+    if not custom.exists():
+        log(f"{custom} does not exist; GDM's schema default selects {TARGET_SESSION}")
+        return 0
+
+    # newline="" keeps CRLF line endings intact so the rewrite does not
+    # silently convert the whole file.
+    with custom.open(encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        existing = handle.read()
+    value = current_fallback(existing)
+    if value is None:
+        log(f"{custom} has no FallbackSession; GDM's schema default selects {TARGET_SESSION}")
+        return 0
+    if value == TARGET_SESSION:
+        log(f"{custom} already selects {TARGET_SESSION}")
+        return 0
+    if value in sessions:
+        log(f"preserving locally selected fallback session {value!r}")
+        return 0
+    updated = patch_fallback(existing, newline_for(existing))
+
+    if check:
+        log(f"would update {custom} to select {TARGET_SESSION}")
+        return 1
+    if dry_run:
+        log(f"would update {custom} to select {TARGET_SESSION}")
+        return 0
+
+    source_stat = custom.stat()
+    # Preserve the original file's metadata and security context on the
+    # replacement rather than the temporary file's defaults.
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{custom.name}.", dir=custom.parent)
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        with os.fdopen(
+            fd, "w", encoding="utf-8", errors="surrogateescape", newline=""
+        ) as handle:
+            handle.write(updated)
             handle.flush()
             os.fsync(handle.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, target)
+        copy_metadata(custom, source_stat, tmp)
+        os.replace(tmp, custom)
         try:
-            dir_fd = os.open(target.parent, os.O_RDONLY)
+            dir_fd = os.open(custom.parent, os.O_RDONLY)
             try:
                 os.fsync(dir_fd)
             finally:
@@ -209,74 +217,6 @@ def atomic_write(target: Path, text: str, mode: int | None = None) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-
-
-def reconcile(root: Path, dry_run: bool = False, check: bool = False) -> int:
-    custom = root / CUSTOM_REL
-    sessions = installed_sessions(root)
-
-    if TARGET_SESSION not in sessions:
-        log(f"{TARGET_SESSION}.desktop is not installed; leaving {custom} unchanged")
-        return 0
-
-    existing = None
-    if custom.is_symlink() or (custom.exists() and not custom.is_file()):
-        log(f"{custom} is not a regular file; leaving it unchanged")
-        return 0
-    if custom.exists():
-        # newline="" keeps CRLF line endings intact so the rewrite does not
-        # silently convert the whole file.
-        with custom.open(
-            encoding="utf-8", errors="surrogateescape", newline=""
-        ) as handle:
-            existing = handle.read()
-        value, _ = current_fallback(existing)
-        if value == TARGET_SESSION:
-            log(f"{custom} already selects {TARGET_SESSION}")
-            return 0
-        if value in sessions:
-            log(f"preserving locally selected fallback session {value!r}")
-            return 0
-        newline = newline_for(existing)
-        updated = patch_fallback(existing, newline)
-    else:
-        updated = canonical_text(root)
-
-    if check:
-        log(f"would update {custom} to select {TARGET_SESSION}")
-        return 1
-    if dry_run:
-        log(f"would update {custom} to select {TARGET_SESSION}")
-        return 0
-
-    if existing is None:
-        atomic_write(custom, updated, 0o644)
-    else:
-        source_stat = custom.stat()
-        # Preserve the original file's metadata and security context on the
-        # replacement rather than the temporary file's defaults.
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{custom.name}.", dir=custom.parent)
-        tmp = Path(tmp_name)
-        try:
-            with os.fdopen(
-                fd, "w", encoding="utf-8", errors="surrogateescape", newline=""
-            ) as handle:
-                handle.write(updated)
-                handle.flush()
-                os.fsync(handle.fileno())
-            copy_metadata(custom, source_stat, tmp)
-            os.replace(tmp, custom)
-            try:
-                dir_fd = os.open(custom.parent, os.O_RDONLY)
-                try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-            except OSError:
-                pass
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
 
     log(f"set FallbackSession={TARGET_SESSION} in {custom}")
     return 0

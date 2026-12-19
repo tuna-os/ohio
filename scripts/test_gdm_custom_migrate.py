@@ -6,7 +6,6 @@ The boot helper ensures a switch from another GNOME deployment cannot leave
 
 from __future__ import annotations
 
-import stat
 import subprocess
 import sys
 import tempfile
@@ -17,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "files/tuna/gdm-custom-migrate/ohio-gdm-custom-migrate"
 SERVICE = ROOT / "files/tuna/gdm-custom-migrate/ohio-gdm-custom-migrate.service"
 ELEMENT = ROOT / "elements/tuna/greeter.bst"
-CANONICAL = ROOT / "files/tuna/custom.conf"
 
 
 class GdmCustomMigrateTests(unittest.TestCase):
@@ -39,8 +37,6 @@ class GdmCustomMigrateTests(unittest.TestCase):
                 directory = "usr/share/wayland-sessions"
             (root / directory).mkdir(parents=True, exist_ok=True)
             (root / directory / f"{session}.desktop").write_text("[Desktop Entry]\n")
-        (root / "usr/share/ohio/gdm").mkdir(parents=True)
-        (root / "usr/share/ohio/gdm/custom.conf").write_text(CANONICAL.read_text())
         if custom is not None:
             (root / "etc/gdm").mkdir(parents=True)
             (root / "etc/gdm/custom.conf").write_text(custom)
@@ -76,10 +72,9 @@ class GdmCustomMigrateTests(unittest.TestCase):
         ) as handle:
             return handle.read()
 
-    def test_retained_autologin_without_fallback_gets_tuna(self) -> None:
-        # The field failure: an old custom.conf is retained and GDM falls
-        # through its built-in "gnome" default to the first session on disk.
-        root = self.make_root(
+    def test_retained_autologin_without_fallback_is_left_alone(self) -> None:
+        # GDM's schema default (#249) supplies tuna; the helper must not touch it.
+        original = (
             "# kept from the previous deployment\n"
             "[daemon]\n"
             "AutomaticLoginEnable=True\n"
@@ -87,17 +82,10 @@ class GdmCustomMigrateTests(unittest.TestCase):
             "[security]\n"
             "DisallowTCP=true\n"
         )
+        root = self.make_root(original)
         result = self.run_cli("--root", str(root))
         self.assertEqual(result.returncode, 0, result.stderr)
-        text = self.custom_text(root)
-        self.assertIn("FallbackSession=tuna\n", text)
-        # Other local settings survive; the key is in [daemon], not appended
-        # as a duplicate section at the end.
-        self.assertIn("AutomaticLoginEnable=True\n", text)
-        self.assertIn("AutomaticLogin=user\n", text)
-        self.assertIn("DisallowTCP=true\n", text)
-        self.assertEqual(text.count("[daemon]"), 1)
-        self.assertLess(text.index("FallbackSession=tuna"), text.index("[security]"))
+        self.assertEqual(self.custom_text(root), original)
 
     def test_retained_removed_gnome_session_fallback_is_migrated(self) -> None:
         root = self.make_root("[daemon]\nFallbackSession=gnome # old desktop\n")
@@ -121,13 +109,11 @@ class GdmCustomMigrateTests(unittest.TestCase):
             "[daemon]\nFallbackSession=custom-x11\n",
         )
 
-    def test_missing_file_is_seeded_from_image_copy(self) -> None:
+    def test_missing_file_stays_missing(self) -> None:
         root = self.make_root(None)
         result = self.run_cli("--root", str(root))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.custom_text(root), CANONICAL.read_text())
-        mode = stat.S_IMODE((root / "etc/gdm/custom.conf").stat().st_mode)
-        self.assertEqual(mode, 0o644)
+        self.assertFalse((root / "etc/gdm/custom.conf").exists())
 
     def test_already_migrated_is_idempotent(self) -> None:
         root = self.make_root("[daemon]\nFallbackSession=tuna\nAutomaticLogin=user\n")
@@ -141,6 +127,7 @@ class GdmCustomMigrateTests(unittest.TestCase):
     def test_comments_and_crlf_are_preserved(self) -> None:
         root = self.make_root(
             "[daemon]\r\nAutomaticLoginEnable=True\r\n# keep this\r\n"
+            "FallbackSession=gnome\r\n"
         )
         result = self.run_cli("--root", str(root))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -160,14 +147,14 @@ class GdmCustomMigrateTests(unittest.TestCase):
     def test_symlink_is_not_replaced(self) -> None:
         root = self.make_root(None)
         elsewhere = root / "elsewhere.conf"
-        elsewhere.write_text("[daemon]\n")
+        elsewhere.write_text("[daemon]\nFallbackSession=gnome\n")
         link = root / "etc/gdm/custom.conf"
         link.parent.mkdir(parents=True)
         link.symlink_to(elsewhere)
         result = self.run_cli("--root", str(root))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(link.is_symlink())
-        self.assertEqual(elsewhere.read_text(), "[daemon]\n")
+        self.assertEqual(elsewhere.read_text(), "[daemon]\nFallbackSession=gnome\n")
 
     def test_image_missing_tuna_is_noop(self) -> None:
         root = self.make_root(
@@ -183,7 +170,7 @@ class GdmCustomMigrateTests(unittest.TestCase):
     def test_greeter_sessions_are_not_valid_fallbacks(self) -> None:
         # GDM's greeter directory holds gnome-greeter (Exec=gnome-session
         # --session gnome-login), which must never become a user's fallback.
-        root = self.make_root(None)
+        root = self.make_root("[daemon]\nFallbackSession=gnome-greeter\n")
         result = self.run_cli(
             "--root",
             str(root),
@@ -204,12 +191,14 @@ class GdmCustomMigrateTests(unittest.TestCase):
 
 
 class GdmCustomMigrationPackagingTests(unittest.TestCase):
-    def test_element_ships_migration_and_canonical_copy(self) -> None:
+    def test_element_ships_migration_and_schema_default(self) -> None:
         element = ELEMENT.read_text()
         self.assertIn("files/tuna/gdm-custom-migrate", element)
-        self.assertIn("%{datadir}/ohio/gdm/custom.conf", element)
         self.assertIn("%{prefix}/libexec/ohio-gdm-custom-migrate", element)
-        self.assertIn("multi-user.target.wants", element)
+        self.assertIn("80-ohio-gdm-custom-migrate.preset", element)
+        self.assertIn("<default>tuna</default>", element)
+        self.assertNotIn("multi-user.target.wants", element)
+        self.assertNotIn("ohio/gdm/custom.conf", element)
 
     def test_service_runs_before_gdm_reads_config(self) -> None:
         unit = SERVICE.read_text()
@@ -217,16 +206,7 @@ class GdmCustomMigrationPackagingTests(unittest.TestCase):
         self.assertIn("Before=display-manager.service", unit)
         self.assertIn("Before=systemd-user-sessions.service", unit)
         self.assertIn("ExecStart=/usr/libexec/ohio-gdm-custom-migrate", unit)
-        self.assertIn("ConditionPathExists=/usr/share/ohio/gdm/custom.conf", unit)
-
-    def test_canonical_copy_is_the_image_default(self) -> None:
-        self.assertEqual(
-            CANONICAL.read_text(),
-            "# Ohio: Tuna Desktop is the only session. GDM 51 starts the FallbackSession\n"
-            "# for accounts that have not chosen one (tunaOS experiences/tuna README).\n"
-            "[daemon]\n"
-            "FallbackSession=tuna\n",
-        )
+        self.assertIn("ConditionPathExists=/usr/libexec/ohio-gdm-custom-migrate", unit)
 
 
 if __name__ == "__main__":
