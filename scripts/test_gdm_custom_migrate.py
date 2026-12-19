@@ -47,8 +47,21 @@ class GdmCustomMigrateTests(unittest.TestCase):
         return root
 
     def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        # The script has no --root option (a CLI-controlled root is an
+        # uncontrolled path); drive reconcile() with the scratch root instead.
+        argv = list(args)
+        flags = {"dry_run": "--dry-run" in argv, "check": "--check" in argv}
+        root = argv[argv.index("--root") + 1]
+        code = (
+            "import sys, importlib.machinery as m, importlib.util as u\n"
+            "from pathlib import Path\n"
+            "l = m.SourceFileLoader('migrate', sys.argv[1])\n"
+            "s = u.spec_from_loader('migrate', l)\n"
+            "mod = u.module_from_spec(s); l.exec_module(mod)\n"
+            f"sys.exit(mod.reconcile(Path(sys.argv[2]), **{flags!r}))\n"
+        )
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            [sys.executable, "-c", code, str(SCRIPT), root],
             capture_output=True,
             text=True,
             check=False,

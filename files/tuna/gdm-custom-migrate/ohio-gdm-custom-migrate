@@ -258,9 +258,6 @@ def reconcile(root: Path, dry_run: bool = False, check: bool = False) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--root", type=Path, default=Path("/"), help="system root (tests only)"
-    )
-    parser.add_argument(
         "--dry-run", action="store_true", help="report changes without writing"
     )
     parser.add_argument(
@@ -268,7 +265,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        return reconcile(args.root, dry_run=args.dry_run, check=args.check)
+        # The system root is fixed: a command-line controlled root would be an
+        # uncontrolled path.  Tests call reconcile() with a scratch root.
+        return reconcile(Path("/"), dry_run=args.dry_run, check=args.check)
     except OSError as exc:
         log(f"error: {exc}")
         return 1
