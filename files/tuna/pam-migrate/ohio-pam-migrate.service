@@ -1,0 +1,18 @@
+[Unit]
+Description=Detect and migrate stale PAM session module references after image switch
+Documentation=https://github.com/tuna-os/ohio/issues/166
+After=local-fs.target
+# Must run before GDM or any user session opens PAM stacks.
+Before=systemd-user-sessions.service
+Before=accounts-daemon.service
+Before=display-manager.service
+Before=gdm.service
+ConditionPathExists=/etc/pam.d
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-pam-migrate boot
+
+[Install]
+WantedBy=multi-user.target

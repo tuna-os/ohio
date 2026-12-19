@@ -53,6 +53,16 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertFalse((ROOT / "elements/bluefin/wallpapers.bst").exists())
         self.assertFalse((ROOT / "files/wallpaper-month").exists())
 
+    def test_stale_bluefin_wallpaper_timer_and_keyring_launchers_are_neutralised(self):
+        text = element("tuna/branding.bst")
+        for unit in ("bluefin-dynamic-wallpaper.timer", "bluefin-dynamic-wallpaper.service"):
+            self.assertIn(unit, text)
+        self.assertIn("ln -sf /dev/null", text)
+        for launcher in ("gnome-keyring-secrets", "gnome-keyring-pkcs11"):
+            self.assertIn(launcher, text)
+            desktop = (BRANDING / f"{launcher}.desktop").read_text()
+            self.assertIn("\nHidden=true\n", desktop)
+
     def test_wallpaper_is_tunaos_albacore_art_pinned_by_its_record_checksum(self):
         text = element("tuna/branding.bst")
         self.assertEqual(text.count("- kind: remote"), 1)
@@ -89,14 +99,18 @@ class BrandingSourceTests(unittest.TestCase):
         keybindings = (ROOT / "files/dconf/06-dakota-keybindings").read_text()
         self.assertEqual(keybindings.count("command='/usr/bin/xdg-terminal-exec'"), 2)
 
-    def test_blueshell_windows_and_launchers_carry_its_app_id(self):
+    def test_blueshell_is_a_preinstalled_flatpak_not_built_into_the_image(self):
         install = element("tuna/blueshell.bst")
-        self.assertIn("Exec=ghostty --class=org.tunaos.blueshell ", install)
-        self.assertIn("'Open in Blueshell'", install)
-        self.assertIn("NoDisplay=true", install)
-        self.assertIn("rm -f \"%{install-root}%{datadir}\"/icons/hicolor/*/apps/com.mitchellh.ghostty.*",
-                      install)
-        self.assertRegex(install, r"\n    url: github_files:tuna-os/blueshell/archive/[0-9a-f]{40}\.tar\.gz\n")
+        self.assertIn("  path: files/tuna/blueshell\n", install)
+        self.assertIn("org.tunaos.blueshell.preinstall", install)
+        self.assertIn("'/usr/bin/flatpak', 'run', 'org.tunaos.blueshell'", install)
+        self.assertIn("nautilus-python/extensions/ghostty.py", install)
+        self.assertNotIn("github_files:tuna-os/blueshell/archive", install)
+        self.assertNotIn("zig build", install)
+        preinstall = (ROOT / "files/tuna/blueshell/org.tunaos.blueshell.preinstall").read_text()
+        self.assertIn("[Flatpak Preinstall org.tunaos.blueshell]", preinstall)
+        self.assertIn("Branch=stable", preinstall)
+        self.assertIn("FlatPark", preinstall)
 
     def test_fastfetch_is_tunaos_layout_without_bluefin_aliases(self):
         env = branding_env()
@@ -134,6 +148,16 @@ class BrandingSourceTests(unittest.TestCase):
                       (ROOT / "elements/gnome-build-meta.bst").read_text())
         self.assertEqual((ROOT / "files/plymouth/ohio-boot-logo.png").read_bytes(),
                          (BRANDING / "ohio-boot-logo.png").read_bytes())
+
+    def test_bluetooth_ertm_karg_overrides_retained_legacy_value(self):
+        # bluetooth.disable_ertm=0 (the kernel default) so a retained legacy
+        # =1 from an earlier deployment cannot make bluetoothd fail its
+        # L2CAP listeners with EINVAL (tuna-os/ohio#168).
+        self.assertIn("  - tuna/bluetooth-kargs.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+        kargs = element("tuna/bluetooth-kargs.bst")
+        self.assertIn('kargs = ["bluetooth.disable_ertm=0"]', kargs)
+        self.assertIn("/usr/lib/bootc/kargs.d/31-bluetooth.toml", kargs)
+        self.assertNotIn('kargs = ["bluetooth.disable_ertm=1"]', kargs)
 
     def test_os_release_names_no_other_project(self):
         text = (ROOT / "include/os-release.yml").read_text()

@@ -37,6 +37,8 @@ TRACKED = [
      "review: a go.mod change needs matching go_module pins and files/distrobox/modules.txt"),
     ("bluefin/xdg-terminal-exec.bst", "xdg-terminal-exec", ""),
     ("bluefin/nautilus-python.bst", "nautilus-python", ""),
+    # Ohio: xprop for at-spi2-core's Xwayland hook (#159), xprop-* tags.
+    ("tuna/xprop.bst", "xprop", ""),
     ("gnomeos-deps/bootc.bst", "bootc", "review: core system component"),
     ("core/dnsmasq.bst", "dnsmasq", "review: core system component"),
     ("bluefin/sudo-rs.bst", "sudo-rs", "review: core system component"),
@@ -168,6 +170,15 @@ DERIVED = {
 # A reason is a decision someone must make before the pin can move, not a
 # missing updater.
 PINNED = {
+    "bluefin/openldap.bst": "no release-monitoring project id recorded yet; bump by hand to the newest 2.6.x LTS",
+    "bluefin/adcli.bst": "no release-monitoring project id recorded yet; bump by hand",
+    "bluefin/realmd.bst": "no release-monitoring project id recorded yet; bump by hand",
+    "bluefin/talloc.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/talloc",
+    "bluefin/tevent.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/tevent",
+    "bluefin/tdb.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/tdb",
+    "bluefin/ldb.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/ldb",
+    "bluefin/ding-libs.bst": "no release-monitoring project id recorded yet; bump by hand from github.com/SSSD/ding-libs/releases",
+    "bluefin/sssd.bst": "no release-monitoring project id recorded yet; bump by hand from github.com/SSSD/sssd/releases",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
     # Upstream's desktop-mode fallback now calls steamosctl, whose session
     # switching only writes SDDM configuration; Dakota uses GDM.
@@ -192,15 +203,17 @@ PINNED = {
     "tuna/gnome-control-center.bst": "the release gnome-build-meta's core/gnome-control-center.bst "
                                      "builds, plus a patch queue: rebase the patches and move it "
                                      "with each junction bump",
+    # Override of gnome-build-meta's core/gnome-initial-setup.bst (see the
+    # element's header): the AI Assistant page patch on the same 51.1 release.
+    "tuna/gnome-initial-setup.bst": "the release gnome-build-meta's core/gnome-initial-setup.bst "
+                                    "builds, plus a patch queue: rebase the patch and move it "
+                                    "with each junction bump",
     "tuna/bazaar.bst": "the curated page's banner is the albacore wallpaper tuna/branding.bst "
                        "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
                          "a new wallpaper is a branding decision",
-    "tuna/blueshell.bst": "Blueshell's last release predates its app id: a bump picks a "
-                          "ptyxis-port commit whose CI passed, then "
-                          "files/scripts/generate_blueshell_sources.py re-pins its Zig graph",
-    "tuna/blueshell-zig.bst": "moves only with tuna/blueshell.bst, through "
-                              "files/scripts/generate_blueshell_sources.py",
+    "tuna/blueshell-zig.bst": "moves only with the Blueshell source tooling; no native "
+                              "Blueshell build is wired into Ohio any more",
     "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "
                     "(patches/gtk); rebase the patches and move the release with each junction bump",
     "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
@@ -323,6 +336,10 @@ RELEASES = {
     "bluefin/tealdeer.bst": Release(
         "tealdeer-rs/tealdeer", r"download/(?P<version>v[0-9.]+)/", "download/{tag}/",
         urls=4, skip="aarch64"),
+    # The x86_64 binary and its LICENSE; the ARM binary stays paused.
+    "tuna/omp.bst": Release(
+        "can1357/oh-my-pi", r"download/(?P<version>v[0-9.]+)/", "download/{tag}/",
+        urls=2, skip="arm64"),
     "bluefin/open-vm-tools.bst": Release(
         "vmware/open-vm-tools",
         r"download/(?P<version>stable-[0-9.]+)/open-vm-tools-[0-9.]+-[0-9]+\.tar\.gz",

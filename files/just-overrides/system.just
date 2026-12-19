@@ -191,7 +191,7 @@ alias switch-stream := rebase-helper
 alias switch-streams := rebase-helper
 alias rollback-helper := rebase-helper
 
-# Switch Dakota stream or variant, or roll back to the previous deployment
+# Switch Ohio stream, or roll back to the previous deployment
 [group('System')]
 rebase-helper:
     #!/usr/bin/bash
@@ -201,20 +201,21 @@ rebase-helper:
         exit 1
     fi
 
-    REGISTRY="ghcr.io/projectbluefin"
+    # The one repository Ohio publishes, and the one /etc/containers/policy.json
+    # requires Ohio's signature for. Any other ref falls to the policy's
+    # default, which checks no signature, so this helper offers nothing else.
+    IMAGE="ghcr.io/tuna-os/ohio"
     # Written once per boot by ublue-booted-image.service; unprivileged
     # bootc status cannot report the booted ref.
     BOOTED_REF=""
     [[ -r /run/ublue-os/booted-image ]] && read -r BOOTED_REF < /run/ublue-os/booted-image
 
-    CUR_VARIANT=""
     CUR_STREAM=""
-    if [[ "${BOOTED_REF}" =~ ^${REGISTRY}/(dakota(-nvidia)?(-gaming)?):(stable|testing|next)$ ]]; then
-        CUR_VARIANT="${BASH_REMATCH[1]}"
-        CUR_STREAM="${BASH_REMATCH[4]}"
-        echo "Current image: ${CUR_VARIANT}:${CUR_STREAM}"
+    if [[ "${BOOTED_REF}" =~ ^${IMAGE}:(stable|testing)$ ]]; then
+        CUR_STREAM="${BASH_REMATCH[1]}"
+        echo "Current image: ${IMAGE}:${CUR_STREAM}"
     else
-        echo "Current image: ${BOOTED_REF:-unknown} (not a Dakota stream)"
+        echo "Current image: ${BOOTED_REF:-unknown} (not an Ohio stream)"
     fi
 
     reboot_prompt() {
@@ -226,7 +227,7 @@ rebase-helper:
     }
 
     ACTION="$(gum choose --header="What would you like to do?" \
-        "Switch stream" "Switch variant" "Roll back to the previous deployment" "Cancel")" || exit 0
+        "Switch stream" "Roll back to the previous deployment" "Cancel")" || exit 0
     case "${ACTION}" in
         "Roll back to the previous deployment")
             gum confirm "Boot the previous deployment on next reboot?" || exit 0
@@ -234,48 +235,21 @@ rebase-helper:
             reboot_prompt
             exit 0
             ;;
-        "Switch stream"|"Switch variant") ;;
+        "Switch stream") ;;
         *) exit 0 ;;
     esac
 
-    NEW_VARIANT="${CUR_VARIANT:-dakota}"
-    NEW_STREAM="${CUR_STREAM:-stable}"
+    CHOICE="$(gum choose --header="Choose a stream" \
+        "stable: tested releases promoted from testing" \
+        "testing: daily builds that feed stable")" || exit 0
+    NEW_STREAM="${CHOICE%%:*}"
 
-    if [[ "${ACTION}" == "Switch stream" ]]; then
-        CHOICE="$(gum choose --header="Choose a stream" \
-            "stable: tested releases promoted from testing" \
-            "testing: daily builds that feed stable" \
-            "next: GNOME development builds, expect breakage")" || exit 0
-        NEW_STREAM="${CHOICE%%:*}"
-    else
-        CHOICE="$(gum choose --header="Choose a variant" \
-            "dakota: standard" \
-            "dakota-nvidia: NVIDIA driver" \
-            "dakota-gaming: gaming stack" \
-            "dakota-nvidia-gaming: gaming stack with NVIDIA driver")" || exit 0
-        NEW_VARIANT="${CHOICE%%:*}"
-
-        # PCI vendor 0x10de is NVIDIA; class 0x03xxxx is a display controller.
-        HAS_NVIDIA=0
-        for dev in /sys/bus/pci/devices/*; do
-            if [[ "$(cat "${dev}/vendor" 2>/dev/null)" == "0x10de" && "$(cat "${dev}/class" 2>/dev/null)" == 0x03* ]]; then
-                HAS_NVIDIA=1
-                break
-            fi
-        done
-        if [[ "${NEW_VARIANT}" == *-nvidia* && "${HAS_NVIDIA}" == 0 ]]; then
-            gum confirm "No NVIDIA GPU detected. Switch to an NVIDIA variant anyway?" || exit 0
-        elif [[ "${NEW_VARIANT}" != *-nvidia* && "${HAS_NVIDIA}" == 1 ]]; then
-            gum confirm "An NVIDIA GPU is present. Without the NVIDIA variant it falls back to the open-source driver. Continue?" || exit 0
-        fi
-    fi
-
-    if [[ "${NEW_VARIANT}" == "${CUR_VARIANT}" && "${NEW_STREAM}" == "${CUR_STREAM}" ]]; then
-        echo "Already on ${CUR_VARIANT}:${CUR_STREAM}; nothing to do."
+    if [[ "${NEW_STREAM}" == "${CUR_STREAM}" ]]; then
+        echo "Already on ${IMAGE}:${CUR_STREAM}; nothing to do."
         exit 0
     fi
 
-    TARGET="${REGISTRY}/${NEW_VARIANT}:${NEW_STREAM}"
+    TARGET="${IMAGE}:${NEW_STREAM}"
     gum confirm "Switch to ${TARGET}?" || exit 0
     sudo bootc switch "${TARGET}"
     reboot_prompt
@@ -410,3 +384,186 @@ mount-drive:
     sudo systemctl daemon-reload
     sudo systemctl enable --now "$UNIT_NAME"
     echo "Mounted $DEVICE at $MOUNTPOINT and enabled on boot."
+
+# Check /etc/pam.d for missing PAM modules (such as stale pam_lastlog.so after switching)
+[group('System')]
+check-pam:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x /usr/libexec/ohio-pam-migrate ]; then
+        echo "ohio-pam-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    /usr/libexec/ohio-pam-migrate check
+
+# Review, apply, or roll back PAM stale session module migrations
+[group('System')]
+migrate-pam action="apply":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ACTION={{ quote(action) }}
+    case "$ACTION" in
+        apply|diff|check|rollback) ;;
+        *) echo "action must be apply, diff, check, or rollback" >&2; exit 2 ;;
+    esac
+    if [ ! -x /usr/libexec/ohio-pam-migrate ]; then
+        echo "ohio-pam-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    case "$ACTION" in
+        check)
+            exec /usr/libexec/ohio-pam-migrate check
+            ;;
+        diff)
+            exec /usr/libexec/ohio-pam-migrate diff
+            ;;
+        apply)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam apply in a terminal." >&2
+                exit 1
+            fi
+            set +e
+            DIFF_OUT="$(/usr/libexec/ohio-pam-migrate diff 2>&1)"
+            DIFF_RC=$?
+            set -e
+            printf '%s\n' "$DIFF_OUT"
+            if [ "$DIFF_RC" -ne 0 ]; then
+                exit "$DIFF_RC"
+            fi
+            if ! printf '%s\n' "$DIFF_OUT" | grep -q '^--- '; then
+                exit 0
+            fi
+            gum confirm "Apply this reviewed PAM migration (backup saved under /var/lib/ohio/pam-backups)?" || exit 0
+            sudo /usr/libexec/ohio-pam-migrate apply
+            ;;
+        rollback)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam rollback in a terminal." >&2
+                exit 1
+            fi
+            gum confirm "Restore PAM configuration from the latest backup?" || exit 0
+            sudo /usr/libexec/ohio-pam-migrate rollback
+            ;;
+    esac
+
+# Check /etc/pam.d for obsolete pam_gnome_keyring.so references after switching
+[group('System')]
+check-pam-keyring:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x /usr/libexec/ohio-pam-keyring-migrate ]; then
+        echo "ohio-pam-keyring-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    /usr/libexec/ohio-pam-keyring-migrate check
+
+# Review, apply, or roll back pam_gnome_keyring.so PAM migrations
+[group('System')]
+migrate-pam-keyring action="apply":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ACTION={{ quote(action) }}
+    case "$ACTION" in
+        apply|diff|check|rollback) ;;
+        *) echo "action must be apply, diff, check, or rollback" >&2; exit 2 ;;
+    esac
+    if [ ! -x /usr/libexec/ohio-pam-keyring-migrate ]; then
+        echo "ohio-pam-keyring-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    case "$ACTION" in
+        check)
+            exec /usr/libexec/ohio-pam-keyring-migrate check
+            ;;
+        diff)
+            exec /usr/libexec/ohio-pam-keyring-migrate diff
+            ;;
+        apply)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam-keyring apply in a terminal." >&2
+                exit 1
+            fi
+            set +e
+            DIFF_OUT="$(/usr/libexec/ohio-pam-keyring-migrate diff 2>&1)"
+            DIFF_RC=$?
+            set -e
+            printf '%s\n' "$DIFF_OUT"
+            if [ "$DIFF_RC" -ne 0 ]; then
+                exit "$DIFF_RC"
+            fi
+            if ! printf '%s\n' "$DIFF_OUT" | grep -q '^--- '; then
+                exit 0
+            fi
+            gum confirm "Apply this reviewed keyring PAM migration (backup saved under /var/lib/ohio/pam-keyring-backups)?" || exit 0
+            sudo /usr/libexec/ohio-pam-keyring-migrate apply
+            ;;
+        rollback)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-pam-keyring rollback in a terminal." >&2
+                exit 1
+            fi
+            gum confirm "Restore keyring PAM configuration from the latest backup?" || exit 0
+            sudo /usr/libexec/ohio-pam-keyring-migrate rollback
+            ;;
+    esac
+
+# Check /etc for carried-over NVIDIA configs or dangling unit links when booted without NVIDIA drivers
+[group('System')]
+check-nvidia:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x /usr/libexec/ohio-nvidia-migrate ]; then
+        echo "ohio-nvidia-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    /usr/libexec/ohio-nvidia-migrate check
+
+# Review, apply, or roll back carried-over NVIDIA cleanup on non-NVIDIA Ohio
+[group('System')]
+migrate-nvidia action="apply":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ACTION={{ quote(action) }}
+    case "$ACTION" in
+        apply|diff|check|rollback) ;;
+        *) echo "action must be apply, diff, check, or rollback" >&2; exit 2 ;;
+    esac
+    if [ ! -x /usr/libexec/ohio-nvidia-migrate ]; then
+        echo "ohio-nvidia-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    case "$ACTION" in
+        check)
+            exec /usr/libexec/ohio-nvidia-migrate check
+            ;;
+        diff)
+            exec /usr/libexec/ohio-nvidia-migrate diff
+            ;;
+        apply)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-nvidia apply in a terminal." >&2
+                exit 1
+            fi
+            set +e
+            DIFF_OUT="$(/usr/libexec/ohio-nvidia-migrate diff 2>&1)"
+            DIFF_RC=$?
+            set -e
+            printf '%s\n' "$DIFF_OUT"
+            if [ "$DIFF_RC" -ne 0 ]; then
+                exit "$DIFF_RC"
+            fi
+            if [ "$DIFF_OUT" = "ohio-nvidia-migrate: no NVIDIA cleanup needed." ]; then
+                exit 0
+            fi
+            gum confirm "Remove carried-over stock NVIDIA files/links (backup saved under /var/lib/ohio/nvidia-backups)?" || exit 0
+            sudo /usr/libexec/ohio-nvidia-migrate apply
+            ;;
+        rollback)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-nvidia rollback in a terminal." >&2
+                exit 1
+            fi
+            gum confirm "Restore carried-over NVIDIA files/links from the latest backup?" || exit 0
+            sudo /usr/libexec/ohio-nvidia-migrate rollback
+            ;;
+    esac

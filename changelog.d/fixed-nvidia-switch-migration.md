@@ -1,0 +1,1 @@
+Added `/usr/libexec/ohio-nvidia-migrate`, `ohio-nvidia-migrate.service`, and `ujust check-nvidia` / `ujust migrate-nvidia` to clean up unmodified stock NVIDIA module requests, modprobe rules, vendor configs, and dangling NVIDIA unit links after switching from an NVIDIA deployment onto non-NVIDIA Ohio, and documented the `ohio-nvidia` and non-NVIDIA switch paths in `README.md`.

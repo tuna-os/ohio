@@ -27,7 +27,7 @@ concurrency:
 
 env:
   # Kept equal to the bst-ci pin in build-ohio.yml.
-  BST_CI_REF: 8c5259b5ab6c5aae9a3222d71d9002e75c1621a6
+  BST_CI_REF: 259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665
 
 jobs:
   changes:

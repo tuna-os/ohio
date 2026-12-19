@@ -1,0 +1,51 @@
+Upstream-Status: Inappropriate [Ohio specific]
+
+bluefin-report publishes only to its fixed repository list, and Route() has
+no entry for IMAGE_ID=ohio, so Report a Problem cannot address Ohio
+(tuna-os/ohio#163). Until it can, `ujust report` prints bluefin-report's
+local system summary (--print-summary, nothing uploaded) when the cask is
+installed and opens Ohio's issue form. The app-grid launcher opens the
+same form and no longer says Bluefin.
+Exit: drop when bluefin-report routes ohio to tuna-os/ohio.
+
+--- a/system_files/bluefin/usr/share/ublue-os/just/60-report.just
++++ b/system_files/bluefin/usr/share/ublue-os/just/60-report.just
+@@ -1,8 +1,18 @@
+ # vim: set ft=make :
+ 
+-# Open the Report a Problem app (bluefin-report) to collect, review, and publish.
+-# Same launcher the shipped io.projectbluefin.Report.desktop entry uses: the
+-# wrapper puts Homebrew's gh on PATH.
++# Report a problem with Ohio. bluefin-report publishes only to Bluefin's
++# repositories and has no route for IMAGE_ID=ohio, so print its local system
++# summary (nothing is uploaded) and open Ohio's issue form (tuna-os/ohio#163).
+ [group('System')]
+-report *args:
+-    /home/linuxbrew/.linuxbrew/bin/bluefin-report-wrapper {{ args }}
++report:
++    #!/usr/bin/bash
++    set -uo pipefail
++    url="https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"
++    reporter=/home/linuxbrew/.linuxbrew/bin/bluefin-report
++    if [[ -x "$reporter" ]]; then
++        echo "System summary to paste into the form (collected locally, nothing is uploaded):"
++        "$reporter" --print-summary || true
++        echo
++    fi
++    echo "Ohio's issue form: $url"
++    xdg-open "$url" >/dev/null 2>&1 || true
+diff --git a/system_files/shared/usr/share/applications/io.projectbluefin.Report.desktop b/system_files/shared/usr/share/applications/io.projectbluefin.Report.desktop
+index ec094e2..005c80e 100644
+--- a/system_files/shared/usr/share/applications/io.projectbluefin.Report.desktop
++++ b/system_files/shared/usr/share/applications/io.projectbluefin.Report.desktop
+@@ -12,8 +12,8 @@
+ Type=Application
+ Name=Report a Problem
+ GenericName=Problem Reporter
+-Comment=Report a bug, crash, freeze or error to Bluefin with a reviewed system report
+-Exec=/home/linuxbrew/.linuxbrew/bin/bluefin-report-wrapper
++Comment=Report a bug, crash, freeze or error in Ohio on its issue form
++Exec=xdg-open "https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"
+ Icon=io.projectbluefin.Report
+ Terminal=false
+ Categories=Utility;X-GNOME-Utilities;GTK;

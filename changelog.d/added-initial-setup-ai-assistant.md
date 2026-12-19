@@ -1,0 +1,1 @@
+On first login, where Oh My Pi is installed, Initial Setup offers an AI Assistant page once: pick Agents, Claude, ChatGPT / Codex, Antigravity or a command-line agent, and optionally sign in to a model provider. None is chosen by default, and skipping it leaves every agent feature off; apps that are not installed are not installed for you.

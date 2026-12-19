@@ -1,0 +1,640 @@
+#!/usr/bin/python3 -I
+"""Detect and safely migrate obsolete pam_gnome_keyring.so PAM rules on Ohio.
+
+When switching in-place from older Dakota or Fedora installations onto Ohio,
+bootc can retain /etc/pam.d/gdm-password, /etc/pam.d/gdm-autologin, or related
+PAM service files that still reference pam_gnome_keyring.so alongside
+pam_oo7.so. Ohio uses oo7 as its Secret Service provider and does not ship
+pam_gnome_keyring.so, so GDM password reauthentication after suspend/resume or
+login logs dlopen/faulty-module errors.
+
+This tool:
+  - Scans /etc/pam.d/* against the booted image's PAM security directories
+    without blanket-replacing PAM files.
+  - Traces GDM and lock-screen include/substack reachability (gdm-password,
+    gdm-autologin, gdm-fingerprint, gdm-smartcard, tuna-lock,
+    tuna-lock-fingerprint).
+  - Surgically removes obsolete, non-enforcing pam_gnome_keyring.so rules only
+    when pam_oo7.so resolves in the booted image and is already present in the
+    same facility of the same service file, collapsing any coupled
+    pam_succeed_if.so skip-guard and adjusting remaining per-facility jumps so
+    local PAM policy is preserved.
+  - Creates checksummed backups under /var/lib/ohio/pam-keyring-backups before
+    editing any file and supports deterministic rollback (honoring explicit
+    rollbacks across subsequent boots until re-applied).
+  - Flags any other missing pam_gnome_keyring.so reference (such as enforcing
+    controls or files lacking a pam_oo7.so rule in that facility) for manual
+    review without modifying it automatically.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass, field
+import difflib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Any
+
+# Shared modules: the installed location first, then the source tree (tests).
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent.parent / "migrate-common")):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_etc_migrate import (  # noqa: E402
+    apply_text_plans as apply_plans,
+    is_held_after_rollback as _is_held_after_rollback,
+    is_ignored_filename,
+    rollback_text_backup,
+    sha256_text as _sha256_text,
+    write_status,
+)
+from ohio_pam import (  # noqa: E402
+    LogicalEntry,
+    _collect_service_includes,
+    _gdm_reachability,
+    _is_non_enforcing_control,
+    _is_pure_skip_guard,
+    _parse_bracket_tokens,
+    _rewrite_bracket_jumps,
+    discover_security_dirs,
+    parse_pam_entries,
+    resolve_module,
+    security_dirs_have_modules,
+)
+
+KEYRING_MODULE_NAME = "pam_gnome_keyring.so"
+OO7_MODULE_NAME = "pam_oo7.so"
+KEYRING_FACILITIES = frozenset({"auth", "session", "password"})
+
+IGNORED_SUFFIXES = (
+    "~",
+    ".bak",
+    ".orig",
+    ".rpmsave",
+    ".rpmnew",
+    ".rpmorig",
+    ".dpkg-old",
+    ".dpkg-dist",
+    ".dpkg-new",
+    ".ohio-new",
+)
+
+DEFAULT_BACKUP_REL = "var/lib/ohio/pam-keyring-backups"
+DEFAULT_STATUS_REL = "run/ohio-pam-keyring-migrate/status.json"
+
+
+@dataclass
+class Finding:
+    """One obsolete pam_gnome_keyring.so reference detected during a scan."""
+
+    service: str
+    path: str
+    start_line: int
+    end_line: int
+    facility: str
+    control: str
+    module_path: str
+    severity: str  # "migratable" | "manual_review"
+    reason: str
+    oo7_present_in_facility: bool
+    oo7_available_in_image: bool
+    gdm_reachable: bool
+    gdm_paths: list[str] = field(default_factory=list)
+
+
+@dataclass
+class FilePlan:
+    """Planned surgical migration for a single PAM service file."""
+
+    service: str
+    path: str
+    original_text: str
+    migrated_text: str
+    original_sha256: str
+    migrated_sha256: str
+    mode: int
+    removed_lines: list[int]
+    adjusted_lines: list[int]
+    gdm_reachable: bool
+    gdm_paths: list[str]
+
+    def unified_diff(self) -> str:
+        return "".join(
+            difflib.unified_diff(
+                self.original_text.splitlines(keepends=True),
+                self.migrated_text.splitlines(keepends=True),
+                fromfile=f"a{self.path}",
+                tofile=f"b{self.path}",
+            )
+        )
+
+
+def _plan_facility_removal(
+    fac_entries: list[LogicalEntry],
+    migratable_indices: set[int],
+    findings: list[Finding],
+) -> tuple[set[int], dict[int, str]] | None:
+    """Validate and compute removals and jump rewrites within a single PAM facility."""
+    fac_count = len(fac_entries)
+    for f_idx, fe in enumerate(fac_entries):
+        pairs = _parse_bracket_tokens(fe.control)
+        if pairs is None:
+            continue
+        for _, val in pairs:
+            if re.fullmatch(r"\d+", val):
+                jump = int(val)
+                if jump > 0:
+                    landing = f_idx + 1 + jump
+                    if landing > fac_count:
+                        for f in findings:
+                            f.severity = "manual_review"
+                            f.reason += "; out-of-bounds PAM jump requires manual review"
+                        return None
+                    for target in range(f_idx + 1, landing):
+                        if fac_entries[target].control.lower() in ("include", "substack"):
+                            for f in findings:
+                                f.severity = "manual_review"
+                                f.reason += "; PAM jump crosses include/substack; manual review required"
+                            return None
+
+    removed = set(migratable_indices)
+    for f_idx in range(fac_count - 1, -1, -1):
+        if f_idx in removed:
+            continue
+        fe = fac_entries[f_idx]
+        if not _is_pure_skip_guard(fe):
+            continue
+        pairs = _parse_bracket_tokens(fe.control)
+        assert pairs is not None
+        targets_only_removed = True
+        max_jump = 0
+        for _, val in pairs:
+            if re.fullmatch(r"\d+", val) and int(val) > 0:
+                jump = int(val)
+                max_jump = max(max_jump, jump)
+                if not all(t in removed for t in range(f_idx + 1, f_idx + 1 + jump)):
+                    targets_only_removed = False
+                    break
+        if targets_only_removed:
+            safe_to_drop = True
+            for prev_idx in range(f_idx):
+                if prev_idx in removed:
+                    continue
+                prev_pairs = _parse_bracket_tokens(fac_entries[prev_idx].control)
+                if prev_pairs is None:
+                    continue
+                for _, pval in prev_pairs:
+                    if re.fullmatch(r"\d+", pval) and int(pval) > 0:
+                        landing = prev_idx + 1 + int(pval)
+                        if f_idx < landing < f_idx + 1 + max_jump:
+                            safe_to_drop = False
+                            break
+                if not safe_to_drop:
+                    break
+            if safe_to_drop:
+                removed.add(f_idx)
+
+    rewrites: dict[int, str] = {}
+    for f_idx, fe in enumerate(fac_entries):
+        if f_idx in removed:
+            continue
+        rewritten = _rewrite_bracket_jumps(fe.raw_text, removed, f_idx, fac_count)
+        if rewritten is None:
+            for f in findings:
+                f.severity = "manual_review"
+                f.reason += "; surviving jump lands on removed rule; manual review required"
+            return None
+        new_raw, changed = rewritten
+        if changed:
+            rewrites[f_idx] = new_raw
+
+    return removed, rewrites
+
+
+def _plan_file_migration(
+    root: Path,
+    sec_dirs: list[Path],
+    oo7_available: bool,
+    service: str,
+    rel_path: str,
+    raw_text: str,
+    mode: int,
+    missing_keyring_indices: set[int],
+    gdm_paths: list[str],
+) -> tuple[FilePlan | None, list[Finding]]:
+    """Compute a surgical FilePlan for obsolete pam_gnome_keyring.so rules."""
+    entries = parse_pam_entries(raw_text)
+
+    # Identify active pam_oo7.so rules per facility in this same file.
+    oo7_facilities: set[str] = set()
+    for entry in entries:
+        if (
+            entry.kind == "rule"
+            and entry.control.lower() not in ("include", "substack")
+            and os.path.basename(entry.module_path) == OO7_MODULE_NAME
+            and resolve_module(root, sec_dirs, entry.module_path)
+        ):
+            oo7_facilities.add(entry.facility)
+
+    # Map each facility's rule indices so per-facility jump math stays isolated.
+    facility_entry_indices: dict[str, list[int]] = {}
+    entry_to_fac_pos: dict[int, tuple[str, int]] = {}
+    for idx, entry in enumerate(entries):
+        if entry.kind == "rule":
+            lst = facility_entry_indices.setdefault(entry.facility, [])
+            entry_to_fac_pos[idx] = (entry.facility, len(lst))
+            lst.append(idx)
+
+    migratable_by_fac: dict[str, set[int]] = {}
+    migratable_findings_by_fac: dict[str, list[Finding]] = {}
+    manual_findings: list[Finding] = []
+
+    for idx in sorted(missing_keyring_indices):
+        e = entries[idx]
+        oo7_in_fac = e.facility in oo7_facilities
+        is_migratable = (
+            e.facility in KEYRING_FACILITIES
+            and _is_non_enforcing_control(e.control)
+            and oo7_available
+            and oo7_in_fac
+        )
+        if is_migratable:
+            fac, f_idx = entry_to_fac_pos[idx]
+            migratable_by_fac.setdefault(fac, set()).add(f_idx)
+            finding = Finding(
+                service=service,
+                path=rel_path,
+                start_line=e.start_line,
+                end_line=e.end_line,
+                facility=e.facility,
+                control=e.control,
+                module_path=e.module_path,
+                severity="migratable",
+                reason=f"obsolete {KEYRING_MODULE_NAME} is absent while {OO7_MODULE_NAME} is active for {e.facility}",
+                oo7_present_in_facility=True,
+                oo7_available_in_image=oo7_available,
+                gdm_reachable=bool(gdm_paths),
+                gdm_paths=gdm_paths,
+            )
+            migratable_findings_by_fac.setdefault(fac, []).append(finding)
+        else:
+            if not oo7_available:
+                detail = f"{OO7_MODULE_NAME} is not available in the image"
+            elif e.facility not in KEYRING_FACILITIES:
+                detail = f"unexpected facility {e.facility!r} for {KEYRING_MODULE_NAME}"
+            elif not _is_non_enforcing_control(e.control):
+                detail = f"enforcing control {e.control!r} requires manual review"
+            else:
+                detail = (
+                    f"no active {OO7_MODULE_NAME} rule found in {e.facility} of {rel_path}; "
+                    f"review before removing or replacing with '-{e.facility} optional {OO7_MODULE_NAME}'"
+                )
+            manual_findings.append(
+                Finding(
+                    service=service,
+                    path=rel_path,
+                    start_line=e.start_line,
+                    end_line=e.end_line,
+                    facility=e.facility,
+                    control=e.control,
+                    module_path=e.module_path,
+                    severity="manual_review",
+                    reason=f"obsolete {KEYRING_MODULE_NAME} ({e.facility} {e.control}): {detail}",
+                    oo7_present_in_facility=oo7_in_fac,
+                    oo7_available_in_image=oo7_available,
+                    gdm_reachable=bool(gdm_paths),
+                    gdm_paths=gdm_paths,
+                )
+            )
+
+    removed_entry_indices: set[int] = set()
+    rewritten_entries: dict[int, str] = {}
+    all_findings: list[Finding] = []
+
+    for fac, mig_indices in sorted(migratable_by_fac.items()):
+        fac_indices = facility_entry_indices[fac]
+        fac_entries = [entries[i] for i in fac_indices]
+        fac_findings = migratable_findings_by_fac[fac]
+        result = _plan_facility_removal(fac_entries, mig_indices, fac_findings)
+        all_findings.extend(fac_findings)
+        if result is None:
+            continue
+        removed_fac_pos, rewrites_fac_pos = result
+        for f_pos in removed_fac_pos:
+            removed_entry_indices.add(fac_indices[f_pos])
+        for f_pos, new_raw in rewrites_fac_pos.items():
+            rewritten_entries[fac_indices[f_pos]] = new_raw
+
+    all_findings.extend(manual_findings)
+    all_findings.sort(key=lambda item: (item.start_line, item.end_line))
+
+    if not removed_entry_indices:
+        return None, all_findings
+
+    removed_lines: list[int] = []
+    adjusted_lines: list[int] = []
+    out_chunks: list[str] = []
+
+    for idx, entry in enumerate(entries):
+        if idx in removed_entry_indices:
+            removed_lines.extend(range(entry.start_line, entry.end_line + 1))
+            continue
+        if idx in rewritten_entries:
+            adjusted_lines.extend(range(entry.start_line, entry.end_line + 1))
+            out_chunks.append(rewritten_entries[idx])
+        else:
+            out_chunks.append(entry.raw_text)
+
+    migrated_text = "".join(out_chunks)
+    plan = FilePlan(
+        service=service,
+        path=rel_path,
+        original_text=raw_text,
+        migrated_text=migrated_text,
+        original_sha256=_sha256_text(raw_text),
+        migrated_sha256=_sha256_text(migrated_text),
+        mode=mode,
+        removed_lines=removed_lines,
+        adjusted_lines=adjusted_lines,
+        gdm_reachable=bool(gdm_paths),
+        gdm_paths=gdm_paths,
+    )
+    return plan, all_findings
+
+
+def scan_system(root: Path, security_dirs_arg: list[Path] | None = None) -> dict[str, Any]:
+    """Scan <root>/etc/pam.d for obsolete pam_gnome_keyring.so references."""
+    sec_dirs = discover_security_dirs(root, security_dirs_arg)
+    if not security_dirs_have_modules(sec_dirs):
+        raise RuntimeError(
+            f"no PAM security directory with .so modules found under {root}; refusing to guess missing modules"
+        )
+
+    oo7_available = resolve_module(root, sec_dirs, OO7_MODULE_NAME)
+    etc_pamd = root / "etc/pam.d"
+    if not etc_pamd.is_dir():
+        return {
+            "root": str(root),
+            "security_dirs": [str(p) for p in sec_dirs],
+            "oo7_available": oo7_available,
+            "findings": [],
+            "plans": [],
+            "clean": True,
+        }
+
+    pamd_dirs = [etc_pamd, root / "usr/etc/pam.d", root / "usr/lib/pam.d"]
+    include_graph = _collect_service_includes(root, pamd_dirs, IGNORED_SUFFIXES)
+    gdm_map = _gdm_reachability(include_graph)
+
+    findings: list[Finding] = []
+    plans: list[FilePlan] = []
+
+    for child in sorted(etc_pamd.iterdir()):
+        if is_ignored_filename(child.name, IGNORED_SUFFIXES):
+            continue
+        if child.is_symlink() or not child.is_file():
+            continue
+
+        rel_path = f"/etc/pam.d/{child.name}"
+        raw_text = child.read_text(encoding="utf-8", errors="replace")
+        mode = child.stat().st_mode & 0o777
+        entries = parse_pam_entries(raw_text)
+
+        missing_keyring_indices: set[int] = set()
+        for idx, entry in enumerate(entries):
+            if entry.kind != "rule":
+                continue
+            if entry.control.lower() in ("include", "substack"):
+                continue
+            if os.path.basename(entry.module_path) != KEYRING_MODULE_NAME:
+                continue
+            if not resolve_module(root, sec_dirs, entry.module_path):
+                missing_keyring_indices.add(idx)
+
+        if missing_keyring_indices:
+            plan, file_findings = _plan_file_migration(
+                root,
+                sec_dirs,
+                oo7_available,
+                child.name,
+                rel_path,
+                raw_text,
+                mode,
+                missing_keyring_indices,
+                gdm_map.get(child.name, []),
+            )
+            findings.extend(file_findings)
+            if plan is not None:
+                plans.append(plan)
+
+    return {
+        "root": str(root),
+        "security_dirs": [str(p) for p in sec_dirs],
+        "oo7_available": oo7_available,
+        "findings": findings,
+        "plans": plans,
+        "clean": len(findings) == 0,
+    }
+
+
+def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None) -> dict[str, Any]:
+    """Restore backed-up PAM files atomically from backup_base."""
+    return rollback_text_backup(root, backup_base, backup_id, "keyring PAM")
+
+
+def _write_status(status_path: Path, payload: dict[str, Any]) -> None:
+    write_status(status_path, payload, "ohio-pam-keyring-migrate")
+
+
+def _format_report(result: dict[str, Any]) -> str:
+    findings: list[Finding] = result["findings"]
+    plans: list[FilePlan] = result["plans"]
+    if not findings:
+        return "ohio-pam-keyring-migrate: OK — no obsolete pam_gnome_keyring.so references under /etc/pam.d."
+
+    lines = [f"ohio-pam-keyring-migrate: detected {len(findings)} obsolete {KEYRING_MODULE_NAME} reference(s):"]
+    for f in findings:
+        loc = f"{f.path}:{f.start_line}" if f.start_line else f.path
+        gdm = f" [GDM path: {', '.join(f.gdm_paths)}]" if f.gdm_reachable else ""
+        lines.append(f"  - [{f.severity}] {loc} ({f.facility} {f.control} {f.module_path}): {f.reason}{gdm}")
+    if plans:
+        lines.append("")
+        lines.append("Reviewed keyring PAM migration available:")
+        lines.append("  Run 'ujust migrate-pam-keyring' (or 'sudo /usr/libexec/ohio-pam-keyring-migrate apply').")
+    if any(f.severity == "manual_review" for f in findings):
+        lines.append("")
+        lines.append("Manual review items were NOT auto-modified; inspect the file(s) above before changing PAM policy.")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_root_args(p: argparse.ArgumentParser, with_sec: bool = True) -> None:
+        p.add_argument("--root", type=Path, default=Path(os.environ.get("OHIO_PAM_ROOT", "/")))
+        if with_sec:
+            p.add_argument("--security-dir", type=Path, action="append", default=None)
+
+    p_check = sub.add_parser("check", help="Detect obsolete pam_gnome_keyring.so references")
+    add_root_args(p_check)
+    p_check.add_argument("--json", action="store_true")
+
+    p_diff = sub.add_parser("diff", help="Show the reviewed surgical migration diff without writing")
+    add_root_args(p_diff)
+
+    p_apply = sub.add_parser("apply", help="Back up and apply reviewed pam_gnome_keyring.so migrations")
+    add_root_args(p_apply)
+    p_apply.add_argument("--backup-dir", type=Path, default=None)
+    p_apply.add_argument("--json", action="store_true")
+
+    p_boot = sub.add_parser("boot", help="Run boot-time detection and safe keyring PAM migration")
+    add_root_args(p_boot)
+    p_boot.add_argument("--backup-dir", type=Path, default=None)
+    p_boot.add_argument("--status-file", type=Path, default=None)
+
+    p_rb = sub.add_parser("rollback", help="Restore PAM files from the most recent (or named) backup")
+    add_root_args(p_rb, with_sec=False)
+    p_rb.add_argument("--backup-dir", type=Path, default=None)
+    p_rb.add_argument("--backup", default=None)
+    p_rb.add_argument("--json", action="store_true")
+
+    args = parser.parse_args(argv)
+    root: Path = args.root
+
+    try:
+        if args.command == "rollback":
+            backup_dir = args.backup_dir or (root / DEFAULT_BACKUP_REL)
+            res = rollback_backup(root, backup_dir, args.backup)
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"ohio-pam-keyring-migrate: restored {', '.join(res['restored'])} from backup {res['backup_id']}")
+            return 0
+
+        scan = scan_system(root, args.security_dir)
+    except (OSError, RuntimeError, FileNotFoundError, ValueError) as exc:
+        if args.command == "boot":
+            print(f"ohio-pam-keyring-migrate: WARNING: {exc}", file=sys.stderr)
+            return 0
+        print(f"ohio-pam-keyring-migrate: ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.command == "check":
+        if args.json:
+            payload = {
+                "root": scan["root"],
+                "security_dirs": scan["security_dirs"],
+                "oo7_available": scan["oo7_available"],
+                "clean": scan["clean"],
+                "findings": [asdict(f) for f in scan["findings"]],
+                "migratable_files": [p.path for p in scan["plans"]],
+            }
+            print(json.dumps(payload, indent=2))
+        else:
+            print(_format_report(scan))
+        return 0 if scan["clean"] else 1
+
+    if args.command == "diff":
+        plans: list[FilePlan] = scan["plans"]
+        if not plans:
+            if scan["findings"]:
+                print(_format_report(scan))
+                return 1
+            print("ohio-pam-keyring-migrate: no keyring PAM migrations needed.")
+            return 0
+        for plan in plans:
+            print(plan.unified_diff(), end="")
+        return 0
+
+    if args.command == "apply":
+        backup_dir = args.backup_dir or (root / DEFAULT_BACKUP_REL)
+        try:
+            res = apply_plans(root, scan["plans"], backup_dir)
+        except (OSError, RuntimeError) as exc:
+            print(
+                f"ohio-pam-keyring-migrate: ERROR: failed to apply migration (original files untouched): {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        manual = [f for f in scan["findings"] if f.severity == "manual_review"]
+        if args.json:
+            print(json.dumps({**res, "manual_review": [asdict(m) for m in manual]}, indent=2))
+        else:
+            if res["applied"]:
+                print(f"ohio-pam-keyring-migrate: migrated {', '.join(res['applied'])} (backup: {res['backup_dir']})")
+                print("ohio-pam-keyring-migrate: to revert, run 'ujust migrate-pam-keyring rollback'")
+            else:
+                print("ohio-pam-keyring-migrate: no auto-migratable pam_gnome_keyring.so references found.")
+            if manual:
+                print("")
+                print(_format_report({"findings": manual, "plans": []}))
+        return 1 if manual else 0
+
+    if args.command == "boot":
+        backup_dir = args.backup_dir or (root / DEFAULT_BACKUP_REL)
+        status_file = args.status_file or (root / DEFAULT_STATUS_REL)
+        if scan["clean"]:
+            _write_status(status_file, {"status": "clean", "migrated": [], "manual_review": []})
+            return 0
+
+        print(_format_report(scan))
+        manual = [asdict(f) for f in scan["findings"] if f.severity == "manual_review"]
+        applied_res = {"applied": [], "backup_id": None, "backup_dir": None}
+
+        if scan["plans"] and _is_held_after_rollback(root, scan["plans"], backup_dir):
+            print(
+                "ohio-pam-keyring-migrate: skipping auto-migration because a user rollback is active; "
+                "run 'ujust migrate-pam-keyring apply' to re-apply."
+            )
+            _write_status(
+                status_file,
+                {
+                    "status": "held_after_rollback",
+                    "migrated": [],
+                    "backup_id": None,
+                    "backup_dir": None,
+                    "manual_review": manual,
+                },
+            )
+            return 0
+
+        if scan["plans"]:
+            try:
+                applied_res = apply_plans(root, scan["plans"], backup_dir)
+                print(
+                    f"ohio-pam-keyring-migrate: migrated {', '.join(applied_res['applied'])} "
+                    f"(backup saved to {applied_res['backup_dir']}; revert with 'ujust migrate-pam-keyring rollback')"
+                )
+            except (OSError, RuntimeError) as exc:
+                print(
+                    f"ohio-pam-keyring-migrate: WARNING: could not apply keyring PAM migration: {exc}",
+                    file=sys.stderr,
+                )
+
+        if manual:
+            print(
+                "ohio-pam-keyring-migrate: WARNING: manual keyring PAM review required; "
+                "run 'ujust check-pam-keyring' for details.",
+                file=sys.stderr,
+            )
+        _write_status(
+            status_file,
+            {
+                "status": "manual_review" if manual else "migrated",
+                "migrated": applied_res["applied"],
+                "backup_id": applied_res["backup_id"],
+                "backup_dir": applied_res["backup_dir"],
+                "manual_review": manual,
+            },
+        )
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

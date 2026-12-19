@@ -143,13 +143,21 @@ update-sources *FLAGS:
 validate:
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_goa_override scripts.test_gtk_override scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_incus_packaging
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_gtk_override scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_incus_packaging
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_initramfs_list scripts.test_gdm_custom_migrate
     python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote
     python3 -m unittest scripts.test_render_card
-    python3 -m unittest scripts.test_image_signing
+    python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
+    python3 -m unittest scripts.test_migrate_common
+    python3 -m unittest scripts.test_pam_migrate
+    python3 -m unittest scripts.test_pam_keyring_migrate
+    python3 -m unittest scripts.test_flatpak_remote_migrate
+    python3 -m unittest scripts.test_valent_proof
+    python3 -m unittest scripts.test_mimeapps_migrate
+    python3 -m unittest scripts.test_systemd_links_migrate
+    python3 -m unittest scripts.test_nvidia_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
 
@@ -1092,6 +1100,27 @@ lint:
     $SUDO_CMD podman run --rm --privileged --pull=never \
         "{{image_name}}:{{image_tag}}" \
         bootc container lint
+
+    BUILD_IMAGE_NAME="{{image_name}}" BUILD_IMAGE_TAG="{{image_tag}}" just desktop-audit
+
+# ── Desktop entry audit ──────────────────────────────────────────────
+# Assert no unguarded .desktop entry has an unresolved Exec= launch command
+# (guards against #171-class bugs such as CUPS defaulting to absent htmlview).
+[group('test')]
+desktop-audit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Use sudo unless already root
+    SUDO_CMD=""
+    if [ "$(id -u)" -ne 0 ]; then
+        SUDO_CMD="sudo"
+    fi
+
+    echo "==> Auditing desktop entries in {{image_name}}:{{image_tag}}..."
+    $SUDO_CMD podman run --rm -i --pull=never \
+        "{{image_name}}:{{image_tag}}" \
+        python3 - --root / < "{{justfile_directory()}}/scripts/check_desktop_entries.py"
 
 # ── Swap audit ───────────────────────────────────────────────────────
 # Assert the image's swap architecture: zram disabled, zswap kargs present,

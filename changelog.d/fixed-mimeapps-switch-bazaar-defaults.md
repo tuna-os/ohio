@@ -1,0 +1,1 @@
+Unmodified inherited `/etc/xdg/mimeapps.list` files from Bluefin or Dakota are now updated on switch to Ohio's Bazaar defaults for Flatpak bundles, AppStream components, and `flatpak:`/`appstream:` links while preserving local administrator and user overrides.

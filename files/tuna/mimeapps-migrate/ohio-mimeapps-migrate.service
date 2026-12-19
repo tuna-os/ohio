@@ -1,0 +1,17 @@
+[Unit]
+Description=Reconcile retained /etc/xdg/mimeapps.list with Ohio defaults
+Documentation=https://github.com/tuna-os/ohio/issues/187
+After=local-fs.target
+# Run before any user session starts desktop applications or queries MIME defaults.
+Before=systemd-user-sessions.service
+Before=display-manager.service
+Before=gdm.service
+ConditionPathExists=/usr/share/ohio/xdg/mimeapps.list
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-mimeapps-migrate
+
+[Install]
+WantedBy=multi-user.target

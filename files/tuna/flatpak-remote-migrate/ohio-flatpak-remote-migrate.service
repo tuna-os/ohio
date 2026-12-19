@@ -1,0 +1,21 @@
+[Unit]
+Description=Reconcile inherited Flatpak system remote filters with Ohio defaults
+Documentation=https://github.com/tuna-os/ohio/issues/192
+After=local-fs.target
+# Run before Flatpak services, preinstalls, and any user session start.
+Before=flatpak-preinstall.service
+Before=flatpak-appstream-refresh.service
+Before=flatpak-system-helper.service
+Before=systemd-user-sessions.service
+Before=display-manager.service
+Before=gdm.service
+ConditionPathExists=/usr/bin/flatpak
+ConditionPathExists=/var/lib/flatpak/repo/config
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-flatpak-remote-migrate
+
+[Install]
+WantedBy=multi-user.target

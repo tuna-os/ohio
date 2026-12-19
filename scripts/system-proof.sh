@@ -46,12 +46,12 @@ if ! "${SSH[@]}" test -e /usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.
     fi
 fi
 
-for helper in initramfs-list.py pam-auth-check.py; do
+for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
 done
 
 # shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -106,6 +106,52 @@ for factory in NMWwanFactory NMBluezManager; do
     if printf '%s\n' "$plugins" | grep -q "Loaded device plugin: $factory"; then ok "loaded $factory"; else fail "$factory did not load"; fi
 done
 
+echo "Enterprise login clients (#116)"
+# realmd cannot install packages on a bootc image, so the Kerberos client
+# tools and the LDAP client must already be present.
+missing=""
+for tool in kinit klist kdestroy ldapsearch adcli; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+ldso=$(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null || true)
+case "$ldso" in *libldap.so*) ;; *) missing="$missing libldap" ;; esac
+# Samba support libraries and ding-libs that SSSD links against.
+for lib in libtalloc.so.2 libtevent.so.0 libtdb.so.1 libldb.so.2 libdhash.so.1 libini_config.so.5; do
+    case "$ldso" in *"$lib"*) ;; *) missing="$missing $lib" ;; esac
+done
+# Home directories for directory users come from Linux-PAM, not oddjob.
+pam_dir=""
+for d in /usr/lib64/security /usr/lib/security /usr/lib/x86_64-linux-gnu/security /usr/lib/aarch64-linux-gnu/security; do
+    [ -e "$d/pam_mkhomedir.so" ] && pam_dir=$d
+done
+[ -n "$pam_dir" ] || missing="$missing pam_mkhomedir.so"
+[ -e "$pam_dir/pam_sss.so" ] || missing="$missing pam_sss.so"
+# PAM and NSS wiring: pam_localuser must keep local users safe beside pam_sss.
+for f in /etc/pam.d/system-auth /etc/pam.d/password-auth; do
+    for mod in pam_sss.so pam_localuser.so; do
+        grep -q "$mod" "$f" 2>/dev/null || missing="$missing $f:$mod"
+    done
+done
+grep -Eq '^passwd:.*[[:space:]]sss([[:space:]]|$)' /etc/nsswitch.conf 2>/dev/null || missing="$missing nsswitch-sss"
+getent passwd root >/dev/null 2>&1 || missing="$missing getent-passwd-root"
+# SSSD and its Kerberos credential cache server.
+for bin in sssd sssctl; do
+    command -v "$bin" >/dev/null 2>&1 || missing="$missing $bin"
+done
+sssd_libexec=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 3 -name sssd_kcm -type f 2>/dev/null | head -n 1 || true)
+[ -n "$sssd_libexec" ] || missing="$missing sssd_kcm"
+# GOA's Kerberos provider ships goa-identity-service; it is built only with
+# -Dkerberos=true.
+goa_identity=$(find /usr/libexec /usr/lib /usr/lib64 -maxdepth 2 -name goa-identity-service -type f 2>/dev/null | head -n 1 || true)
+[ -n "$goa_identity" ] || missing="$missing goa-identity-service"
+if [ -z "$missing" ]; then
+    ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, libldb, libdhash, libini_config, sssd, sssctl, sssd_kcm, pam_sss.so, pam_mkhomedir.so and goa-identity-service are installed, PAM and NSS are wired for sss, and root still resolves"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
+else
+    fail "not installed:$missing"
+fi
+
 echo "Initramfs"
 kver=$(uname -r)
 listing=$(python3 -I /var/tmp/initramfs-list.py "/usr/lib/modules/$kver/initramfs.img")
@@ -125,11 +171,28 @@ fi
 
 echo "pam_oo7"
 grep -q 'pam_oo7.so' /etc/pam.d/gdm-password && ok "gdm-password runs pam_oo7" || fail "gdm-password has no pam_oo7"
+! grep -q 'pam_gnome_keyring.so' /etc/pam.d/gdm-password && ok "gdm-password has no pam_gnome_keyring" || fail "gdm-password still references pam_gnome_keyring"
+if [ -e /etc/pam.d/gdm-autologin ]; then
+    grep -q 'pam_oo7.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin runs pam_oo7" || fail "gdm-autologin has no pam_oo7"
+    ! grep -q 'pam_gnome_keyring.so' /etc/pam.d/gdm-autologin && ok "gdm-autologin has no pam_gnome_keyring" || fail "gdm-autologin still references pam_gnome_keyring"
+fi
+# GDM dropped its gdm-pin service in 41.3; the file loaded pam_pin.so, which
+# nothing ships (elements/tuna/greeter.bst removes it).
+[ ! -e /etc/pam.d/gdm-pin ] && ok "no vestigial /etc/pam.d/gdm-pin" || fail "/etc/pam.d/gdm-pin is installed again"
 since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-password "$USER_NAME" "$PASSWORD" | sed 's/^/    | /'
 [ "${PIPESTATUS[0]}" = 0 ] && ok "gdm-password authenticated $USER_NAME" || fail "gdm-password did not authenticate $USER_NAME"
 sleep 2
+# ohio-pam-keyring-migrate.service's own description and messages name
+# pam_gnome_keyring.so; they are not faults (its result is checked below).
+keyring_faults=$(journal | grep -E 'pam_gnome_keyring\.so' | grep -v 'ohio-pam-keyring-migrate' || true)
+if [ -n "$keyring_faults" ]; then
+    fail "pam_gnome_keyring errors reported in this boot's journal:"
+    printf '%s\n' "$keyring_faults" | sed 's/^/    | /'
+else
+    ok "no pam_gnome_keyring errors in this boot's journal"
+fi
 leak=$(journal | grep -E 'PAM_AUTHTOK|authentication token of length|password of length|old=[0-9]+ bytes' || true)
 if [ -n "$leak" ]; then
     fail "the journal mentions the password:"
@@ -138,6 +201,77 @@ else
     ok "no PAM_AUTHTOK or password length in this boot's journal"
 fi
 sudo -n journalctl --since "$since" --no-pager -o cat | grep -i oo7 | sed 's/^/    | /' || true
+if [ ! -x /usr/libexec/ohio-pam-keyring-migrate ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-pam-keyring-migrate"
+    else
+        fail "/usr/libexec/ohio-pam-keyring-migrate is not installed"
+    fi
+else
+    if /usr/libexec/ohio-pam-keyring-migrate check; then
+        ok "ohio-pam-keyring-migrate check passed on live /etc/pam.d"
+    else
+        fail "ohio-pam-keyring-migrate check reported obsolete pam_gnome_keyring.so references"
+    fi
+    kmig_state=$(systemctl is-failed ohio-pam-keyring-migrate.service 2>/dev/null || true)
+    if [ "$kmig_state" != "failed" ]; then
+        ok "ohio-pam-keyring-migrate.service state is ${kmig_state:-inactive}"
+    else
+        fail "ohio-pam-keyring-migrate.service is failed"
+    fi
+fi
+
+echo "PAM modules"
+pam_faults=$(journal | grep -E 'PAM unable to dlopen|PAM adding faulty module' || true)
+if [ -n "$pam_faults" ]; then
+    fail "faulty PAM module(s) reported this boot:"
+    printf '%s\n' "$pam_faults" | sed 's/^/    | /'
+else
+    ok "no faulty PAM module errors in this boot's journal"
+fi
+for svc in gdm-password gdm-autologin; do
+    [ -e "/etc/pam.d/${svc}" ] && ok "/etc/pam.d/${svc} present" || fail "/etc/pam.d/${svc} missing"
+done
+if [ ! -x /usr/libexec/ohio-pam-migrate ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-pam-migrate"
+    else
+        fail "/usr/libexec/ohio-pam-migrate is not installed"
+    fi
+else
+    if /usr/libexec/ohio-pam-migrate check; then
+        ok "ohio-pam-migrate check passed on live /etc/pam.d"
+    else
+        fail "ohio-pam-migrate check reported incompatible PAM configuration"
+    fi
+    mig_state=$(systemctl is-failed ohio-pam-migrate.service 2>/dev/null || true)
+    if [ "$mig_state" != "failed" ]; then
+        ok "ohio-pam-migrate.service state is ${mig_state:-inactive}"
+    else
+        fail "ohio-pam-migrate.service is failed"
+    fi
+fi
+
+echo "NVIDIA migration"
+if [ ! -x /usr/libexec/ohio-nvidia-migrate ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-nvidia-migrate"
+    else
+        fail "/usr/libexec/ohio-nvidia-migrate is not installed"
+    fi
+else
+    if /usr/libexec/ohio-nvidia-migrate check; then
+        ok "ohio-nvidia-migrate check passed"
+    else
+        fail "ohio-nvidia-migrate check reported leftover NVIDIA configuration"
+    fi
+    nvmig_state=$(systemctl is-failed ohio-nvidia-migrate.service 2>/dev/null || true)
+    if [ "$nvmig_state" != "failed" ]; then
+        ok "ohio-nvidia-migrate.service state is ${nvmig_state:-inactive}"
+    else
+        fail "ohio-nvidia-migrate.service is failed"
+    fi
+fi
 
 echo "Fonts"
 for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwaita Mono"; do
@@ -194,6 +328,99 @@ else
         ok "the session blurs behind the bar ($blurred)"
     else
         fail "the session never blurred the bar: $(journal --grep 'tuna-shell-gtk: shell blur' | tail -2 | tr '\n' ' ')"
+    fi
+fi
+
+echo "Desktop entries"
+if [ -f /usr/share/applications/cups.desktop ] &&
+   grep -q '^Exec=htmlview ' /usr/share/applications/cups.desktop &&
+   [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates the Manage Printing launcher fix"
+else
+    if grep -Eq '^Exec=(/usr/bin/)?xdg-open http://localhost:631/' /usr/share/applications/cups.desktop 2>/dev/null; then
+        ok "cups.desktop launches via xdg-open"
+    else
+        fail "cups.desktop does not launch via xdg-open"
+    fi
+    if python3 -I /var/tmp/check_desktop_entries.py --root /; then
+        ok "all unguarded desktop entries resolve to executables"
+    else
+        fail "unguarded desktop entry has an unresolved launch command"
+    fi
+fi
+
+echo "seatd"
+if [ ! -e /usr/lib/systemd/system-preset/80-seatd.preset ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates 80-seatd.preset"
+    else
+        fail "/usr/lib/systemd/system-preset/80-seatd.preset is not installed"
+    fi
+else
+    enabled=$(systemctl is-enabled seatd.service 2>/dev/null || true)
+    if [ "$enabled" = disabled ]; then ok "seatd.service is disabled"; else fail "seatd.service is $enabled"; fi
+    if systemctl is-failed --quiet seatd.service; then
+        fail "seatd.service is failed"
+    else
+        ok "seatd.service is not failed"
+    fi
+fi
+
+echo "Tuna extensions"
+# Ohio enables Valent, CommandMenu and BudsLink by default
+# (files/tuna-extensions/zz3-tuna-extensions.gschema.override). A fresh
+# account keeps those defaults after one-shot GNOME migration without
+# BrokenPipe errors from discarded processes.
+if [ ! -e /usr/share/glib-2.0/schemas/zz3-tuna-extensions.gschema.override ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates Tuna extension defaults"
+    else
+        fail "files/tuna-extensions/zz3-tuna-extensions.gschema.override is not installed"
+    fi
+else
+    migrated=$(gsettings get org.tuna.shell.extensions gnome-migrated)
+    if [ "$migrated" = true ]; then ok "gnome-migrated = true"; else fail "gnome-migrated = $migrated"; fi
+    enabled=$(gsettings get org.tuna.shell.extensions enabled-extensions)
+    for ext in org.tuna.extensions.Valent org.tuna.extensions.CommandMenu org.tuna.extensions.BudsLink; do
+        if printf '%s\n' "$enabled" | grep -q "'$ext'"; then
+            ok "enabled-extensions includes $ext"
+        else
+            fail "enabled-extensions missing $ext ($enabled)"
+        fi
+    done
+    ext_report=""
+    for _ in $(seq 1 15); do
+        ext_json=$(busctl --user --json=short call org.tuna.Shell.Extensions \
+            /org/tuna/Shell/Extensions org.tuna.Shell.Extensions List 2>/dev/null || true)
+        if [ -n "$ext_json" ]; then
+            ext_report=$(printf '%s' "$ext_json" | python3 -I -c '
+import json, sys
+want = {"org.tuna.extensions.Valent", "org.tuna.extensions.CommandMenu", "org.tuna.extensions.BudsLink"}
+rows = json.loads(json.loads(sys.stdin.read())["data"][0])
+by_id = {r.get("id"): r for r in rows if isinstance(r, dict)}
+missing = sorted(want - by_id.keys())
+disabled = sorted(k for k in want & by_id.keys() if not by_id[k].get("enabled"))
+failed = sorted("{}:{}".format(k, by_id[k].get("state")) for k in want & by_id.keys() if by_id[k].get("state") == "failed")
+if not missing and not disabled and not failed:
+    print("OK")
+else:
+    print(f"missing={missing} disabled={disabled} failed={failed}")
+' 2>/dev/null || true)
+            [ "$ext_report" = "OK" ] && break
+        fi
+        sleep 2
+    done
+    if [ "$ext_report" = "OK" ]; then
+        ok "org.tuna.Shell.Extensions.List reports Valent, CommandMenu and BudsLink enabled"
+    else
+        fail "org.tuna.Shell.Extensions.List check failed: ${ext_report:-no reply}"
+    fi
+    pipes=$(journal | grep -E 'tuna-ext-.*BrokenPipe' || true)
+    if [ -n "$pipes" ]; then
+        fail "extension process logged BrokenPipe:"
+        printf '%s\n' "$pipes" | sed 's/^/    | /'
+    else
+        ok "no BrokenPipe errors from tuna-ext-* in this boot's journal"
     fi
 fi
 

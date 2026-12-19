@@ -1,0 +1,357 @@
+#!/usr/bin/python3 -I
+"""Reconcile retained /etc/xdg/mimeapps.list with Ohio's canonical defaults.
+
+When a host switches in-place to Ohio from Bluefin, Dakota, or an earlier Ohio
+deployment, bootc can retain the prior /etc/xdg/mimeapps.list. Without Ohio's
+five Bazaar defaults from patches/common/0008-mimeapps-bazaar-handles-flatpak-
+and-appstream.patch, GIO falls back to competing handlers such as Warehouse for
+Flatpak bundles and flatpak:/appstream: URIs.
+
+This boot-time reconciler compares live /etc/xdg/mimeapps.list against:
+  1. the sealed image copy at /usr/share/ohio/xdg/mimeapps.list,
+  2. the last-applied sealed hash in /var/lib/ohio/mimeapps-migration.json, and
+  3. known historical stock SHA-256 digests in
+     /usr/share/ohio/mimeapps-stock-digests.json.
+
+Unmodified older stock files and missing initial files are updated atomically
+to the sealed image version. Locally edited files are preserved untouched, the
+canonical version is written alongside as /etc/xdg/mimeapps.list.ohio-new, and a
+conflict is recorded and logged without overriding administrator or user
+preferences.
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+
+DEFAULT_CANONICAL_FILE = Path("/usr/share/ohio/xdg/mimeapps.list")
+DEFAULT_LIVE_FILE = Path("/etc/xdg/mimeapps.list")
+DEFAULT_DIGESTS_FILE = Path("/usr/share/ohio/mimeapps-stock-digests.json")
+DEFAULT_STATE_FILE = Path("/var/lib/ohio/mimeapps-migration.json")
+
+CONFLICT_SUFFIX = ".ohio-new"
+STATE_KEY = "mimeapps.list"
+BAZAAR_DESKTOP = "io.github.kolunmi.Bazaar.desktop"
+BAZAAR_MIME_TYPES = (
+    "application/vnd.flatpak",
+    "application/vnd.flatpak.ref",
+    "application/x-freedesktop-appstream-component",
+    "x-scheme-handler/appstream",
+    "x-scheme-handler/flatpak",
+    "x-scheme-handler/flatpak+https",
+)
+
+
+def sha256_file(path: Path) -> str:
+    """Return the lowercase hex SHA-256 digest of a regular file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def atomic_copy(src: Path, dst: Path, mode: int) -> None:
+    """Atomically copy src to dst with permissions mode."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out_f, src.open("rb") as in_f:
+            shutil.copyfileobj(in_f, out_f)
+            out_f.flush()
+            os.fsync(out_f.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_json(path: Path, payload: dict) -> None:
+    """Atomically write JSON payload to path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Root-only state: the conflict record names local admin edits.
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_json(path: Path, default: dict) -> dict:
+    """Read a JSON object from path, returning default if missing or invalid."""
+    if not path.is_file():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"ohio-mimeapps-migrate: warning: ignoring unreadable {path}: {exc}",
+            file=sys.stderr,
+        )
+        return default
+    if not isinstance(data, dict):
+        return default
+    return data
+
+
+def load_stock_digests(path: Path) -> set[str]:
+    """Load the set of known stock SHA-256 digests for mimeapps.list."""
+    raw = load_json(path, {})
+    values = raw.get(STATE_KEY)
+    if not isinstance(values, list):
+        return set()
+    return {v for v in values if isinstance(v, str)}
+
+
+def conflict_note(dst: Path) -> str:
+    """Describe missing or overridden Bazaar MIME associations in a local file."""
+    try:
+        text = dst.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return " (could not parse INI sections)"
+
+    defaults = parser["Default Applications"] if parser.has_section("Default Applications") else {}
+    removed = parser["Removed Associations"] if parser.has_section("Removed Associations") else {}
+
+    missing: list[str] = []
+    custom: list[str] = []
+    blocked: list[str] = []
+    for mime_type in BAZAAR_MIME_TYPES:
+        removed_val = removed.get(mime_type, "")
+        removed_entries = {item.strip() for item in removed_val.split(";") if item.strip()}
+        if BAZAAR_DESKTOP in removed_entries:
+            blocked.append(mime_type)
+        if mime_type not in defaults:
+            missing.append(mime_type)
+            continue
+        configured = defaults[mime_type].strip()
+        if configured != BAZAAR_DESKTOP:
+            custom.append(f"{mime_type}={configured}")
+
+    notes: list[str] = []
+    if missing:
+        notes.append("missing Bazaar default(s): " + ", ".join(missing))
+    if custom:
+        notes.append("preserved custom default(s): " + ", ".join(custom))
+    if blocked:
+        notes.append("preserved removed association(s): " + ", ".join(blocked))
+    if not notes:
+        return ""
+    return " (" + "; ".join(notes) + ")"
+
+
+def sidecar_path_for(dst: Path) -> Path:
+    """Return the .ohio-new conflict sidecar path for dst."""
+    return dst.with_name(f"{dst.name}{CONFLICT_SUFFIX}")
+
+
+def ensure_sidecar(src: Path, src_sha: str, mode: int, sidecar: Path, dry_run: bool) -> None:
+    """Write or refresh <dst>.ohio-new with the canonical file content."""
+    if sidecar.is_dir() and not sidecar.is_symlink():
+        print(
+            f"ohio-mimeapps-migrate: warning: cannot write sidecar {sidecar} because a directory exists there",
+            file=sys.stderr,
+        )
+        return
+    if sidecar.is_file() and not sidecar.is_symlink() and sha256_file(sidecar) == src_sha:
+        if stat.S_IMODE(sidecar.stat().st_mode) != mode and not dry_run:
+            os.chmod(sidecar, mode)
+        return
+    if not dry_run:
+        atomic_copy(src, sidecar, mode)
+
+
+def remove_sidecar(sidecar: Path, dry_run: bool) -> None:
+    """Remove a resolved .ohio-new conflict sidecar if present."""
+    if (sidecar.is_file() or sidecar.is_symlink()) and not dry_run:
+        sidecar.unlink()
+
+
+def reconcile_file(
+    src: Path,
+    dst: Path,
+    stock_hashes: set[str],
+    has_prev_entry: bool,
+    prev_sha: str | None,
+    dry_run: bool,
+) -> tuple[str | None, dict | None]:
+    """Reconcile canonical mimeapps.list against its live counterpart.
+
+    Returns (new_tracked_sha_or_none, conflict_record_or_none).
+    """
+    src_sha = sha256_file(src)
+    src_mode = stat.S_IMODE(src.stat().st_mode)
+    sidecar = sidecar_path_for(dst)
+
+    if not dst.exists() and not dst.is_symlink():
+        remove_sidecar(sidecar, dry_run)
+        if has_prev_entry:
+            print(f"ohio-mimeapps-migrate: preserved admin deletion of {dst}")
+            return None, None
+        if not dry_run:
+            atomic_copy(src, dst, src_mode)
+        print(f"ohio-mimeapps-migrate: installed {dst} from {src}")
+        return src_sha, None
+
+    if dst.is_symlink():
+        try:
+            same_target = dst.resolve() == src.resolve()
+        except OSError:
+            same_target = False
+        if same_target:
+            remove_sidecar(sidecar, dry_run)
+            return src_sha, None
+        ensure_sidecar(src, src_sha, src_mode, sidecar, dry_run)
+        msg = (
+            f"CONFLICT: {dst} is a local symlink and was preserved; "
+            f"canonical Ohio version written to {sidecar} (source: {src})."
+        )
+        print(f"ohio-mimeapps-migrate: {msg}", file=sys.stderr)
+        return prev_sha, {"path": str(dst), "sidecar": str(sidecar), "reason": "local_symlink"}
+
+    if dst.is_dir():
+        msg = (
+            f"CONFLICT: {dst} is a directory where a file was expected and was preserved "
+            f"(source: {src})."
+        )
+        print(f"ohio-mimeapps-migrate: {msg}", file=sys.stderr)
+        return prev_sha, {"path": str(dst), "reason": "local_directory"}
+
+    dst_sha = sha256_file(dst)
+    if dst_sha == src_sha:
+        if stat.S_IMODE(dst.stat().st_mode) != src_mode and not dry_run:
+            os.chmod(dst, src_mode)
+        remove_sidecar(sidecar, dry_run)
+        return src_sha, None
+
+    if (prev_sha is not None and dst_sha == prev_sha) or dst_sha in stock_hashes:
+        if not dry_run:
+            atomic_copy(src, dst, src_mode)
+        remove_sidecar(sidecar, dry_run)
+        print(
+            f"ohio-mimeapps-migrate: migrated {dst} "
+            f"(stock {dst_sha[:12]} -> {src_sha[:12]})"
+        )
+        return src_sha, None
+
+    ensure_sidecar(src, src_sha, src_mode, sidecar, dry_run)
+    extra = conflict_note(dst)
+    msg = (
+        f"CONFLICT: {dst} has local edits and was preserved; "
+        f"canonical Ohio version written to {sidecar} (source: {src}){extra}. "
+        f"Review with: diff -u {dst} {sidecar}"
+    )
+    print(f"ohio-mimeapps-migrate: {msg}", file=sys.stderr)
+    return prev_sha, {
+        "path": str(dst),
+        "sidecar": str(sidecar),
+        "reason": "local_edit",
+        "live_sha256": dst_sha,
+        "canonical_sha256": src_sha,
+    }
+
+
+def migrate(
+    canonical_file: Path = DEFAULT_CANONICAL_FILE,
+    live_file: Path = DEFAULT_LIVE_FILE,
+    digests_file: Path = DEFAULT_DIGESTS_FILE,
+    state_file: Path = DEFAULT_STATE_FILE,
+    dry_run: bool = False,
+) -> int:
+    """Reconcile live_file against canonical_file and update state_file."""
+    if not canonical_file.is_file() or canonical_file.is_symlink():
+        print(f"ohio-mimeapps-migrate: {canonical_file} not present; nothing to do")
+        return 0
+
+    stock_hashes = load_stock_digests(digests_file)
+    prev_state = load_json(state_file, {"version": 1, "files": {}, "conflicts": {}})
+    prev_files = prev_state.get("files")
+    if not isinstance(prev_files, dict):
+        prev_files = {}
+
+    has_prev = STATE_KEY in prev_files
+    prev_sha = prev_files.get(STATE_KEY)
+    if not isinstance(prev_sha, str):
+        prev_sha = None
+
+    tracked_sha, conflict = reconcile_file(
+        src=canonical_file,
+        dst=live_file,
+        stock_hashes=stock_hashes,
+        has_prev_entry=has_prev,
+        prev_sha=prev_sha,
+        dry_run=dry_run,
+    )
+
+    new_files: dict[str, str | None] = {}
+    if tracked_sha is not None or has_prev:
+        new_files[STATE_KEY] = tracked_sha
+
+    new_conflicts: dict[str, dict] = {}
+    if conflict is not None:
+        new_conflicts[STATE_KEY] = conflict
+
+    new_state = {
+        "version": 1,
+        "files": new_files,
+        "conflicts": new_conflicts,
+    }
+    if not dry_run and new_state != prev_state:
+        atomic_write_json(state_file, new_state)
+
+    return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments."""
+    parser = argparse.ArgumentParser(
+        description="Reconcile retained /etc/xdg/mimeapps.list with Ohio defaults."
+    )
+    parser.add_argument("--canonical-file", type=Path, default=DEFAULT_CANONICAL_FILE)
+    parser.add_argument("--live-file", type=Path, default=DEFAULT_LIVE_FILE)
+    parser.add_argument("--digests", type=Path, default=DEFAULT_DIGESTS_FILE)
+    parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_FILE)
+    parser.add_argument("--dry-run", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point."""
+    args = parse_args(argv)
+    return migrate(
+        canonical_file=args.canonical_file,
+        live_file=args.live_file,
+        digests_file=args.digests,
+        state_file=args.state_file,
+        dry_run=args.dry_run,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

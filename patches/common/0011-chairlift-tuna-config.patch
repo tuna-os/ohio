@@ -1,0 +1,35 @@
+Upstream-Status: Inappropriate [Ohio specific]
+
+ChairLift reads /usr/share/chairlift/config.yml. On Ohio:
+- Hide features_page.desktop_integrations_group. Its switches enumerate and
+  toggle GNOME Shell extensions with gnome-extensions, which Tuna Desktop
+  neither runs nor ships, so first-login setup logged "could not list GNOME
+  extensions" (tuna-os/ohio#172). ChairLift's default for the group is on,
+  so it must be turned off explicitly.
+- Point Help at TunaOS: website, Ohio's issue form, documentation. ChairLift
+  resolves issues.projectbluefin.io only for Bluefin images (ReportRepo has
+  no Ohio route), so the link is set directly (tuna-os/ohio#163).
+Exit: never; Ohio-only.
+
+--- a/system_files/shared/usr/share/chairlift/config.yml
++++ b/system_files/shared/usr/share/chairlift/config.yml
+@@ -60,12 +60,16 @@ features_page:
+   # if/when updex ever ships on Bluefin.
+   features_group:
+     enabled: false
++  # Its two switches drive GNOME Shell extensions through gnome-extensions,
++  # which Tuna Desktop neither runs nor ships (tuna-os/ohio#172).
++  desktop_integrations_group:
++    enabled: false
+ 
+ help_page:
+   # ChairLift titles these "Visit project website", "Report a problem", and
+   # "Browse documentation"; the third key is named chat for compatibility.
+   help_resources_group:
+     enabled: true
+-    website: https://projectbluefin.io/
+-    issues: https://issues.projectbluefin.io/
+-    chat: https://docs.projectbluefin.io/
++    website: https://tunaos.org/
++    issues: https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml
++    chat: https://docs.tunaos.org/

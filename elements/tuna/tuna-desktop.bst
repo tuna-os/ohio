@@ -2,14 +2,27 @@
 # session and the login screen that replace GNOME Shell in Ohio. Built from
 # `main` and bumped by track-bst-sources; the crate list is regenerated from
 # Cargo.lock by `bst source track` (cargo2). The install mirrors the upstream
-# package recipe, packaging/arch/PKGBUILD `package()`.
+# package recipe, packaging/arch/PKGBUILD `package()`, including the opt-in
+# agent features (tuna-os/ohio#237); the agent quota meter (tuna-desktop#1919)
+# arrives with the extension ports below.
+#
+# Ohio carries patches in patches/tuna-desktop/:
+# - 0001 migrates GNOME's enabled-extensions before connecting the settings
+#   watch or calling reload() so migrated-off defaults never launch and fail
+#   with BrokenPipe (tuna-os/ohio#183).
+# - 0002 replays dimming after the owned connector resumes scanout
+#   (tuna-os/ohio#191).
+# Drop each once tuna-os/tuna-desktop ships the fix.
+
 kind: manual
 
 sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-961-g72cd622fbbc5cb1a415abffe78ff90a2021899c6
+  ref: v1.0.0-beta.4-1315-g29ba6248cc19f4cc3aa97e73db6e7ac03a1f20f3
+- kind: patch_queue
+  path: patches/tuna-desktop
 - kind: cargo2
   url: crates:crates
   ref:
@@ -298,10 +311,6 @@ sources:
     version: 0.3.0
     sha: 95a66a987056935f7efce4ab5668920b5d0dac4a7c99991a67395f13702ddd20
   - kind: registry
-    name: castaway
-    version: 0.2.4
-    sha: dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a
-  - kind: registry
     name: cbc
     version: 0.2.1
     sha: ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896
@@ -370,10 +379,6 @@ sources:
     version: 4.6.8
     sha: cfc320937d09e6de266b31b9afb480f197d7a861be86be7cb2ea7e5d1bfffc5e
   - kind: registry
-    name: compact_str
-    version: 0.10.0
-    sha: 79fcda08c33bb58b97008b2cdada6622500e949e060f5913361763121abd2416
-  - kind: registry
     name: concurrent-queue
     version: 2.5.0
     sha: 4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973
@@ -385,14 +390,6 @@ sources:
     name: const-oid
     version: 0.9.6
     sha: c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8
-  - kind: registry
-    name: const-random
-    version: 0.1.18
-    sha: 87e00182fe74b066627d63b85fd550ac2998d4b0bd86bfed477a0ae4c7c71359
-  - kind: registry
-    name: const-random-macro
-    version: 0.1.16
-    sha: f9d839f2a20b0aee515dc581a6172f2321f96cab76c1a38a4c584a194955390e
   - kind: registry
     name: const_panic
     version: 0.2.17
@@ -1890,14 +1887,6 @@ sources:
     version: 0.8.53
     sha: 47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4
   - kind: registry
-    name: rhai
-    version: 1.27.0
-    sha: c3925b784c0bee6542637e425ed7511a63257bf11b7ecf51ffd845e2d24d9163
-  - kind: registry
-    name: rhai_codegen
-    version: 3.3.0
-    sha: 3d9661edb4a4b8145b017582d634c5eb88ff1a5284a5aa701f83a28f0657a826
-  - kind: registry
     name: ring
     version: 0.17.14
     sha: a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7
@@ -2130,10 +2119,6 @@ sources:
     version: 1.16.2
     sha: f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e
   - kind: registry
-    name: smartstring
-    version: 1.0.1
-    sha: 3fb72c633efbaa2dd666986505016c32c3044395ceaf881518399d2f4127ee29
-  - kind: registry
     name: smithay-client-toolkit
     version: 0.19.2
     sha: 3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016
@@ -2161,10 +2146,6 @@ sources:
     name: stable_deref_trait
     version: 1.2.1
     sha: 6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596
-  - kind: registry
-    name: static_assertions
-    version: 1.1.0
-    sha: a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f
   - kind: registry
     name: strict-num
     version: 0.1.1
@@ -2222,10 +2203,6 @@ sources:
     version: 0.5.1
     sha: 5fed54709c5b3a53d09bb1c113ea4f5ceafd1e772ddcb0030a82e1d56c087b08
   - kind: registry
-    name: thin-vec
-    version: 0.2.20
-    sha: 4568d7e143ec86d2021c338bae2afa88699e84b8e0af523626654fe6f03a1748
-  - kind: registry
     name: thiserror
     version: 1.0.69
     sha: b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52
@@ -2261,10 +2238,6 @@ sources:
     name: time-macros
     version: 0.2.32
     sha: 7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85
-  - kind: registry
-    name: tiny-keccak
-    version: 2.0.2
-    sha: 2c9d3793400a45f954c52e73d068316d76b6f4e36977e3fcebb13a2721e80237
   - kind: registry
     name: tiny-skia
     version: 0.12.0
@@ -2850,13 +2823,24 @@ config:
     if grep -q '"crates/extension-ports"' Cargo.toml; then
       ports="-p tuna-extension-ports"
     fi
+    # The opt-in agent features (tuna-os/ohio#237), once the tracked source
+    # has them: the crash-to-agent service (tuna-desktop#1927), the tuna-mcp
+    # server (#1920) and the dictation IBus engine (#1925).
+    agents=""
+    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation; do
+      if grep -q "\"crates/${crate%%:*}\"" Cargo.toml; then
+        agents="$agents -p ${crate#*:}"
+      fi
+    done
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-      -p tuna-x11-frames -p tuna-greeter $ports
+      -p tuna-x11-frames -p tuna-greeter $ports $agents
 
   install-commands:
   - |
-    for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+    # tuna-desktop retired the tuna-shell-host binary (840a415a); its crate
+    # still builds tuna-ibus-bridge, so -p tuna-shell-host stays above.
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
       install -Dm0755 "target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
   - install -Dm0644 share/wayland-sessions/tuna.desktop "%{install-root}%{datadir}/wayland-sessions/tuna.desktop"
@@ -2871,6 +2855,40 @@ config:
   - install -Dm0644 packaging/marlin/tuna-portals.conf "%{install-root}%{datadir}/xdg-desktop-portal/tuna-portals.conf"
   - install -Dm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service "%{install-root}%{datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service"
   - install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+  # Tuna's own keys in Settings > Keyboard, the open-agent shortcut among
+  # them, as packaging/arch/PKGBUILD installs them.
+  - install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml "%{install-root}%{datadir}/gnome-control-center/keybindings/50-tuna-shell.xml"
+  # The opt-in agent features (tuna-os/ohio#237), as packaging/arch/PKGBUILD
+  # installs them. Each is installed only; files/dconf/15-tuna-agents leaves
+  # every one off. Each step is skipped while the tracked source predates it.
+  - |
+    # Crash to agent (tuna-desktop#1927): tuna-session.target wants the unit,
+    # which stays idle while org.tuna.shell default-agent is empty.
+    if [ -x target/release/tuna-crash-agent ]; then
+      install -Dm0755 target/release/tuna-crash-agent "%{install-root}%{bindir}/tuna-crash-agent"
+      install -Dm0644 share/systemd/user/tuna-crash-agent.service \
+        "%{install-root}%{prefix}/lib/systemd/user/tuna-crash-agent.service"
+    fi
+  - |
+    # The coding-agent MCP server and Agent Skill (tuna-desktop#1920): no
+    # agent's configuration is touched.
+    if [ -x target/release/tuna-mcp ]; then
+      install -Dm0755 target/release/tuna-mcp "%{install-root}%{bindir}/tuna-mcp"
+      install -Dm0644 share/tuna-desktop/agent-skill/tuna-desktop/SKILL.md \
+        "%{install-root}%{datadir}/tuna-desktop/agent-skill/tuna-desktop/SKILL.md"
+      install -Dm0755 share/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py \
+        "%{install-root}%{datadir}/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py"
+    fi
+  - |
+    # Dictation (tuna-desktop#1925): ibus-daemon starts the engine only once
+    # the person adds and selects the "Dictation (Tuna)" input source.
+    if [ -x target/release/tuna-dictation-engine ]; then
+      install -Dm0755 target/release/tuna-dictation-engine "%{install-root}%{prefix}/libexec/tuna-dictation-engine"
+      install -Dm0644 share/ibus/component/tuna-dictation.xml \
+        "%{install-root}%{datadir}/ibus/component/tuna-dictation.xml"
+      install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
+        "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+    fi
   - install -Dm0755 packaging/marlin/tuna-geoclue-agent-policy "%{install-root}%{prefix}/libexec/tuna-geoclue-agent-policy"
   - install -d "%{install-root}%{datadir}/tuna-desktop/icons"
   - cp -a share/tuna-desktop/icons/. "%{install-root}%{datadir}/tuna-desktop/icons/"

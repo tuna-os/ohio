@@ -19,4 +19,7 @@ config:
   - install -d "%{install-root}/usr/lib/systemd/system/multi-user.target.wants"
   - ln -sf ../ublue-boot-timeout.service "%{install-root}/usr/lib/systemd/system/multi-user.target.wants/ublue-boot-timeout.service"
   - install -Dm644 "flatpak-preinstall.service.d/condition-check.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/condition-check.conf"
+  - install -Dm644 "flatpak-preinstall.service.d/archive-locale.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/archive-locale.conf"
+  - install -Dm644 "flatpak-system-helper.service.d/no-revokefs.conf" "%{install-root}/usr/lib/systemd/system/flatpak-system-helper.service.d/no-revokefs.conf"
+  - install -Dm644 "firewalld.service.d/10-ohio-dbus-order.conf" "%{install-root}/usr/lib/systemd/system/firewalld.service.d/10-ohio-dbus-order.conf"
   - "%{install-extra}"

@@ -24,12 +24,10 @@ name: Build Ohio (Multi-Runner)
 # OHIO_SECURE_BOOT_KEY secret, the signed-modules elements are built locally
 # with BUILD_SECURE_BOOT_SIGNING=true (never in a job that pushes), and both
 # images are composed, exported, chunkified, linted, pushed and signed
-# together. The key must be provisioned before this workflow can run green:
-# the key-write step fails closed when the secret is missing, and the
-# certificate in files/boot-keys/modules/linux-module-cert.crt is still
-# Dakota's — an Ohio keypair (see `just secure-boot-keygen`) and its
-# certificate must land first, or the signing pass fails on the key/cert
-# mismatch check. Promotion and rollback stay base-only until Phase 2
+# together. The key-write step fails closed when the secret is missing, and
+# the signing pass fails when the key does not match the Ohio certificate in
+# files/boot-keys/modules/linux-module-cert.crt (`just secure-boot-keygen`
+# makes both). Promotion and rollback stay base-only until Phase 2
 # extends them to the variant together, so ohio-nvidia is :testing-only
 # until then.
 
@@ -75,7 +73,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -128,6 +126,11 @@ jobs:
       # core only what two chunks share and spreads the rest out
       # (tuna-os/bst-ci#155).
       plan_strategy: single_owner
+      # tuna-os/bst-ci#187: keep each planned element as its own GHCR
+      # artifact (bst-cache-<image>:<key>), so build_final pulls only what
+      # it needs instead of every stage archive (brussels #414: final job
+      # 57 -> 36 min).
+      element_cache: true
 
   # The NVIDIA closure, planned the same way under its own cache namespace
   # (cache-ohio-nvidia-*). The two invocations run in parallel and share
@@ -136,7 +139,7 @@ jobs:
   # elements (driver, modules) are extra work. build_final restores both
   # CAS sets and builds both targets in one session.
   multirunner-nvidia:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@8c5259b5ab6c5aae9a3222d71d9002e75c1621a6  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -166,6 +169,7 @@ jobs:
       cas_shards: '8'
       plan_from_remotes: true
       plan_strategy: single_owner
+      element_cache: true
 
   build_final:
     needs: [multirunner, multirunner-nvidia]
@@ -202,8 +206,56 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # tuna-os/bst-ci#187: the per-element cache first, for each variant.
+      # A variant whose planned elements all pull needs no stage archives.
+      # The elements this job builds itself (bst-ci#197: single_owner's
+      # peeled sinks, such as oci/bluefin-base.bst) don't count as missing.
+      - name: Pull the element cache
+        id: element_cache
+        env:
+          ELEMENT_KEYS: ${{ needs.multirunner.outputs.element_keys }}
+          ELEMENT_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.element_keys }}
+          FINAL_KEYS: ${{ needs.multirunner.outputs.final_element_keys }}
+          FINAL_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.final_element_keys }}
+        run: |
+          set -euo pipefail
+          BST_CI_COMMIT=$(sed -n 's/^BST_CI_COMMIT=//p' scripts/cas-restore-stream.sh)
+          dir="${HOME}/.cache/bst-ci/restore-${BST_CI_COMMIT}"
+          if [ ! -f "$dir/scripts/element_cache.py" ]; then
+            rm -rf "$dir"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 https://github.com/tuna-os/bst-ci "$BST_CI_COMMIT"
+            git -C "$dir" checkout -q FETCH_HEAD
+          fi
+          echo "script=$dir/scripts/element_cache.py" >> "$GITHUB_OUTPUT"
+          mkdir -p ~/.cache/buildstream
+          for variant in base nvidia; do
+            if [ "$variant" = base ]; then
+              KEYS="$ELEMENT_KEYS"; FINAL="$FINAL_KEYS"; NAME="$IMAGE_NAME"
+            else
+              KEYS="$ELEMENT_KEYS_NVIDIA"; FINAL="$FINAL_KEYS_NVIDIA"; NAME="$NVIDIA_IMAGE_NAME"
+            fi
+            if [ -z "$KEYS" ]; then echo "no element keys for ${variant}"; continue; fi
+            tr ' ' '\n' <<<"$KEYS" > "$RUNNER_TEMP/plan-keys-${variant}.txt"
+            base=$(python3 "$dir/scripts/element_cache.py" ref "$GITHUB_REPOSITORY" "$NAME" "")
+            echo "base_${variant}=$base" >> "$GITHUB_OUTPUT"
+            python3 "$dir/scripts/element_cache.py" pull ~/.cache/buildstream "$base" \
+              --plan-keys "$RUNNER_TEMP/plan-keys-${variant}.txt" --missing "$RUNNER_TEMP/missing-${variant}.txt"
+            tr ' ' '\n' <<<"$FINAL" | sed -n 's/^[^=]*=//p' > "$RUNNER_TEMP/final-keys-${variant}.txt"
+            grep -vxF -f "$RUNNER_TEMP/final-keys-${variant}.txt" "$RUNNER_TEMP/missing-${variant}.txt" \
+              > "$RUNNER_TEMP/needed-${variant}.txt" || true
+            echo "${variant}: $(wc -l < "$RUNNER_TEMP/needed-${variant}.txt") missing that a build job makes:"
+            grep -F -f "$RUNNER_TEMP/needed-${variant}.txt" "$RUNNER_TEMP/plan-keys-${variant}.txt" | cut -d= -f1 || true
+            if [ ! -s "$RUNNER_TEMP/needed-${variant}.txt" ]; then
+              echo "complete_${variant}=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          df -h /; du -sh ~/.cache/buildstream
+
       - name: Restore the core and chunk CAS
         env:
+          COMPLETE_BASE: ${{ steps.element_cache.outputs.complete_base }}
+          COMPLETE_NVIDIA: ${{ steps.element_cache.outputs.complete_nvidia }}
           MATRIX_KEYS: ${{ needs.multirunner.outputs.matrix_keys }}
           CACHE_KEYS: ${{ needs.multirunner.outputs.cache_keys }}
           # The core archive's tag: its cache key when an earlier run built
@@ -218,6 +270,11 @@ jobs:
           # Restore both variants' CAS into the one local cache build_final
           # builds from: the base namespace, then the NVIDIA namespace.
           for variant in base nvidia; do
+            if { [ "$variant" = base ] && [ "$COMPLETE_BASE" = true ]; } \
+               || { [ "$variant" = nvidia ] && [ "$COMPLETE_NVIDIA" = true ]; }; then
+              echo "element cache has every planned ${variant} element; no stage archives"
+              continue
+            fi
             if [ "$variant" = base ]; then
               BASE="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}"
               KEYS="$MATRIX_KEYS"
@@ -243,6 +300,26 @@ jobs:
             done
           done
 
+      # Push the planned elements the cache does not have yet, mostly ones
+      # from stages that GHCR already had, so no job built them this run.
+      # This runs before the Secure Boot key is written, so nothing pushed
+      # can come from a build that had the key (tuna-os/bst-ci#187).
+      - name: Fill the element cache
+        if: steps.element_cache.outputs.script != '' && github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          SCRIPT: ${{ steps.element_cache.outputs.script }}
+          BASE_BASE: ${{ steps.element_cache.outputs.base_base }}
+          BASE_NVIDIA: ${{ steps.element_cache.outputs.base_nvidia }}
+        run: |
+          for variant in base nvidia; do
+            if [ "$variant" = base ]; then REF="$BASE_BASE"; else REF="$BASE_NVIDIA"; fi
+            KEYS="$RUNNER_TEMP/plan-keys-${variant}.txt"
+            if [ -z "$REF" ] || [ ! -s "$KEYS" ]; then continue; fi
+            python3 "$SCRIPT" push ~/.cache/buildstream "$REF" --plan-keys "$KEYS" --own-keys "$KEYS" \
+              || echo "::warning::element cache fill failed for ${variant}"
+          done
+
       - name: Capture build timestamp
         id: timestamp
         run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
@@ -251,12 +328,10 @@ jobs:
       # stay local and push-free like Dakota's publish: build_final's
       # buildstream-ci.conf pushes to no remote and runs no remote
       # execution. Never sign in the multirunner jobs, which push their CAS.
-      # The key must be provisioned before this workflow can run green: the
-      # step fails closed when the OHIO_SECURE_BOOT_KEY secret is missing,
-      # and the certificate in files/boot-keys/modules/linux-module-cert.crt
-      # is still Dakota's — an Ohio keypair (see `just secure-boot-keygen`)
-      # and its certificate must land first, or the signing pass fails on
-      # the key/cert mismatch check in files/boot-keys/sign.sh.
+      # The step fails closed when the OHIO_SECURE_BOOT_KEY secret is
+      # missing. The secret must match the Ohio certificate in
+      # files/boot-keys/modules/linux-module-cert.crt, or the signing pass
+      # fails on the key/cert check in files/boot-keys/sign.sh.
       - name: Write Secure Boot signing key
         env:
           OHIO_SECURE_BOOT_KEY: ${{ secrets.OHIO_SECURE_BOOT_KEY }}
@@ -295,6 +370,10 @@ jobs:
         env:
           BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
           BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
+          # Check out the signed images built above: without the option,
+          # oci/bluefin*.bst resolve to the unsigned cache keys, which this
+          # job never built.
+          BUILD_SECURE_BOOT_SIGNING: 'true'
           OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
           OCI_IMAGE_REVISION: ${{ github.sha }}
           OCI_IMAGE_VERSION: testing
@@ -304,6 +383,10 @@ jobs:
           # NVIDIA export still needs it for its checkout. Drop the cache on
           # the second export, before podman copies the layers twice.
           just export default
+          # The first export's sudo podman leaves a root-owned crun cache in
+          # the runner's /run/user/<uid>/crun, and the rootless podman that
+          # runs bst for the second checkout cannot open it (run 49490432216).
+          sudo rm -rf "/run/user/$(id -u)/crun"
           EXPORT_DROP_BST_CACHE=1 just export nvidia
           df -h /
 

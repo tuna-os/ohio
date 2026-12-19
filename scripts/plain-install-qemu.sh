@@ -25,16 +25,18 @@ install_qemu_init
 RECIPE_TMP=$(mktemp /tmp/plain-recipe-XXXXXX.json)
 trap 'rm -f "${RECIPE_TMP}"' EXIT
 
-# A first user, because Ohio's installed system cannot yet run GNOME Initial
-# Setup on Tuna (tuna-desktop#1431): without one, GDM would start initial
-# setup instead of the Tuna greeter the boot check expects.
+# The default path creates a first user so GDM shows the Tuna greeter the boot
+# check, the desktop proof and the other proofs expect. INITIAL_SETUP_PROOF=1
+# omits the user so GDM starts GNOME Initial Setup instead.
 COMPOSEFS_JSON=$(jq -n \
 	--arg disk "${DISK}" --arg fs "${FILESYSTEM}" --arg target "${PAYLOAD_IMAGE}" --arg image "${INSTALL_IMAGE}" \
 	--arg bootloader "${BOOTLOADER}" --arg hostname "ohio-plain-test" \
+	--arg nouser "${INITIAL_SETUP_PROOF:-0}" \
 	'{disk: $disk, filesystem: $fs, image: $image, targetImgref: $target,
 	  composeFsBackend: true, bootloader: $bootloader, hostname: $hostname,
-	  encryption: {type: "none"}, flatpaks: [],
-	  user: {username: "ohiotest", fullname: "Ohio Test", password: "ohiotest", groups: []}}')
+	  encryption: {type: "none"}, flatpaks: []}
+	  + (if $nouser == "1" then {} else
+	    {user: {username: "ohiotest", fullname: "Ohio Test", password: "ohiotest", groups: []}} end)')
 
 install_qemu_run_fisherman "${RECIPE_TMP}" "plain-recipe.json" "${COMPOSEFS_JSON}"
 
@@ -68,6 +70,13 @@ if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
 	$SCP "${SCRIPT_DIR}/desktop-proof-prepare.sh" liveuser@127.0.0.1:/tmp/desktop-proof-prepare.sh
 	# shellcheck disable=SC2016
 	$SSH 'ROOT_PART=/dev/vda2; [ -b /dev/vda3 ] && ROOT_PART=/dev/vda3; sudo bash /tmp/desktop-proof-prepare.sh "$ROOT_PART" ohiotest'
+fi
+
+if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
+	echo "Initial Setup proof: serial marker unit on the installed system..."
+	$SCP "${SCRIPT_DIR}/initial-setup-proof-prepare.sh" liveuser@127.0.0.1:/tmp/initial-setup-proof-prepare.sh
+	# shellcheck disable=SC2016
+	$SSH 'ROOT_PART=/dev/vda2; [ -b /dev/vda3 ] && ROOT_PART=/dev/vda3; sudo bash /tmp/initial-setup-proof-prepare.sh "$ROOT_PART"'
 fi
 
 install_qemu_shutdown

@@ -41,6 +41,10 @@ config:
     # page (see the element)
     core/gnome-control-center.bst: tuna/gnome-control-center.bst
 
+    # Ohio: Initial Setup with the AI Assistant page in first-login mode
+    # (see the element)
+    core/gnome-initial-setup.bst: tuna/gnome-initial-setup.bst
+
     # Override to track bootc ahead of gnome-build-meta upstream (gnome-50 is at v1.12.1)
     # Remove when gnome-50 ships bootc >= v1.15.1 and files are identical
     gnomeos-deps/bootc.bst: gnomeos-deps/bootc.bst

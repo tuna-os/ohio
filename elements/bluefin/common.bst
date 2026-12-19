@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-157-g52951ecb736cc6991d410197343b352a13f11357
+  ref: v2026.11-168-g4968668e02dd5e4c661b9bdc0b6ffe06a08495d9
 # 0002-ghostty-dual-theme is gone: common's Ghostty profile follows the
 # GNOME Dark/Light style itself now.
 # 0003-uwelcome-interactive-only is gone: common guards uwelcome on an
@@ -28,6 +28,14 @@ sources:
 # Ohio's curated row (tuna/bazaar.bst) ahead of Bluefin's page.
 - kind: patch
   path: patches/common/0010-bazaar-tuna-curated-row-first.patch
+# ChairLift: hide the GNOME Shell extension switches (no gnome-extensions on
+# Tuna, #172) and send Help to TunaOS and Ohio's issue form (#163).
+- kind: patch
+  path: patches/common/0011-chairlift-tuna-config.patch
+# Report a Problem has no Ohio route in bluefin-report: `ujust report` and
+# the launcher open Ohio's issue form instead (#163).
+- kind: patch
+  path: patches/common/0012-report-ohio-issue-form.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -102,14 +110,16 @@ config:
     fi
 
     # Papers is preinstalled as a Flatpak, which cannot see the host's
-    # /usr/share/doc by default. Keep common's logo-menu Documentation entry
-    # pointed at the Flatpak but grant read-only access to Bluefin's doc dir.
+    # /usr/share/doc by default. common's logo-menu Documentation entry now
+    # passes the PDF through the document portal (`--file-forwarding ... @@
+    # <pdf> @@`), so Ohio's old --filesystem override is gone. Fail if
+    # upstream drops the forwarding, since the menu entry would then open
+    # nothing.
     DOC_MENU="system_files/bluefin/etc/dconf/db/distro.d/04-bluefin-custom-command-menu"
-    if [ "$(sed -n '\#flatpak run org\.gnome\.Papers /usr/share/doc/bluefin/bluefin\.pdf#p' "$DOC_MENU" | wc -l)" != 1 ]; then
-      echo "ERROR: common's Documentation menu entry changed upstream — re-fit the Flatpak filesystem override" >&2
+    if [ "$(sed -n '\#flatpak run --file-forwarding org\.gnome\.Papers @@ /usr/share/doc/bluefin/bluefin\.pdf @@#p' "$DOC_MENU" | wc -l)" != 1 ]; then
+      echo "ERROR: common's Documentation menu entry no longer forwards the PDF to Papers; re-fit the access" >&2
       exit 1
     fi
-    sed -i 's#flatpak run org\.gnome\.Papers /usr/share/doc/bluefin/bluefin\.pdf#flatpak run --filesystem=/usr/share/doc/bluefin:ro org.gnome.Papers /usr/share/doc/bluefin/bluefin.pdf#' "$DOC_MENU"
 
     cp -r system_files/bluefin/usr/./ "%{install-root}%{prefix}/"
     cp -r system_files/shared/usr/./ "%{install-root}%{prefix}/"
@@ -153,12 +163,19 @@ config:
       exit 1
     fi
     sed -i -e "s/ on Bluefin / on ${OS_NAME} /g" -e "s/On Bluefin, /On ${OS_NAME}, /g" \
+      -e "s/ Bluefin installs / ${OS_NAME} installs /g" \
       -e "s/@OS_NAME@/${OS_NAME}/g" "${BAZAAR_YAML}"
     if [ "$(sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" | wc -l)" != 0 ]; then
       sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" >&2
       echo "ERROR: Bazaar hook text above still names Bluefin; extend the rebrand" >&2
       exit 1
     fi
+
+    # Mirror the image's canonical Bazaar files under /usr/share/ohio/bazaar
+    # so ohio-bazaar-migrate (tuna/bazaar.bst) can reconcile inherited
+    # /etc/bazaar files after a bootc switch or upgrade.
+    install -d "%{install-root}%{datadir}/ohio/bazaar"
+    cp -a "%{install-root}%{sysconfdir}/bazaar/." "%{install-root}%{datadir}/ohio/bazaar/"
 
     # policy.json requires ghcr.io/tuna-os/ohio to be signed by this key
     # (0007-policy-tuna-os-ohio-sigstore.patch). A wrong or missing key stops
@@ -241,4 +258,11 @@ config:
 
     # Add BudsLink to default system flatpaks
     echo 'flatpak "io.github.maniacx.BudsLink"' >> "%{install-root}%{datadir}/ublue-os/homebrew/system-flatpaks.Brewfile"
+
+    # Mirror the image's canonical /etc/xdg/mimeapps.list under
+    # /usr/share/ohio/xdg/mimeapps.list so ohio-mimeapps-migrate
+    # (tuna/mimeapps-migrate.bst) can reconcile retained stock MIME defaults
+    # after an in-place bootc switch or upgrade.
+    install -Dm0644 "%{install-root}%{sysconfdir}/xdg/mimeapps.list" \
+      "%{install-root}%{datadir}/ohio/xdg/mimeapps.list"
   - "%{install-extra}"
