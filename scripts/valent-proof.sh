@@ -28,7 +28,60 @@ for _ in $(seq 1 60); do
     "${SSH[@]}" flatpak info ca.andyholmes.Valent >/dev/null 2>&1 && break
     sleep 10
 done
-"${SSH[@]}" flatpak info ca.andyholmes.Valent >/dev/null || { echo "Valent is not installed"; exit 1; }
+# This proof runs on a clean install with no user removals, so it does not handle removals.
+if ! "${SSH[@]}" flatpak info ca.andyholmes.Valent >/dev/null 2>&1; then
+    preinstall_file=/usr/share/flatpak/preinstall.d/ca.andyholmes.Valent.preinstall
+    preinstall=$("${SSH[@]}" cat "$preinstall_file")
+    id=""
+    branch=""
+    while IFS= read -r line; do
+        line=${line%$'\r'}
+        line=${line%"${line##*[![:space:]]}"}
+        case "$line" in
+            "[Flatpak Preinstall "*"]")
+                if [ -z "$id" ]; then
+                    id=${line#"[Flatpak Preinstall "}
+                    id=${id%]}
+                fi
+                ;;
+            Branch=*)
+                if [ -z "$branch" ]; then
+                    branch=${line#Branch=}
+                fi
+                ;;
+        esac
+    done <<< "$preinstall"
+    if [ -z "$id" ] || [ -z "$branch" ]; then
+        echo "::error::Could not parse Valent's app ID or Branch from ${preinstall_file}"
+        exit 1
+    fi
+    arch=$("${SSH[@]}" flatpak --default-arch)
+    ref="app/${id}/${arch}/${branch}"
+    remotes=()
+    remotes_out=$("${SSH[@]}" flatpak remotes --system --columns=name)
+    while IFS= read -r remote; do
+        remote=${remote%$'\r'}
+        [ -n "$remote" ] && remotes+=("$remote")
+    done <<< "$remotes_out"
+    resolved_remote=""
+    for remote in "${remotes[@]}"; do
+        if "${SSH[@]}" flatpak remote-info --system "$remote" "$ref" >/dev/null 2>&1; then
+            resolved_remote=$remote
+            break
+        fi
+    done
+    if [ -n "$resolved_remote" ]; then
+        echo "::error::Valent's ref resolves on ${resolved_remote} but is not installed after first boot"
+    else
+        remote_list="none"
+        if [ "${#remotes[@]}" -gt 0 ]; then
+            remote_list=$(printf '%s, ' "${remotes[@]}")
+            remote_list=${remote_list%, }
+        fi
+        echo "::error::Valent's declared ref ${ref} is not published on any configured remote (${remote_list}); first-boot preinstall skipped it"
+    fi
+    exit 1
+fi
 
 # shellcheck disable=SC2016 # expanded by the guest shell
 "${SSH[@]}" bash -s <<'GUEST'
