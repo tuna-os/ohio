@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import stat
 import sys
 import tempfile
@@ -41,10 +40,36 @@ SESSION_DIRS = (
     Path("usr/share/xsessions"),
     Path("etc/X11/sessions"),
 )
-SECTION_RE = re.compile(r"^\s*\[([^]]+)\]\s*(?:[#;].*)?$")
-FALLBACK_RE = re.compile(
-    r"^(\s*+FallbackSession\s*+=\s*+)([^#;\s]*+)(\s*+(?:[#;].*)?)$"
-)
+
+
+def parse_section(line: str) -> str | None:
+    """Return the section name for a "[name]" header line, else None."""
+    text = line.strip()
+    if not text.startswith("["):
+        return None
+    end = text.find("]")
+    if end < 2:
+        return None
+    rest = text[end + 1 :].strip()
+    if rest and rest[0] not in "#;":
+        return None
+    return text[1:end].strip()
+
+
+def parse_fallback(line: str) -> tuple[str, str, str] | None:
+    """Split a FallbackSession line into (prefix, value, suffix), else None."""
+    key, sep, rest = line.partition("=")
+    if not sep or key.strip() != "FallbackSession":
+        return None
+    prefix = key + sep
+    stripped = rest.lstrip()
+    prefix += rest[: len(rest) - len(stripped)]
+    cut = len(stripped)
+    for index, char in enumerate(stripped):
+        if char in "#;" or char.isspace():
+            cut = index
+            break
+    return prefix, stripped[:cut], stripped[cut:]
 
 
 def log(message: str) -> None:
@@ -92,20 +117,20 @@ def patch_fallback(text: str, newline: str) -> str:
     fallback_index = None
 
     for index, line in enumerate(lines):
-        match = SECTION_RE.match(line)
-        if match:
-            section = match.group(1).strip()
+        name = parse_section(line)
+        if name is not None:
+            section = name
             if section == "daemon" and daemon_header is None:
                 daemon_header = index
             continue
         if section == "daemon":
-            key = FALLBACK_RE.match(line)
+            key = parse_fallback(line)
             if key and fallback_index is None:
                 fallback_index = index
 
     if fallback_index is not None:
-        key = FALLBACK_RE.match(lines[fallback_index])
-        lines[fallback_index] = f"{key.group(1)}{TARGET_SESSION}{key.group(3)}"
+        key = parse_fallback(lines[fallback_index])
+        lines[fallback_index] = f"{key[0]}{TARGET_SESSION}{key[2]}"
         return newline.join(lines)
 
     if daemon_header is not None:
@@ -124,16 +149,16 @@ def current_fallback(text: str) -> tuple[str | None, bool]:
     has_daemon = False
     value = None
     for line in text.splitlines():
-        match = SECTION_RE.match(line)
-        if match:
-            section = match.group(1).strip()
+        name = parse_section(line)
+        if name is not None:
+            section = name
             if section == "daemon":
                 has_daemon = True
             continue
         if section == "daemon":
-            key = FALLBACK_RE.match(line)
+            key = parse_fallback(line)
             if key and value is None:
-                value = key.group(2)
+                value = key[1]
     return value, has_daemon
 
 
