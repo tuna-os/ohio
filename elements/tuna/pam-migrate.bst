@@ -15,6 +15,7 @@ build-depends:
 
 depends:
 - freedesktop-sdk.bst:components/python3.bst
+- tuna/migrate-common.bst
 
 variables:
   strip-binaries: ""
