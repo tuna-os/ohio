@@ -24,61 +24,49 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 import difflib
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
-import tempfile
 from typing import Any
+
+# Shared modules: the installed location first, then the source tree (tests).
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent.parent / "migrate-common")):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_etc_migrate import (  # noqa: E402
+    apply_text_plans as apply_plans,
+    is_held_after_rollback as _is_held_after_rollback,
+    is_ignored_filename,
+    resolve_within_root as _resolve_within_root,
+    rollback_text_backup,
+    sha256_text as _sha256_text,
+    write_status,
+)
+from ohio_pam import (  # noqa: E402
+    _collect_service_includes,
+    _gdm_reachability,
+    _is_non_enforcing_control,
+    _is_pure_skip_guard,
+    _parse_bracket_tokens,
+    _rewrite_bracket_jumps,
+    discover_security_dirs,
+    parse_pam_entries,
+    resolve_module,
+    security_dirs_have_modules,
+)
 
 # Only reviewed stale session modules whose removal cannot weaken auth policy.
 MIGRATABLE_STALE_SESSION_MODULES = frozenset({"pam_lastlog.so"})
 
-# Standard PAM security directories searched inside --root when --security-dir
-# is not explicitly provided.
-STANDARD_SECURITY_DIRS = (
-    "usr/lib/x86_64-linux-gnu/security",
-    "usr/lib/aarch64-linux-gnu/security",
-    "usr/lib64/security",
-    "usr/lib/security",
-    "lib/x86_64-linux-gnu/security",
-    "lib/aarch64-linux-gnu/security",
-    "lib64/security",
-    "lib/security",
-)
-
 # Not PAM service files: editor and package-manager leftovers, and the SPDX
 # sidecars (chfn.license, ...) that REUSE-compliant packages install beside them.
 IGNORED_SUFFIXES = ("~", ".bak", ".orig", ".rpmsave", ".rpmnew", ".rpmorig", ".dpkg-old", ".dpkg-dist", ".dpkg-new", ".license")
-PAM_FACILITIES = frozenset({"auth", "account", "password", "session"})
-SIMPLE_CONTROLS = frozenset({"required", "requisite", "sufficient", "optional", "include", "substack"})
-NON_ENFORCING_ACTIONS = frozenset({"ignore", "ok", "done", "default"})
 DEFAULT_BACKUP_REL = "var/lib/ohio/pam-backups"
 DEFAULT_STATUS_REL = "run/ohio-pam-migrate/status.json"
-ROLLBACK_HOLD_FILENAME = "rollback-hold.json"
-GDM_ENTRYPOINTS = ("gdm-password", "gdm-autologin", "gdm-fingerprint", "gdm-smartcard", "tuna-lock", "tuna-lock-fingerprint")
-
-
-@dataclass
-class LogicalEntry:
-    """One logical entry (comment, blank, or PAM rule) preserving physical text."""
-
-    raw_text: str
-    start_line: int
-    end_line: int
-    kind: str  # "blank", "comment", "rule", "malformed"
-    raw_type: str = ""
-    facility: str = ""
-    optional_if_missing: bool = False
-    control: str = ""
-    module_path: str = ""
-    args: str = ""
-    error: str = ""
 
 
 @dataclass
@@ -123,336 +111,6 @@ class FilePlan:
                 tofile=f"b{self.path}",
             )
         )
-
-
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _sha256_text(text: str) -> str:
-    return _sha256_bytes(text.encode("utf-8"))
-
-
-def _resolve_within_root(root: Path, candidate: Path) -> Path | None:
-    """Resolve candidate while refusing symlink escapes outside root."""
-    root_real = root.resolve()
-    try:
-        resolved = candidate.resolve(strict=True)
-    except OSError:
-        return None
-    if resolved == root_real or root_real in resolved.parents:
-        return resolved
-    return None
-
-
-def _is_ignored_filename(name: str) -> bool:
-    if name.startswith("."):
-        return True
-    return any(name.endswith(suffix) for suffix in IGNORED_SUFFIXES)
-
-
-def discover_security_dirs(root: Path, explicit: list[Path] | None = None) -> list[Path]:
-    """Return existing PAM security directories confined to root."""
-    candidates: list[Path] = []
-    if explicit:
-        for item in explicit:
-            rel = str(item).lstrip("/")
-            candidates.append(root / rel if not item.is_relative_to(root) else item)
-    else:
-        for rel in STANDARD_SECURITY_DIRS:
-            candidates.append(root / rel)
-        for parent_rel in ("usr/lib", "lib"):
-            parent = root / parent_rel
-            if parent.is_dir():
-                for sec in sorted(parent.glob("*/security")):
-                    candidates.append(sec)
-
-    seen_real: set[Path] = set()
-    result: list[Path] = []
-    for cand in candidates:
-        resolved = _resolve_within_root(root, cand)
-        if resolved is None or not resolved.is_dir():
-            continue
-        if resolved not in seen_real:
-            seen_real.add(resolved)
-            result.append(resolved)
-    return result
-
-
-def security_dirs_have_modules(sec_dirs: list[Path]) -> bool:
-    """Guard against treating a partial/unmounted root as missing all PAM modules."""
-    for sec in sec_dirs:
-        try:
-            if any(p.name.endswith(".so") and p.is_file() for p in sec.iterdir()):
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def resolve_module(root: Path, sec_dirs: list[Path], module_path: str) -> bool:
-    """Return True if module_path resolves to a regular file inside root."""
-    if not module_path:
-        return False
-    if module_path.startswith("/"):
-        variants = [module_path]
-        if "$ISA" in module_path:
-            variants = [
-                module_path.replace("$ISA", isa)
-                for isa in ("x86_64-linux-gnu", "aarch64-linux-gnu", "64", "")
-            ]
-        for variant in variants:
-            rel = variant.lstrip("/")
-            if not rel:
-                continue
-            resolved = _resolve_within_root(root, root / rel)
-            if resolved is not None and resolved.is_file():
-                return True
-        return False
-
-    for sec in sec_dirs:
-        resolved = _resolve_within_root(root, sec / module_path)
-        if resolved is not None and resolved.is_file():
-            return True
-    return False
-
-
-def _split_physical_lines(text: str) -> list[str]:
-    return text.splitlines(keepends=True)
-
-
-def parse_pam_entries(text: str) -> list[LogicalEntry]:
-    """Parse a PAM service file into LogicalEntry records preserving raw text."""
-    lines = _split_physical_lines(text)
-    entries: list[LogicalEntry] = []
-    idx = 0
-    total = len(lines)
-
-    while idx < total:
-        start_line = idx + 1
-        line = lines[idx]
-        stripped = line.strip()
-        if not stripped:
-            entries.append(LogicalEntry(raw_text=line, start_line=start_line, end_line=start_line, kind="blank"))
-            idx += 1
-            continue
-        if stripped.startswith("#"):
-            entries.append(LogicalEntry(raw_text=line, start_line=start_line, end_line=start_line, kind="comment"))
-            idx += 1
-            continue
-
-        buf = [line]
-        cur = idx
-        while buf[-1].rstrip("\r\n").endswith("\\") and cur + 1 < total:
-            cur += 1
-            buf.append(lines[cur])
-        end_line = cur + 1
-        raw_text = "".join(buf)
-        joined = "".join(part.rstrip("\r\n")[:-1] + " " if part.rstrip("\r\n").endswith("\\") else part for part in buf)
-        entry = _parse_rule_text(raw_text, joined.strip(), start_line, end_line)
-        entries.append(entry)
-        idx = cur + 1
-
-    return entries
-
-
-def _parse_rule_text(raw_text: str, logical: str, start_line: int, end_line: int) -> LogicalEntry:
-    tokens = logical.split(None, 1)
-    if len(tokens) < 2:
-        return LogicalEntry(
-            raw_text=raw_text, start_line=start_line, end_line=end_line,
-            kind="malformed", error="missing control and module fields",
-        )
-    raw_type, rest = tokens[0], tokens[1].lstrip()
-    optional_if_missing = raw_type.startswith("-")
-    facility = raw_type[1:].lower() if optional_if_missing else raw_type.lower()
-    if facility not in PAM_FACILITIES:
-        return LogicalEntry(
-            raw_text=raw_text, start_line=start_line, end_line=end_line,
-            kind="malformed", raw_type=raw_type, error=f"unknown PAM facility {raw_type!r}",
-        )
-
-    if rest.startswith("["):
-        close_idx = rest.find("]")
-        if close_idx == -1:
-            return LogicalEntry(
-                raw_text=raw_text, start_line=start_line, end_line=end_line,
-                kind="malformed", raw_type=raw_type, facility=facility,
-                optional_if_missing=optional_if_missing, error="unterminated [...] control block",
-            )
-        control = rest[: close_idx + 1]
-        after_ctrl = rest[close_idx + 1 :].lstrip()
-    else:
-        ctrl_parts = rest.split(None, 1)
-        control = ctrl_parts[0]
-        if control.lower() not in SIMPLE_CONTROLS:
-            return LogicalEntry(
-                raw_text=raw_text, start_line=start_line, end_line=end_line,
-                kind="malformed", raw_type=raw_type, facility=facility,
-                optional_if_missing=optional_if_missing, control=control,
-                error=f"unrecognized control keyword {control!r}",
-            )
-        after_ctrl = ctrl_parts[1].lstrip() if len(ctrl_parts) > 1 else ""
-
-    if not after_ctrl:
-        return LogicalEntry(
-            raw_text=raw_text, start_line=start_line, end_line=end_line,
-            kind="malformed", raw_type=raw_type, facility=facility,
-            optional_if_missing=optional_if_missing, control=control,
-            error="missing module path",
-        )
-
-    mod_parts = after_ctrl.split(None, 1)
-    module_path = mod_parts[0]
-    args = mod_parts[1] if len(mod_parts) > 1 else ""
-    return LogicalEntry(
-        raw_text=raw_text,
-        start_line=start_line,
-        end_line=end_line,
-        kind="rule",
-        raw_type=raw_type,
-        facility=facility,
-        optional_if_missing=optional_if_missing,
-        control=control,
-        module_path=module_path,
-        args=args,
-    )
-
-
-def _parse_bracket_tokens(control: str) -> list[tuple[str, str]] | None:
-    """Parse `[key=val ...]` into ordered (key, val) pairs, or None if invalid."""
-    if not (control.startswith("[") and control.endswith("]")):
-        return None
-    inner = control[1:-1].strip()
-    if not inner:
-        return None
-    pairs: list[tuple[str, str]] = []
-    for item in inner.split():
-        if "=" not in item:
-            return None
-        key, val = item.split("=", 1)
-        if not key or not val:
-            return None
-        pairs.append((key, val))
-    return pairs
-
-
-def _is_non_enforcing_control(control: str) -> bool:
-    low = control.lower()
-    if low == "optional":
-        return True
-    pairs = _parse_bracket_tokens(control)
-    if pairs is None:
-        return False
-    for _, val in pairs:
-        v = val.lower()
-        if v in NON_ENFORCING_ACTIONS:
-            continue
-        if re.fullmatch(r"\d+", v):
-            continue
-        return False
-    return True
-
-
-def _is_pure_skip_guard(entry: LogicalEntry) -> bool:
-    """Return True if entry is a pam_succeed_if.so bracketed skip-guard with only ignore/jump actions."""
-    if os.path.basename(entry.module_path) != "pam_succeed_if.so":
-        return False
-    pairs = _parse_bracket_tokens(entry.control)
-    if pairs is None:
-        return False
-    has_jump = False
-    for _, val in pairs:
-        v = val.lower()
-        if re.fullmatch(r"\d+", v) and int(v) > 0:
-            has_jump = True
-        elif v != "ignore":
-            return False
-    return has_jump
-
-
-def _rewrite_bracket_jumps(raw_text: str, removed_set: set[int], session_idx: int, session_count: int) -> tuple[str, bool] | None:
-    """Adjust integer jumps in raw_text's [...] block for surviving session rules.
-
-    Returns (updated_raw_text, changed) or None if control flow cannot be preserved safely.
-    """
-    match = re.search(r"\[([^\]]+)\]", raw_text)
-    if not match:
-        return raw_text, False
-    inner = match.group(1)
-    tokens = inner.split()
-    new_tokens: list[str] = []
-    changed = False
-
-    for token in tokens:
-        if "=" not in token:
-            return None
-        key, val = token.split("=", 1)
-        if re.fullmatch(r"\d+", val):
-            jump = int(val)
-            if jump > 0:
-                landing = session_idx + 1 + jump
-                if landing > session_count:
-                    return None
-                if landing < session_count and landing in removed_set:
-                    return None
-                removed_skipped = sum(1 for target in range(session_idx + 1, landing) if target in removed_set)
-                if removed_skipped:
-                    new_jump = jump - removed_skipped
-                    new_val = "ignore" if new_jump == 0 else str(new_jump)
-                    new_tokens.append(f"{key}={new_val}")
-                    changed = True
-                    continue
-        new_tokens.append(token)
-
-    if not changed:
-        return raw_text, False
-    updated = raw_text[: match.start(1)] + " ".join(new_tokens) + raw_text[match.end(1) :]
-    return updated, True
-
-
-def _collect_service_includes(root: Path, pamd_dirs: list[Path]) -> dict[str, set[str]]:
-    """Map each PAM service name to services it reaches via include/substack."""
-    graph: dict[str, set[str]] = {}
-    for pamd in pamd_dirs:
-        if not pamd.is_dir():
-            continue
-        for child in sorted(pamd.iterdir()):
-            if _is_ignored_filename(child.name):
-                continue
-            resolved = _resolve_within_root(root, child)
-            if resolved is None or not resolved.is_file():
-                continue
-            graph.setdefault(child.name, set())
-            try:
-                text = resolved.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for entry in parse_pam_entries(text):
-                if entry.kind == "rule" and entry.control.lower() in ("include", "substack"):
-                    graph[child.name].add(entry.module_path)
-    return graph
-
-
-def _gdm_reachability(graph: dict[str, set[str]]) -> dict[str, list[str]]:
-    """Return {service: [gdm_entrypoint -> ... -> service]} for services reached from GDM."""
-    reached: dict[str, list[str]] = {}
-    for entry in GDM_ENTRYPOINTS:
-        if entry not in graph:
-            continue
-        queue: list[tuple[str, list[str]]] = [(entry, [entry])]
-        seen: set[str] = {entry}
-        while queue:
-            node, chain = queue.pop(0)
-            reached.setdefault(node, [])
-            path_str = " -> ".join(chain)
-            if path_str not in reached[node]:
-                reached[node].append(path_str)
-            for nxt in sorted(graph.get(node, ())):
-                if nxt not in seen:
-                    seen.add(nxt)
-                    queue.append((nxt, [*chain, nxt]))
-    return reached
 
 
 def _plan_file_migration(
@@ -643,14 +301,14 @@ def scan_system(root: Path, security_dirs_arg: list[Path] | None = None) -> dict
         }
 
     pamd_dirs = [etc_pamd, root / "usr/etc/pam.d", root / "usr/lib/pam.d"]
-    include_graph = _collect_service_includes(root, pamd_dirs)
+    include_graph = _collect_service_includes(root, pamd_dirs, IGNORED_SUFFIXES)
     gdm_map = _gdm_reachability(include_graph)
 
     findings: list[Finding] = []
     plans: list[FilePlan] = []
 
     for child in sorted(etc_pamd.iterdir()):
-        if _is_ignored_filename(child.name):
+        if is_ignored_filename(child.name, IGNORED_SUFFIXES):
             continue
         if child.is_symlink():
             # Never auto-edit symlinks; report if symlink target is missing or escapes root.
@@ -725,179 +383,13 @@ def scan_system(root: Path, security_dirs_arg: list[Path] | None = None) -> dict
     }
 
 
-def _atomic_write_bytes(target: Path, data: bytes, mode: int) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, target)
-        dir_fd = os.open(target.parent, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _hold_file_path(backup_base: Path) -> Path:
-    return backup_base / ROLLBACK_HOLD_FILENAME
-
-
-def _is_held_after_rollback(root: Path, plans: list[FilePlan], backup_base: Path) -> bool:
-    """Return True if all planned files match an active explicit rollback hold."""
-    hold_path = _hold_file_path(backup_base)
-    if not hold_path.is_file() or not plans:
-        return False
-    try:
-        hold = json.loads(hold_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    expected = hold.get("files", {})
-    if not isinstance(expected, dict) or not expected:
-        return False
-    for plan in plans:
-        if expected.get(plan.path) != plan.original_sha256:
-            return False
-        target = root / plan.path.lstrip("/")
-        if not target.is_file() or _sha256_bytes(target.read_bytes()) != plan.original_sha256:
-            return False
-    return True
-
-
-def _clear_rollback_hold(backup_base: Path) -> None:
-    _hold_file_path(backup_base).unlink(missing_ok=True)
-
-
-def apply_plans(root: Path, plans: list[FilePlan], backup_base: Path) -> dict[str, Any]:
-    """Back up original PAM files and apply surgical migrations atomically."""
-    if not plans:
-        return {"applied": [], "backup_id": None, "backup_dir": None}
-
-    backup_base.mkdir(parents=True, exist_ok=True)
-    os.chmod(backup_base, 0o700)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup_id = f"{stamp}-{os.getpid()}"
-    backup_dir = backup_base / backup_id
-    suffix = 0
-    while backup_dir.exists():
-        suffix += 1
-        backup_id = f"{stamp}-{os.getpid()}-{suffix}"
-        backup_dir = backup_base / backup_id
-    backup_dir.mkdir(parents=True, mode=0o700)
-
-    manifest_files: list[dict[str, Any]] = []
-    # Phase 1: persist and fsync all backups before touching /etc/pam.d.
-    for plan in plans:
-        backup_file = backup_dir / plan.service
-        _atomic_write_bytes(backup_file, plan.original_text.encode("utf-8"), 0o600)
-        manifest_files.append(
-            {
-                "service": plan.service,
-                "path": plan.path,
-                "backup_rel": plan.service,
-                "original_sha256": plan.original_sha256,
-                "migrated_sha256": plan.migrated_sha256,
-                "mode": plan.mode,
-                "removed_lines": plan.removed_lines,
-                "adjusted_lines": plan.adjusted_lines,
-            }
-        )
-
-    manifest = {
-        "schema": 1,
-        "backup_id": backup_id,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "files": manifest_files,
-    }
-    _atomic_write_bytes(backup_dir / "manifest.json", (json.dumps(manifest, indent=2) + "\n").encode("utf-8"), 0o600)
-
-    # Update latest symlink atomically.
-    latest_link = backup_base / "latest"
-    tmp_link = backup_base / f".latest.{os.getpid()}"
-    tmp_link.unlink(missing_ok=True)
-    os.symlink(backup_id, tmp_link)
-    os.replace(tmp_link, latest_link)
-
-    # Phase 2: atomically replace target PAM files (refusing symlinks).
-    applied: list[str] = []
-    for plan in plans:
-        target = root / plan.path.lstrip("/")
-        if target.is_symlink():
-            raise RuntimeError(f"refusing to overwrite symlink {target}")
-        _atomic_write_bytes(target, plan.migrated_text.encode("utf-8"), plan.mode)
-        applied.append(plan.path)
-
-    _clear_rollback_hold(backup_base)
-    return {"applied": applied, "backup_id": backup_id, "backup_dir": str(backup_dir)}
-
-
 def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None) -> dict[str, Any]:
     """Restore backed-up PAM files atomically from backup_base."""
-    if backup_id:
-        target_dir = _resolve_within_root(backup_base, backup_base / backup_id)
-    else:
-        latest = backup_base / "latest"
-        if latest.is_symlink():
-            target_dir = _resolve_within_root(backup_base, latest)
-        else:
-            target_dir = None
-
-    if target_dir is None or not target_dir.is_dir():
-        raise FileNotFoundError(f"no PAM migration backup found under {backup_base}")
-
-    manifest_path = target_dir / "manifest.json"
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"backup manifest missing: {manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    restored: list[str] = []
-    hold_files: dict[str, str] = {}
-    for item in manifest.get("files", []):
-        backup_file = _resolve_within_root(target_dir, target_dir / item["backup_rel"])
-        if backup_file is None or not backup_file.is_file():
-            raise FileNotFoundError(f"backup payload missing for {item.get('path')}")
-        payload = backup_file.read_bytes()
-        digest = _sha256_bytes(payload)
-        expected_sha = item.get("original_sha256")
-        if expected_sha and digest != expected_sha:
-            raise RuntimeError(f"backup checksum mismatch for {backup_file}")
-        rel_path = item["path"].lstrip("/")
-        dest = root / rel_path
-        if dest.is_symlink():
-            raise RuntimeError(f"refusing to overwrite symlink {dest}")
-        _atomic_write_bytes(dest, payload, int(item.get("mode", 0o644)))
-        restored.append(item["path"])
-        hold_files[item["path"]] = digest
-
-    backup_base.mkdir(parents=True, exist_ok=True)
-    os.chmod(backup_base, 0o700)
-    hold_payload = {
-        "schema": 1,
-        "backup_id": manifest.get("backup_id"),
-        "rolled_back_at": datetime.now(timezone.utc).isoformat(),
-        "files": hold_files,
-    }
-    _atomic_write_bytes(
-        _hold_file_path(backup_base),
-        (json.dumps(hold_payload, indent=2) + "\n").encode("utf-8"),
-        0o600,
-    )
-
-    return {"backup_id": manifest.get("backup_id"), "restored": restored}
+    return rollback_text_backup(root, backup_base, backup_id, "PAM")
 
 
 def _write_status(status_path: Path, payload: dict[str, Any]) -> None:
-    try:
-        _atomic_write_bytes(status_path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"), 0o600)
-    except OSError as exc:
-        print(f"ohio-pam-migrate: note: could not write status file {status_path}: {exc}", file=sys.stderr)
+    write_status(status_path, payload, "ohio-pam-migrate")
 
 
 def _format_report(result: dict[str, Any]) -> str:
