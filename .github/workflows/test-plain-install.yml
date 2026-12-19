@@ -101,6 +101,17 @@ jobs:
           PAYLOAD_REF: ${{ inputs.payload_ref }}
         run: printf '%s\n' "$PAYLOAD_REF" > ohio/payload_ref
 
+      - name: Determine variant
+        id: variant
+        env:
+          PAYLOAD_REF: ${{ inputs.payload_ref }}
+        run: |
+          if [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio-nvidia(@|:|$) ]]; then
+            echo "suffix=-nvidia" >> "$GITHUB_OUTPUT"
+          else
+            echo "suffix=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Ensure screenshots branch exists
         continue-on-error: true
         env:
@@ -222,13 +233,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          INSTALLER_CHANNEL: ${{ matrix.installer_channel }}
+          VARIANT_SUFFIX: ${{ steps.variant.outputs.suffix }}
         run: |
           sudo chmod a+r /tmp/plain-screenshot-final.ppm 2>/dev/null || true
 
           convert /tmp/plain-screenshot-final.ppm /tmp/plain-final-boot.png 2>/dev/null || true
           [[ -f /tmp/plain-final-boot.png ]] || exit 0
 
-          PATH_IN_REPO="plain-e2e/${RUN_ID}/${{ matrix.installer_channel }}/final-boot.png"
+          PATH_IN_REPO="plain-e2e/${RUN_ID}/${INSTALLER_CHANNEL}${VARIANT_SUFFIX}/final-boot.png"
           EXISTING_SHA=$(gh api "/repos/${REPO}/contents/${PATH_IN_REPO}?ref=ci-screenshots" \
             --jq '.sha' 2>/dev/null || echo "")
 
@@ -256,7 +269,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-desktop-${{ matrix.installer_channel }}
+          name: plain-e2e-desktop-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: |
             output/desktop-wallpaper.png
             output/desktop-fastfetch.png
@@ -319,7 +332,7 @@ jobs:
         if: always() && steps.system_proof.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-system-proof-${{ matrix.installer_channel }}
+          name: plain-e2e-system-proof-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: output/system-proof.log
           if-no-files-found: ignore
           retention-days: 14
@@ -381,19 +394,26 @@ jobs:
 
       - name: Write job summary
         if: always()
+        env:
+          RESULT: ${{ steps.plain_test.outcome }}
+          INSTALLER_CHANNEL: ${{ matrix.installer_channel }}
+          ISO_BYTES: ${{ steps.build.outputs.iso_size }}
+          BUILD_S: ${{ steps.build.outputs.duration }}
+          PLAIN_S: ${{ steps.plain_test.outputs.duration }}
+          SPEECH: ${{ steps.speech.outcome }}
+          VALENT: ${{ steps.valent.outcome }}
         run: |
-          RESULT="${{ steps.plain_test.outcome }}"
           ICON=$( [ "$RESULT" = "success" ] && echo "✅" || echo "❌" )
           {
-            echo "## ${ICON} Plain Install End-to-End Test (${{ matrix.installer_channel }}) — ${RESULT}"
+            echo "## ${ICON} Plain Install End-to-End Test (${INSTALLER_CHANNEL}) — ${RESULT}"
             echo ""
             echo "| Step | Value |"
             echo "|------|-------|"
-            echo "| ISO size | $(numfmt --to=iec ${{ steps.build.outputs.iso_size }} 2>/dev/null || echo N/A) |"
-            echo "| Build time | ${{ steps.build.outputs.duration }}s |"
-            echo "| Plain test time | ${{ steps.plain_test.outputs.duration }}s |"
-            echo "| Speech proof | ${{ steps.speech.outcome }} |"
-            echo "| Valent proof | ${{ steps.valent.outcome }} |"
+            echo "| ISO size | $(numfmt --to=iec "$ISO_BYTES" 2>/dev/null || echo N/A) |"
+            echo "| Build time | ${BUILD_S}s |"
+            echo "| Plain test time | ${PLAIN_S}s |"
+            echo "| Speech proof | ${SPEECH} |"
+            echo "| Valent proof | ${VALENT} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect serial logs
@@ -404,7 +424,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-serial-logs-${{ matrix.installer_channel }}
+          name: plain-e2e-serial-logs-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: |
             /tmp/ohio-qemu-plain-live-serial.log
             /tmp/ohio-qemu-plain-installed-serial.log
@@ -415,7 +435,7 @@ jobs:
         if: always() && steps.speech.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: plain-e2e-speech-${{ matrix.installer_channel }}
+          name: plain-e2e-speech-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: output/speech/
           if-no-files-found: ignore
           retention-days: 14

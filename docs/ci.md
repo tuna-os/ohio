@@ -15,7 +15,7 @@ disagrees with this page.
 | `build-ohio.yml` | Daily, manual | The multi-runner build on tuna-os/bst-ci; publishes and signs `ghcr.io/tuna-os/ohio` and `ghcr.io/tuna-os/ohio-nvidia` in lockstep |
 | `build-iso.yml` | After each build, PRs, manual, called by promotion | The live ISO and its boot gate |
 | `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system |
-| `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` by digest after the ISO and install gates |
+| `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` in lockstep on `ohio` and `ohio-nvidia` by digest after both ISO and install gates |
 | `track-bst-sources.yml`, `track-tuna-desktop.yml`, `follow-dakota.yml` | Daily | Pull requests that update `.bst` sources, Tuna Desktop and the Dakota junctions |
 
 The tracking workflows open their pull requests with the tuna-os `BOT_TOKEN`
@@ -30,20 +30,22 @@ not enable them.
 ## Stable release
 
 `just release` dispatches `promote-stable.yml` on `testing` as a dry run;
-`just release --apply` moves `:stable`. Add `sha=<full-40-character-SHA>` to
-promote a given signed build. The promotion verifies the candidate's cosign
-signature, runs the live ISO, plain install and LUKS install gates against its
-digest, and copies the digest to `:stable` and `:stable-YYYYMMDD` without
-rebuilding. `rollback-stable.yml` moves `:stable` back to an earlier signed
-digest the same way.
+`just release --apply` moves `:stable` on both `ghcr.io/tuna-os/ohio` and
+`ghcr.io/tuna-os/ohio-nvidia` in lockstep. Add `sha=<full-40-character-SHA>` to
+promote a given signed build. The promotion verifies both candidates' cosign
+signatures, runs the live ISO, plain install and LUKS install gates against each
+digest, and copies each digest to `:stable` and `:stable-YYYYMMDD` without
+rebuilding. `rollback-stable.yml` moves both `:stable` tags back to an earlier
+signed commit's digests the same way.
 
 ## Automatic stable promotion
 
-In Ohio, `ghcr.io/tuna-os/ohio:stable` follows `testing` on its own; the
-owner gave standing approval for this. Machines that track `:stable` (the
-owner's daily laptop among them) take every promotion on their next
-`bootc upgrade`, so the automation only picks a candidate and leaves all
-checking to the unchanged `promote-stable.yml`.
+In Ohio, `ghcr.io/tuna-os/ohio:stable` and
+`ghcr.io/tuna-os/ohio-nvidia:stable` follow `testing` in lockstep; the owner
+gave standing approval for this. Machines that track `:stable` (the owner's
+daily laptop among them) take every promotion on their next `bootc upgrade`, so
+the automation only picks a candidate and leaves all checking to the unchanged
+`promote-stable.yml`.
 
 `auto-promote-stable.yml` runs after each `Build Ohio (Multi-Runner)` run on
 `testing`, every 4 hours, and by hand (`dry_run` defaults to true there).
@@ -59,12 +61,13 @@ checking to the unchanged `promote-stable.yml`.
 | `promote-stable.yml` already failed twice for the candidate | stop with an error; a person looks |
 | Otherwise | dispatch `promote-stable.yml` with `target_sha` and `dry_run=false` |
 
-`promote-stable.yml` then verifies the keyless signature and the key signature
-(`files/tuna/signing/tuna-os.pub`) that installed systems require, refuses to move
-`:stable` backwards, and runs the full gates on the exact digest: live ISO
-build and boot, plain install, LUKS install. Only when all three pass does
-skopeo copy the digest to `:stable` and `:stable-YYYYMMDD`, followed by the
-stable ISO build (kept as an Actions artifact; nothing goes to R2). A failed gate moves nothing. The gates
+`promote-stable.yml` then verifies the keyless signatures and the key
+signatures (`files/tuna/signing/tuna-os.pub`) that installed systems require for
+both `ohio` and `ohio-nvidia`, refuses to move `:stable` backwards on either,
+and runs the full gates on both exact digests: live ISO build and boot, plain
+install, LUKS install. Only when all six gates pass does skopeo copy each
+digest to `:stable` and `:stable-YYYYMMDD`, followed by both stable ISO builds
+(kept as Actions artifacts; nothing goes to R2). A failed gate moves nothing. The gates
 are the install workflows as they are on `testing` now, so a candidate built
 before a new proof landed can fail that proof; the newer build that carries
 the fix becomes the candidate once it has soaked. Its run name

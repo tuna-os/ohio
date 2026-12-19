@@ -1,13 +1,15 @@
 name: Rollback :stable
 
-# One-button rollback of ghcr.io/tuna-os/ohio:stable when a promoted image is
-# bad, modeled on tuna-os/tromso's rollback-stable.yml. Ohio's stable is a tag
-# only, so unlike tromso no branch moves.
+# One-button rollback of ghcr.io/tuna-os/ohio:stable and
+# ghcr.io/tuna-os/ohio-nvidia:stable in lockstep when a promoted image is bad,
+# modeled on tuna-os/tromso's rollback-stable.yml and Dakota's release
+# invariant. Ohio's stable is a tag only, so unlike tromso no branch moves.
 #
-#   1. verify: resolve ghcr.io/tuna-os/ohio:<target_sha> to a digest and check
-#      build-ohio.yml's keyless cosign signature on it (exact identity, the
-#      testing ref, and that commit).
-#   2. rollback: skopeo copy --preserve-digests from that digest to :stable
+#   1. verify: resolve ghcr.io/tuna-os/ohio:<target_sha> and
+#      ghcr.io/tuna-os/ohio-nvidia:<target_sha> to digests and check
+#      build-ohio.yml's keyless cosign signature on each (exact identity, the
+#      testing ref, and that commit), plus the tuna-os.pub key signature.
+#   2. rollback: skopeo copy --preserve-digests from each digest to :stable
 #      and to a dated stable-rollback-YYYYMMDD-HHMM tag, then check both.
 #
 # Dispatch only, and dry_run defaults to true: a human opts in to moving tags.
@@ -18,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       target_sha:
-        description: 'Full testing commit SHA to roll back to (it must have a ghcr.io/tuna-os/ohio:<sha> tag; see the step summaries of earlier promote-stable.yml runs)'
+        description: 'Full testing commit SHA to roll back to (it must have :<sha> tags on ohio and ohio-nvidia; see the step summaries of earlier promote-stable.yml runs)'
         required: true
         type: string
       reason:
@@ -40,6 +42,7 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/tuna-os/ohio
+  IMAGE_NVIDIA: ghcr.io/tuna-os/ohio-nvidia
   COSIGN_IDENTITY: https://github.com/tuna-os/ohio/.github/workflows/build-ohio.yml@refs/heads/testing
   COSIGN_ISSUER: https://token.actions.githubusercontent.com
 
@@ -52,6 +55,7 @@ jobs:
       contents: read
     outputs:
       digest: ${{ steps.verify.outputs.digest }}
+      digest_nvidia: ${{ steps.verify.outputs.digest_nvidia }}
     steps:
       - name: Install skopeo
         run: command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
@@ -66,50 +70,59 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::'${SHA}' is not a full commit SHA"; exit 1; }
-          if ! DIGEST=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:${SHA}"); then
-            echo "::error::${IMAGE}:${SHA} not found"
-            exit 1
-          fi
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${IMAGE}:${SHA} has digest '${DIGEST}'"; exit 1; }
-          # Exact identity, and the certificate must name this commit, so a
-          # signature from another workflow, ref or commit does not pass.
-          cosign verify \
-            --certificate-identity "$COSIGN_IDENTITY" \
-            --certificate-oidc-issuer "$COSIGN_ISSUER" \
-            --certificate-github-workflow-sha "$SHA" \
-            "${IMAGE}@${DIGEST}" > /dev/null
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "- Verified: \`${IMAGE}@${DIGEST}\` signed by \`${COSIGN_IDENTITY}\`" >> "$GITHUB_STEP_SUMMARY"
+          for pair in "digest:${IMAGE}" "digest_nvidia:${IMAGE_NVIDIA}"; do
+            out="${pair%%:*}"
+            img="${pair#*:}"
+            if ! DIGEST=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${img}:${SHA}"); then
+              echo "::error::${img}:${SHA} not found"
+              exit 1
+            fi
+            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${img}:${SHA} has digest '${DIGEST}'"; exit 1; }
+            # Exact identity, and the certificate must name this commit, so a
+            # signature from another workflow, ref or commit does not pass.
+            cosign verify \
+              --certificate-identity "$COSIGN_IDENTITY" \
+              --certificate-oidc-issuer "$COSIGN_ISSUER" \
+              --certificate-github-workflow-sha "$SHA" \
+              "${img}@${DIGEST}" > /dev/null
+            echo "${out}=${DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "- Verified: \`${img}@${DIGEST}\` signed by \`${COSIGN_IDENTITY}\`" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Check the signature installed systems require
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.verify.outputs.digest }}
+          DIGEST_NVIDIA: ${{ steps.verify.outputs.digest_nvidia }}
           ON_MISSING: warn
         run: |
           set -euo pipefail
-          # Installed systems take ghcr.io/tuna-os/ohio only with a signature
-          # from files/tuna/signing/tuna-os.pub (policy.json). Builds from
-          # before build-ohio.yml added it carry the keyless signature only,
-          # so a system that has the policy refuses them. The key is read as
+          # Installed systems take ghcr.io/tuna-os/ohio and ghcr.io/tuna-os/ohio-nvidia
+          # only with a signature from files/tuna/signing/tuna-os.pub (policy.json).
+          # Builds from before build-ohio.yml added it carry the keyless signature
+          # only, so a system that has the policy refuses them. The key is read as
           # data from testing: this workflow has no checkout.
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '${DIGEST}'"; exit 1; }
           key=$(mktemp)
           gh api -H "Accept: application/vnd.github.raw" \
             "repos/${GITHUB_REPOSITORY}/contents/files/tuna/signing/tuna-os.pub?ref=testing" > "$key"
           [ "$(sed -n '1p' "$key")" = "-----BEGIN PUBLIC KEY-----" ] \
             || { echo "::error::files/tuna/signing/tuna-os.pub on testing is not a public key"; exit 1; }
-          if cosign verify --key "$key" --new-bundle-format=false "${IMAGE}@${DIGEST}" > /dev/null; then
-            echo "- Key signature: present, installed systems accept \`${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          msg="${IMAGE}@${DIGEST} has no signature from files/tuna/signing/tuna-os.pub: installed systems that check it refuse this image and stay on the one they run"
-          echo "- **Key signature: missing.** ${msg}." >> "$GITHUB_STEP_SUMMARY"
-          if [ "$ON_MISSING" = fail ]; then
-            echo "::error::${msg}"
-            exit 1
-          fi
-          echo "::warning::${msg}. :stable still moves; follow up with a key-signed build."
+          for pair in "${IMAGE}@${DIGEST}" "${IMAGE_NVIDIA}@${DIGEST_NVIDIA}"; do
+            img="${pair%@*}"
+            d="${pair#*@}"
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '${d}' for ${img}"; exit 1; }
+            if cosign verify --key "$key" --new-bundle-format=false "$pair" > /dev/null; then
+              echo "- Key signature: present, installed systems accept \`${pair}\`" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            msg="${pair} has no signature from files/tuna/signing/tuna-os.pub: installed systems that check it refuse this image and stay on the one they run"
+            echo "- **Key signature: missing.** ${msg}." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$ON_MISSING" = fail ]; then
+              echo "::error::${msg}"
+              exit 1
+            fi
+            echo "::warning::${msg}. :stable still moves; follow up with a key-signed build."
+          done
 
       - name: Summary
         env:
@@ -118,10 +131,12 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           current=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:stable" 2>/dev/null || echo none)
+          current_nvidia=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE_NVIDIA}:stable" 2>/dev/null || echo none)
           {
             echo "## Rollback target verified"
             echo "- target: \`${SHA}\`"
-            echo "- current \`:stable\`: \`${current}\`"
+            echo "- current \`${IMAGE}:stable\`: \`${current}\`"
+            echo "- current \`${IMAGE_NVIDIA}:stable\`: \`${current_nvidia}\`"
             echo "- reason: ${REASON}"
             echo "- actor: ${GITHUB_ACTOR}"
             echo "- dry_run: \`${DRY_RUN}\`"
@@ -150,17 +165,23 @@ jobs:
         env:
           SHA: ${{ inputs.target_sha }}
           DIGEST: ${{ needs.verify.outputs.digest }}
+          DIGEST_NVIDIA: ${{ needs.verify.outputs.digest_nvidia }}
         run: |
           set -euo pipefail
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
-            || { echo "::error::bad target '${SHA}' @ '${DIGEST}'"; exit 1; }
-          for tag in stable "stable-rollback-$(date -u +%Y%m%d-%H%M)"; do
-            skopeo copy --preserve-digests --all \
-              "docker://${IMAGE}@${DIGEST}" "docker://${IMAGE}:${tag}"
-            now=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${IMAGE}:${tag}")
-            if [ "$now" != "$DIGEST" ]; then
-              echo "::error::${IMAGE}:${tag} is ${now}, expected ${DIGEST}"
-              exit 1
-            fi
-            echo "- \`${IMAGE}:${tag}\` → \`${DIGEST}\` (\`${SHA}\`)" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$DIGEST_NVIDIA" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::bad target '${SHA}' @ '${DIGEST}' / '${DIGEST_NVIDIA}'"; exit 1; }
+          date_tag="stable-rollback-$(date -u +%Y%m%d-%H%M)"
+          for pair in "${IMAGE}@${DIGEST}" "${IMAGE_NVIDIA}@${DIGEST_NVIDIA}"; do
+            img="${pair%@*}"
+            d="${pair#*@}"
+            for tag in stable "$date_tag"; do
+              skopeo copy --preserve-digests --all \
+                "docker://${img}@${d}" "docker://${img}:${tag}"
+              now=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${img}:${tag}")
+              if [ "$now" != "$d" ]; then
+                echo "::error::${img}:${tag} is ${now}, expected ${d}"
+                exit 1
+              fi
+              echo "- \`${img}:${tag}\` → \`${d}\` (\`${SHA}\`)" >> "$GITHUB_STEP_SUMMARY"
+            done
           done

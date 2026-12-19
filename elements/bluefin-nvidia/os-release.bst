@@ -11,10 +11,10 @@ depends:
   - oci/os-release.bst
 
 variables:
-  os-release-repo: dakota-nvidia
+  os-release-repo: ohio-nvidia
   (?):
   - gaming == true:
-      os-release-repo: dakota-nvidia-gaming
+      os-release-repo: ohio-nvidia-gaming
 
 public:
   bst:

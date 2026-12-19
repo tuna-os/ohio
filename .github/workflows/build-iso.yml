@@ -77,12 +77,13 @@ permissions:
 
 concurrency:
   # A call from promote-stable.yml shares the caller's github.workflow; keep
-  # its two calls (and any channel build) out of each other's way.
-  group: build-iso-${{ github.event.workflow_run.head_branch || github.head_ref || github.ref_name }}-${{ inputs.release_channel || 'testing' }}-${{ inputs.candidate_sha }}
+  # its base/NVIDIA and gate/stable calls out of each other's way.
+  group: build-iso-${{ github.event.workflow_run.head_branch || github.head_ref || github.ref_name }}-${{ inputs.release_channel || 'testing' }}-${{ inputs.candidate_sha }}-${{ inputs.payload_ref }}
   cancel-in-progress: ${{ inputs.candidate_sha == '' }}
 
 env:
   IMAGE: ghcr.io/tuna-os/ohio
+  IMAGE_NVIDIA: ghcr.io/tuna-os/ohio-nvidia
   # The publisher identity build-ohio.yml signs with (sign_final, keyless).
   PUBLISHER_IDENTITY_REGEXP: ^https://github\.com/tuna-os/ohio/\.github/workflows/build-ohio\.yml@refs/heads/testing$
 
@@ -122,8 +123,8 @@ jobs:
           fi
           case "$RELEASE_CHANNEL" in
             stable)
-              if ! [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio@sha256:[0-9a-f]{64}$ ]]; then
-                echo "::error::a stable ISO needs payload_ref pinned to an ohio digest, got '${PAYLOAD_REF}'"
+              if ! [[ "$PAYLOAD_REF" =~ ^ghcr\.io/tuna-os/ohio(-nvidia)?@sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::a stable ISO needs payload_ref pinned to an ohio or ohio-nvidia digest, got '${PAYLOAD_REF}'"
                 exit 1
               fi ;;
             '') ;;
@@ -167,14 +168,14 @@ jobs:
           [[ "$PINNED" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]]
           # Ohio's own images must carry build-ohio.yml's keyless signature;
           # a foreign candidate ref (dispatch only) is the operator's call.
-          if [[ "$PINNED" == "${IMAGE}@"* ]]; then
+          if [[ "$PINNED" == "${IMAGE}@"* || "$PINNED" == "${IMAGE_NVIDIA}@"* ]]; then
             cosign verify \
               --certificate-identity-regexp "$PUBLISHER_IDENTITY_REGEXP" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               "$PINNED" > /dev/null
             echo "Verified publisher signature on ${PINNED}"
           else
-            echo "::warning::${PINNED} is not ${IMAGE}; publisher signature not checked"
+            echo "::warning::${PINNED} is not ${IMAGE} or ${IMAGE_NVIDIA}; publisher signature not checked"
           fi
           printf '%s\n' "$PINNED" > ohio/payload_ref
           echo "- Payload: \`${PINNED}\`" >> "$GITHUB_STEP_SUMMARY"
@@ -206,19 +207,38 @@ jobs:
         id: iso
         env:
           HEAD_SHA: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.sha }}
+          INPUT_PAYLOAD_REF: ${{ inputs.payload_ref }}
+          INPUT_RELEASE_CHANNEL: ${{ inputs.release_channel }}
+          INPUT_SKIP_UPLOAD: ${{ inputs.skip_upload }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
+          PRODUCT="ohio"
+          if [[ "${INPUT_PAYLOAD_REF}" =~ ^ghcr\.io/tuna-os/ohio-nvidia(@|:|$) ]]; then
+            PRODUCT="ohio-nvidia"
+          fi
+          CHANNEL="${INPUT_RELEASE_CHANNEL:-testing}"
+          if [ -z "${INPUT_RELEASE_CHANNEL}" ] && [ "${INPUT_SKIP_UPLOAD}" = "true" ]; then
+            CHANNEL="gate"
+          fi
           DATE=$(date -u +%Y%m%d)
           SHA=$(echo "${HEAD_SHA}" | cut -c1-7)
-          echo "dated=ohio-live-${DATE}-${SHA}-${{ github.run_id }}-${{ github.run_attempt }}.iso" >> "$GITHUB_OUTPUT"
-          echo "path=output/ohio-live.iso" >> "$GITHUB_OUTPUT"
+          {
+            echo "product=${PRODUCT}"
+            echo "channel=${CHANNEL}"
+            echo "dated=${PRODUCT}-live-${CHANNEL}-${DATE}-${SHA}-${RUN_ID}-${RUN_ATTEMPT}.iso"
+            echo "path=output/ohio-live.iso"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Generate SHA256 checksum
         id: checksum
+        env:
+          ISO: ${{ steps.iso.outputs.path }}
+          DATED: ${{ steps.iso.outputs.dated }}
+          PRODUCT: ${{ steps.iso.outputs.product }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
-          DATED="${{ steps.iso.outputs.dated }}"
           sha256sum "$ISO" | sed "s|${ISO}|${DATED}|" | tee "output/${DATED}-CHECKSUM"
-          sha256sum "$ISO" | sed "s|${ISO}|ohio-live-latest.iso|" > "output/ohio-live-latest.iso-CHECKSUM"
+          sha256sum "$ISO" | sed "s|${ISO}|${PRODUCT}-live-latest.iso|" > "output/${PRODUCT}-live-latest.iso-CHECKSUM"
           echo "path=output/${DATED}-CHECKSUM" >> "$GITHUB_OUTPUT"
           echo "name=${DATED}-CHECKSUM" >> "$GITHUB_OUTPUT"
 
@@ -232,8 +252,9 @@ jobs:
       - name: Sign ISO (streamed GitHub OIDC)
         id: sign
         if: github.event_name != 'pull_request'
+        env:
+          ISO: ${{ steps.iso.outputs.path }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
           "$RUNNER_TEMP/ohio-iso-sigstore/bin/python" -m sigstore sign \
             --bundle "${ISO}.bundle" "$ISO"
           echo "bundle_path=${ISO}.bundle" >> "$GITHUB_OUTPUT"
@@ -245,9 +266,9 @@ jobs:
           # The certificate names this file even when promote-stable.yml
           # calls it; github.workflow_ref would name the caller.
           EXPECTED_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/build-iso.yml@${{ github.ref }}
+          ISO: ${{ steps.iso.outputs.path }}
+          BUNDLE: ${{ steps.sign.outputs.bundle_path }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
-          BUNDLE="${{ steps.sign.outputs.bundle_path }}"
           bash scripts/verify-iso-signature.sh "$ISO" "$BUNDLE" "$EXPECTED_IDENTITY"
           truncated=$(mktemp)
           trap 'rm -f "$truncated"' EXIT
@@ -261,8 +282,9 @@ jobs:
       - name: Boot verification (UEFI + serial)
         id: boot_verify
         timeout-minutes: 15
+        env:
+          ISO: ${{ steps.iso.outputs.path }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
           sudo apt-get install -y qemu-system-x86 ovmf socat imagemagick -qq
           EFI_CODE=""
           for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd; do
@@ -333,7 +355,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: boot-screenshot-ohio
+          name: boot-screenshot-${{ steps.iso.outputs.product }}-${{ steps.iso.outputs.channel }}
           path: screenshot.png
           if-no-files-found: warn
           retention-days: 7
@@ -342,7 +364,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: boot-serial-ohio
+          name: boot-serial-${{ steps.iso.outputs.product }}-${{ steps.iso.outputs.channel }}
           path: /tmp/serial.log
           if-no-files-found: warn
           retention-days: 7

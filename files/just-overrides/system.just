@@ -201,14 +201,17 @@ rebase-helper:
         exit 1
     fi
 
-    # The one repository Ohio publishes, and the one /etc/containers/policy.json
-    # requires Ohio's signature for. Any other ref falls to the policy's
+    # Only Ohio's own signed repositories are offered, since /etc/containers/policy.json
+    # requires Ohio's signature for them. Any other ref falls to the policy's
     # default, which checks no signature, so this helper offers nothing else.
     IMAGE="ghcr.io/tuna-os/ohio"
     # Written once per boot by ublue-booted-image.service; unprivileged
     # bootc status cannot report the booted ref.
     BOOTED_REF=""
     [[ -r /run/ublue-os/booted-image ]] && read -r BOOTED_REF < /run/ublue-os/booted-image
+    if [[ "${BOOTED_REF}" =~ ^ghcr\.io/tuna-os/ohio-nvidia(:|@|$) ]]; then
+        IMAGE="ghcr.io/tuna-os/ohio-nvidia"
+    fi
 
     CUR_STREAM=""
     if [[ "${BOOTED_REF}" =~ ^${IMAGE}:(stable|testing)$ ]]; then
