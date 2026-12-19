@@ -505,7 +505,9 @@ class VariantArtifactTests(unittest.TestCase):
 
                 screenshot_lines = [line for line in text.splitlines() if f"{screenshot_var}=" in line]
                 self.assertEqual(len(screenshot_lines), 1, workflow.name)
-                self.assertIn("${{ steps.variant.outputs.suffix }}", screenshot_lines[0], workflow.name)
+                self.assertIn("${INSTALLER_CHANNEL}${VARIANT_SUFFIX}", screenshot_lines[0], workflow.name)
+                self.assertIn("VARIANT_SUFFIX: ${{ steps.variant.outputs.suffix }}", text, workflow.name)
+                self.assertIn("INSTALLER_CHANNEL: ${{ matrix.installer_channel }}", text, workflow.name)
 
 
 if __name__ == "__main__":

@@ -385,18 +385,24 @@ jobs:
 
       - name: Write job summary
         if: always()
+        env:
+          RESULT: ${{ steps.plain_test.outcome }}
+          INSTALLER_CHANNEL: ${{ matrix.installer_channel }}
+          ISO_BYTES: ${{ steps.build.outputs.iso_size }}
+          BUILD_S: ${{ steps.build.outputs.duration }}
+          PLAIN_S: ${{ steps.plain_test.outputs.duration }}
+          SPEECH: ${{ steps.speech.outcome }}
         run: |
-          RESULT="${{ steps.plain_test.outcome }}"
           ICON=$( [ "$RESULT" = "success" ] && echo "✅" || echo "❌" )
           {
-            echo "## ${ICON} Plain Install End-to-End Test (${{ matrix.installer_channel }}) — ${RESULT}"
+            echo "## ${ICON} Plain Install End-to-End Test (${INSTALLER_CHANNEL}) — ${RESULT}"
             echo ""
             echo "| Step | Value |"
             echo "|------|-------|"
-            echo "| ISO size | $(numfmt --to=iec ${{ steps.build.outputs.iso_size }} 2>/dev/null || echo N/A) |"
-            echo "| Build time | ${{ steps.build.outputs.duration }}s |"
-            echo "| Plain test time | ${{ steps.plain_test.outputs.duration }}s |"
-            echo "| Speech proof | ${{ steps.speech.outcome }} |"
+            echo "| ISO size | $(numfmt --to=iec "$ISO_BYTES" 2>/dev/null || echo N/A) |"
+            echo "| Build time | ${BUILD_S}s |"
+            echo "| Plain test time | ${PLAIN_S}s |"
+            echo "| Speech proof | ${SPEECH} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect serial logs

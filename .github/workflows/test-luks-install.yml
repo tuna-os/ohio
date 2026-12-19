@@ -272,17 +272,22 @@ jobs:
 
       - name: Write job summary
         if: always()
+        env:
+          RESULT: ${{ steps.luks_test.outcome }}
+          INSTALLER_CHANNEL: ${{ matrix.installer_channel }}
+          ISO_BYTES: ${{ steps.build.outputs.iso_size }}
+          BUILD_S: ${{ steps.build.outputs.duration }}
+          LUKS_S: ${{ steps.luks_test.outputs.duration }}
         run: |
-          RESULT="${{ steps.luks_test.outcome }}"
           ICON=$( [ "$RESULT" = "success" ] && echo "✅" || echo "❌" )
           {
-            echo "## ${ICON} LUKS End-to-End Test (${{ matrix.installer_channel }}) — ${RESULT}"
+            echo "## ${ICON} LUKS End-to-End Test (${INSTALLER_CHANNEL}) — ${RESULT}"
             echo ""
             echo "| Step | Value |"
             echo "|------|-------|"
-            echo "| ISO size | $(numfmt --to=iec ${{ steps.build.outputs.iso_size }} 2>/dev/null || echo N/A) |"
-            echo "| Build time | ${{ steps.build.outputs.duration }}s |"
-            echo "| LUKS test time | ${{ steps.luks_test.outputs.duration }}s |"
+            echo "| ISO size | $(numfmt --to=iec "$ISO_BYTES" 2>/dev/null || echo N/A) |"
+            echo "| Build time | ${BUILD_S}s |"
+            echo "| LUKS test time | ${LUKS_S}s |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect serial logs

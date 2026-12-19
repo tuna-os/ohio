@@ -252,8 +252,9 @@ jobs:
       - name: Sign ISO (streamed GitHub OIDC)
         id: sign
         if: github.event_name != 'pull_request'
+        env:
+          ISO: ${{ steps.iso.outputs.path }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
           "$RUNNER_TEMP/ohio-iso-sigstore/bin/python" -m sigstore sign \
             --bundle "${ISO}.bundle" "$ISO"
           echo "bundle_path=${ISO}.bundle" >> "$GITHUB_OUTPUT"
@@ -265,9 +266,9 @@ jobs:
           # The certificate names this file even when promote-stable.yml
           # calls it; github.workflow_ref would name the caller.
           EXPECTED_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/build-iso.yml@${{ github.ref }}
+          ISO: ${{ steps.iso.outputs.path }}
+          BUNDLE: ${{ steps.sign.outputs.bundle_path }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
-          BUNDLE="${{ steps.sign.outputs.bundle_path }}"
           bash scripts/verify-iso-signature.sh "$ISO" "$BUNDLE" "$EXPECTED_IDENTITY"
           truncated=$(mktemp)
           trap 'rm -f "$truncated"' EXIT
@@ -281,8 +282,9 @@ jobs:
       - name: Boot verification (UEFI + serial)
         id: boot_verify
         timeout-minutes: 15
+        env:
+          ISO: ${{ steps.iso.outputs.path }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
           sudo apt-get install -y qemu-system-x86 ovmf socat imagemagick -qq
           EFI_CODE=""
           for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd; do
