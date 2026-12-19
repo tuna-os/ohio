@@ -1,0 +1,602 @@
+name: Build Ohio (Multi-Runner)
+
+# Ohio's image build, laid out as tuna-os/brussels and tuna-os/tromso build:
+# planning, core and parallel dependency chunks run in the shared reusable
+# workflow (tuna-os/bst-ci), which passes their CAS between jobs as zstd
+# tarballs on GHCR. build_final restores that CAS, builds the image and then
+# follows Dakota's own export path (`just export`, `just chunkify`,
+# `just lint`). sign_final signs the pushed digest twice: keyless cosign, and the
+# tuna-os cosign key that installed systems check through policy.json.
+#
+# Dakota's own build.yml and publish.yml need projectbluefin's remote
+# execution credentials and Secure Boot key, so Ohio disables them in the
+# repository settings rather than editing them, which keeps upstream merges
+# clean.
+#
+# The NVIDIA variant (ohio#201) follows Dakota's model: a separate image,
+# ghcr.io/tuna-os/ohio-nvidia, built in the same run as the base image from
+# oci/bluefin-nvidia.bst, in lockstep — same commit, same tags, same
+# promotion. A second multirunner invocation plans the NVIDIA closure
+# (image_name ohio-nvidia, separate cache-ohio-nvidia-* CAS tags); build_final
+# restores both CAS sets and builds both targets in one BuildStream session,
+# so the shared base is scheduled once. The signing pass is Dakota's
+# pr-image/publish-image shape: the Secure Boot key is written from the
+# OHIO_SECURE_BOOT_KEY secret, the signed-modules elements are built locally
+# with BUILD_SECURE_BOOT_SIGNING=true (never in a job that pushes), and both
+# images are composed, exported, chunkified, linted, pushed and signed
+# together. The key-write step fails closed when the secret is missing, and
+# the signing pass fails when the key does not match the Ohio certificate in
+# files/boot-keys/modules/linux-module-cert.crt (`just secure-boot-keygen`
+# makes both). Promotion and rollback (promote-stable.yml,
+# rollback-stable.yml) move both images together in lockstep.
+
+on:
+  schedule:
+    # Daily at 08:00 UTC, after Dakota's nightly. Tromso (00:30, about
+    # 6 hours) and brussels (16:00) use other slots, so the three
+    # nightlies do not share the org's runners (tuna-os/bst-ci#142).
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+    inputs:
+      push_image:
+        description: 'Push the image to GHCR'
+        type: boolean
+        default: true
+      num_chunks:
+        description: 'Number of parallel dependency chunks'
+        type: string
+        default: '10'
+
+env:
+  # Names the cache-ohio-* CAS artifacts on GHCR (the target is still
+  # Dakota's oci/bluefin.bst). It was "bluefin" until the cache-bluefin-*
+  # tarballs carried a failed sdk/glib build: a restored failed artifact
+  # stops BuildStream from pulling the good one from cache.projectbluefin.io.
+  # PUBLISH_NAME is the GHCR product name.
+  IMAGE_NAME: ohio
+  PUBLISH_NAME: ohio
+  NVIDIA_IMAGE_NAME: ohio-nvidia
+  IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}
+  BST_TARGET: oci/bluefin.bst
+  NVIDIA_BST_TARGET: oci/bluefin-nvidia.bst
+  BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A build takes hours; queue rather than cancel (brussels #66).
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  multirunner:
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@d41f96a2c4a1d52b4b96f88b9c9d75c51a407e74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: ohio
+      bst_target: oci/bluefin.bst
+      # gnome-build-meta requires BuildStream >= 2.8. Keep this in sync with
+      # BST2_IMAGE above: bst-ci's default is still BuildStream 2.7.
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+      num_chunks: ${{ inputs.num_chunks || '10' }}
+      core_split: "200"
+      # The shared spine that several chunks would each rebuild otherwise
+      # (brussels' measurements): building it in core puts it in the CAS
+      # every chunk restores. Only elements in Ohio's graph are named, since
+      # naming one builds its whole closure.
+      extra_core_targets: >-
+        freedesktop-sdk.bst:components/llvm.bst
+        freedesktop-sdk.bst:components/rust.bst
+        freedesktop-sdk.bst:extensions/mesa/llvm.bst
+        gnome-build-meta.bst:sdk/mozjs.bst
+        freedesktop-sdk.bst:components/cargo-c.bst
+        gnome-build-meta.bst:sdk/glycin.bst
+      core_budget_minutes: "300"
+      soft_core_budget: true
+      soft_chunk_budget: true
+      # Leave core's CAS objects out of each chunk archive. build_final
+      # restores core first, then the chunks, so the cache is the same, but
+      # it no longer downloads core again inside every chunk tarball
+      # (run 47541377923: chunk0 alone wrote 782k objects in 6 minutes;
+      # the restore took 46 of the final job's 79 minutes). tuna-os/bst-ci#152.
+      delta_chunk_archives: true
+      # Start the part of each chunk that needs nothing from core beside
+      # core (bst-ci#160): the kernel waited 109 min for core on run
+      # 48148720021 though a remote had all it needed.
+      early_chunks: true
+      # Push each CAS archive as 8 layers that restore in parallel: one
+      # stream reached 58 MB/s, eight 220 MB/s (bst-ci#152). The restore in
+      # scripts/cas-restore-stream.sh reads them at the same bst-ci commit.
+      cas_shards: '8'
+      # Plan only the elements that no remote cache in buildstream-ci.conf
+      # has. Ohio's estimate (run 47568039440) found 1,136 of 1,206 on the
+      # public caches, so core gets the other 70 and no chunk runs, where
+      # before every job pulled and archived the cached elements again.
+      # Run 47595689777 shows the cost: build_final spent 1 h 42 min
+      # restoring ten chunk archives one by one and filled the disk.
+      # tuna-os/bst-ci#154, step 3 of tuna-os/bst-ci#152.
+      plan_from_remotes: true
+      # With few elements left, round_robin put all 86 in core, which built
+      # them on one runner for 167 min (run 47607752294). single_owner gives
+      # core only what two chunks share and spreads the rest out
+      # (tuna-os/bst-ci#155).
+      plan_strategy: single_owner
+      # tuna-os/bst-ci#187: keep each planned element as its own GHCR
+      # artifact (bst-cache-<image>:<key>), so build_final pulls only what
+      # it needs instead of every stage archive (brussels #414: final job
+      # 57 -> 36 min).
+      element_cache: true
+      # tuna-os/bst-ci#152 step 2 (experiment, ohio#302): leave artifacts
+      # the public remotes already have out of the core and chunk CAS
+      # archives, so build_final pulls them from cache.projectbluefin.io
+      # on demand instead of restoring them. Draft only; do not merge.
+      # Enabled on the base invocation only, so the experiment changes a
+      # single variable against baseline run 49053576648.
+      prune_public_cached: true
+
+  # The NVIDIA closure, planned the same way under its own cache namespace
+  # (cache-ohio-nvidia-*). The two invocations run in parallel and share
+  # nothing but the public remote caches, so the shared base elements come
+  # from cache.projectbluefin.io in both and only the NVIDIA-specific
+  # elements (driver, modules) are extra work. build_final restores both
+  # CAS sets and builds both targets in one session.
+  multirunner-nvidia:
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@d41f96a2c4a1d52b4b96f88b9c9d75c51a407e74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: ohio-nvidia
+      bst_target: oci/bluefin-nvidia.bst
+      # gnome-build-meta requires BuildStream >= 2.8. Keep this in sync with
+      # BST2_IMAGE above: bst-ci's default is still BuildStream 2.7.
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+      num_chunks: ${{ inputs.num_chunks || '10' }}
+      core_split: "200"
+      # Same shared spine as the base invocation: the NVIDIA closure shares
+      # these elements, so building them in core puts them in the CAS every
+      # chunk restores.
+      extra_core_targets: >-
+        freedesktop-sdk.bst:components/llvm.bst
+        freedesktop-sdk.bst:components/rust.bst
+        freedesktop-sdk.bst:extensions/mesa/llvm.bst
+        gnome-build-meta.bst:sdk/mozjs.bst
+        freedesktop-sdk.bst:components/cargo-c.bst
+        gnome-build-meta.bst:sdk/glycin.bst
+      core_budget_minutes: "300"
+      soft_core_budget: true
+      soft_chunk_budget: true
+      delta_chunk_archives: true
+      early_chunks: true
+      cas_shards: '8'
+      plan_from_remotes: true
+      plan_strategy: single_owner
+      element_cache: true
+
+  build_final:
+    needs: [multirunner, multirunner-nvidia]
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      digest_nvidia: ${{ steps.push.outputs.digest_nvidia }}
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # tuna-os/bst-ci#187: the per-element cache first, for each variant.
+      # A variant whose planned elements all pull needs no stage archives.
+      # The elements this job builds itself (bst-ci#197: single_owner's
+      # peeled sinks, such as oci/bluefin-base.bst) don't count as missing.
+      - name: Pull the element cache
+        id: element_cache
+        env:
+          ELEMENT_KEYS: ${{ needs.multirunner.outputs.element_keys }}
+          ELEMENT_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.element_keys }}
+          FINAL_KEYS: ${{ needs.multirunner.outputs.final_element_keys }}
+          FINAL_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.final_element_keys }}
+        run: |
+          set -euo pipefail
+          BST_CI_COMMIT=$(sed -n 's/^BST_CI_COMMIT=//p' scripts/cas-restore-stream.sh)
+          dir="${HOME}/.cache/bst-ci/restore-${BST_CI_COMMIT}"
+          if [ ! -f "$dir/scripts/element_cache.py" ]; then
+            rm -rf "$dir"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 https://github.com/tuna-os/bst-ci "$BST_CI_COMMIT"
+            git -C "$dir" checkout -q FETCH_HEAD
+          fi
+          echo "script=$dir/scripts/element_cache.py" >> "$GITHUB_OUTPUT"
+          mkdir -p ~/.cache/buildstream
+          for variant in base nvidia; do
+            if [ "$variant" = base ]; then
+              KEYS="$ELEMENT_KEYS"; FINAL="$FINAL_KEYS"; NAME="$IMAGE_NAME"
+            else
+              KEYS="$ELEMENT_KEYS_NVIDIA"; FINAL="$FINAL_KEYS_NVIDIA"; NAME="$NVIDIA_IMAGE_NAME"
+            fi
+            if [ -z "$KEYS" ]; then echo "no element keys for ${variant}"; continue; fi
+            tr ' ' '\n' <<<"$KEYS" > "$RUNNER_TEMP/plan-keys-${variant}.txt"
+            base=$(python3 "$dir/scripts/element_cache.py" ref "$GITHUB_REPOSITORY" "$NAME" "")
+            echo "base_${variant}=$base" >> "$GITHUB_OUTPUT"
+            python3 "$dir/scripts/element_cache.py" pull ~/.cache/buildstream "$base" \
+              --plan-keys "$RUNNER_TEMP/plan-keys-${variant}.txt" --missing "$RUNNER_TEMP/missing-${variant}.txt"
+            tr ' ' '\n' <<<"$FINAL" | sed -n 's/^[^=]*=//p' > "$RUNNER_TEMP/final-keys-${variant}.txt"
+            grep -vxF -f "$RUNNER_TEMP/final-keys-${variant}.txt" "$RUNNER_TEMP/missing-${variant}.txt" \
+              > "$RUNNER_TEMP/needed-${variant}.txt" || true
+            echo "${variant}: $(wc -l < "$RUNNER_TEMP/needed-${variant}.txt") missing that a build job makes:"
+            grep -F -f "$RUNNER_TEMP/needed-${variant}.txt" "$RUNNER_TEMP/plan-keys-${variant}.txt" | cut -d= -f1 || true
+            if [ ! -s "$RUNNER_TEMP/needed-${variant}.txt" ]; then
+              echo "complete_${variant}=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          df -h /; du -sh ~/.cache/buildstream
+
+      - name: Restore the core and chunk CAS
+        env:
+          COMPLETE_BASE: ${{ steps.element_cache.outputs.complete_base }}
+          COMPLETE_NVIDIA: ${{ steps.element_cache.outputs.complete_nvidia }}
+          MATRIX_KEYS: ${{ needs.multirunner.outputs.matrix_keys }}
+          CACHE_KEYS: ${{ needs.multirunner.outputs.cache_keys }}
+          # The core archive's tag: its cache key when an earlier run built
+          # the same core and this run skipped it (bst-ci#168), else latest.
+          CORE_TAG: ${{ needs.multirunner.outputs.core_tag || 'latest' }}
+          MATRIX_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.matrix_keys }}
+          CACHE_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.cache_keys }}
+          CORE_TAG_NVIDIA: ${{ needs.multirunner-nvidia.outputs.core_tag || 'latest' }}
+        run: |
+          mkdir -p ~/.cache/buildstream
+          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          # Restore both variants' CAS into the one local cache build_final
+          # builds from: the base namespace, then the NVIDIA namespace.
+          for variant in base nvidia; do
+            if { [ "$variant" = base ] && [ "$COMPLETE_BASE" = true ]; } \
+               || { [ "$variant" = nvidia ] && [ "$COMPLETE_NVIDIA" = true ]; }; then
+              echo "element cache has every planned ${variant} element; no stage archives"
+              continue
+            fi
+            if [ "$variant" = base ]; then
+              BASE="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}"
+              KEYS="$MATRIX_KEYS"
+              CACHE="$CACHE_KEYS"
+              TAG="$CORE_TAG"
+            else
+              BASE="ghcr.io/${REPO_LOWER}/cache-${NVIDIA_IMAGE_NAME}"
+              KEYS="$MATRIX_KEYS_NVIDIA"
+              CACHE="$CACHE_KEYS_NVIDIA"
+              TAG="$CORE_TAG_NVIDIA"
+            fi
+            scripts/cas-restore-stream.sh "${BASE}-core:${TAG}" \
+              || echo "::warning::core CAS unavailable for ${variant}; build_final rebuilds it"
+            echo "$KEYS" | jq -r '.[]' | while read -r chunk; do
+              CACHE_KEY=$(echo "$CACHE" | jq -r --arg c "$chunk" '.[$c] // empty')
+              if { [ -n "$CACHE_KEY" ] && scripts/cas-restore-stream.sh "${BASE}-${chunk}:${CACHE_KEY}"; } \
+                 || scripts/cas-restore-stream.sh "${BASE}-${chunk}:latest"; then
+                :
+              else
+                echo "::warning::no CAS for ${variant} ${chunk}; build_final rebuilds it"
+              fi
+              df -h /
+            done
+          done
+
+      # Push the planned elements the cache does not have yet, mostly ones
+      # from stages that GHCR already had, so no job built them this run.
+      # This runs before the Secure Boot key is written, so nothing pushed
+      # can come from a build that had the key (tuna-os/bst-ci#187).
+      - name: Fill the element cache
+        if: steps.element_cache.outputs.script != '' && github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          SCRIPT: ${{ steps.element_cache.outputs.script }}
+          BASE_BASE: ${{ steps.element_cache.outputs.base_base }}
+          BASE_NVIDIA: ${{ steps.element_cache.outputs.base_nvidia }}
+        run: |
+          for variant in base nvidia; do
+            if [ "$variant" = base ]; then REF="$BASE_BASE"; else REF="$BASE_NVIDIA"; fi
+            KEYS="$RUNNER_TEMP/plan-keys-${variant}.txt"
+            if [ -z "$REF" ] || [ ! -s "$KEYS" ]; then continue; fi
+            python3 "$SCRIPT" push ~/.cache/buildstream "$REF" --plan-keys "$KEYS" --own-keys "$KEYS" \
+              || echo "::warning::element cache fill failed for ${variant}"
+          done
+
+      - name: Capture build timestamp
+        id: timestamp
+        run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # The Secure Boot key is a BuildStream local source, so this pass must
+      # stay local and push-free like Dakota's publish: build_final's
+      # buildstream-ci.conf pushes to no remote and runs no remote
+      # execution. Never sign in the multirunner jobs, which push their CAS.
+      # The step fails closed when the OHIO_SECURE_BOOT_KEY secret is
+      # missing. The secret must match the Ohio certificate in
+      # files/boot-keys/modules/linux-module-cert.crt, or the signing pass
+      # fails on the key/cert check in files/boot-keys/sign.sh.
+      - name: Write Secure Boot signing key
+        env:
+          OHIO_SECURE_BOOT_KEY: ${{ secrets.OHIO_SECURE_BOOT_KEY }}
+        run: |
+          if [ -z "$OHIO_SECURE_BOOT_KEY" ]; then
+            echo "::error::OHIO_SECURE_BOOT_KEY is not configured"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$OHIO_SECURE_BOOT_KEY" > files/boot-keys/private/secure-boot.key
+
+      # The whole Secure Boot chain for both images' kernels, with no
+      # fallback: an image is never published with any of it unsigned or
+      # missing. The key stays until export: the signed elements' cache
+      # keys include it, so checkout cannot find their artifacts without it.
+      - name: Sign the Secure Boot chain
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          BUILD_SECURE_BOOT_SIGNING: 'true'
+        run: >-
+          just bst build bluefin/secure-boot.bst bluefin/signed-modules.bst
+          bluefin-nvidia/nvidia-signed-modules.bst
+
+      - name: Build the images
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          FINAL_TARGET: ${{ needs.multirunner.outputs.final_target }}
+          FINAL_TARGET_NVIDIA: ${{ needs.multirunner-nvidia.outputs.final_target }}
+          # Compose both images against the signed modules built above.
+          BUILD_SECURE_BOOT_SIGNING: 'true'
+        run: |
+          mkdir -p logs
+          timeout 300m just bst --log-file /src/logs/build-final.log build "${FINAL_TARGET:-$BST_TARGET}" "${FINAL_TARGET_NVIDIA:-$NVIDIA_BST_TARGET}"
+
+      - name: Export the OCI images
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
+          # Check out the signed images built above: without the option,
+          # oci/bluefin*.bst resolve to the unsigned cache keys, which this
+          # job never built.
+          BUILD_SECURE_BOOT_SIGNING: 'true'
+          OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
+          OCI_IMAGE_REVISION: ${{ github.sha }}
+          OCI_IMAGE_VERSION: testing
+        run: |
+          df -h /
+          # Export the default image first without dropping the cache: the
+          # NVIDIA export still needs it for its checkout. Drop the cache on
+          # the second export, before podman copies the layers twice.
+          just export default
+          # The first export's sudo podman leaves a root-owned crun cache in
+          # the runner's /run/user/<uid>/crun, and the rootless podman that
+          # runs bst for the second checkout cannot open it (run 49490432216).
+          sudo rm -rf "/run/user/$(id -u)/crun"
+          EXPORT_DROP_BST_CACHE=1 just export nvidia
+          df -h /
+
+      - name: Remove Secure Boot signing key
+        if: always()
+        run: rm -f files/boot-keys/private/secure-boot.key
+
+      # The export already dropped the cache; this keeps chunkify safe if it
+      # ever does not.
+      - name: Free the BuildStream cache
+        run: |
+          sudo rm -rf "${HOME}/.cache/buildstream"
+          sudo podman image prune -f >/dev/null || true
+          df -h /
+
+      - name: Chunkify and lint
+        run: |
+          # Both images, one at a time: chunkify reads the ownership manifest
+          # bound to each image's ID, and lint runs against each image name.
+          for slot in default nvidia; do
+            if [ "$slot" = default ]; then NAME="${PUBLISH_NAME}"; else NAME="${NVIDIA_IMAGE_NAME}"; fi
+            just chunkify "localhost/${NAME}:latest"
+            sudo podman image prune -f >/dev/null || true
+            BUILD_IMAGE_NAME="$NAME" just lint
+          done
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: final-logs-${{ env.PUBLISH_NAME }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # Keep the (event_name != 'workflow_dispatch' || inputs.push_image)
+      # form: `inputs.push_image != false` is false on a schedule (brussels #213).
+      - name: Login to GHCR (podman)
+        if: ${{ github.ref == 'refs/heads/testing' && (github.event_name != 'workflow_dispatch' || inputs.push_image) }}
+        run: echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push to GHCR
+        id: push
+        if: ${{ github.ref == 'refs/heads/testing' && (github.event_name != 'workflow_dispatch' || inputs.push_image) }}
+        run: |
+          set -euo pipefail
+          DATE_TAG=$(date -u +%Y%m%d)
+          # Dakota's streams: testing is the daily build (also :latest).
+          # :nightly and :nightly-YYYYMMDD match the tag set tromso publishes.
+          TAGS="testing testing-${DATE_TAG} latest nightly nightly-${DATE_TAG} ${GITHUB_SHA}"
+          # Push once per image, then add the other tags on the registry by
+          # copying that manifest by digest. Each podman push recompresses
+          # with zstd and the output differs, so pushing per tag gave every
+          # tag its own digest (run 46972032176). Both images move together:
+          # a failed NVIDIA push fails the job, so :testing never holds a
+          # base without its lockstep variant.
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          for slot in default nvidia; do
+            if [ "$slot" = default ]; then NAME="${PUBLISH_NAME}"; else NAME="${NVIDIA_IMAGE_NAME}"; fi
+            digestfile="${RUNNER_TEMP}/push-digest-${slot}"
+            first=${TAGS%% *}
+            sudo podman tag "localhost/${NAME}:latest" "${IMAGE_REGISTRY}/${NAME}:${first}"
+            pushed=false
+            for i in 1 2 3; do
+              if sudo podman push --compression-format=zstd --digestfile "$digestfile" \
+                   "${IMAGE_REGISTRY}/${NAME}:${first}"; then
+                pushed=true
+                break
+              fi
+              echo "Retry $i..."; sleep 5
+            done
+            [ "$pushed" = true ] || { echo "::error::push of ${NAME}:${first} failed three times"; exit 1; }
+            digest=$(sudo cat "$digestfile")
+            for tag in ${TAGS#* }; do
+              copied=false
+              for i in 1 2 3; do
+                if sudo skopeo copy --preserve-digests \
+                     "docker://${IMAGE_REGISTRY}/${NAME}@${digest}" \
+                     "docker://${IMAGE_REGISTRY}/${NAME}:${tag}"; then
+                  copied=true
+                  break
+                fi
+                echo "Retry $i..."; sleep 5
+              done
+              [ "$copied" = true ] || { echo "::error::tagging ${NAME}:${tag} failed three times"; exit 1; }
+              tag_digest=$(sudo skopeo inspect --raw "docker://${IMAGE_REGISTRY}/${NAME}:${tag}" | sha256sum | cut -d' ' -f1)
+              if [ "sha256:${tag_digest}" != "$digest" ]; then
+                echo "::error::tag ${NAME}:${tag} is sha256:${tag_digest}, ${first} is ${digest}"
+                exit 1
+              fi
+            done
+            if [ "$slot" = default ]; then
+              echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+            else
+              echo "digest_nvidia=${digest}" >> "$GITHUB_OUTPUT"
+            fi
+            echo "- \`${IMAGE_REGISTRY}/${NAME}@${digest}\` (${TAGS})" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      # A dispatch from any other branch pushes only a branch tag, so a PR's
+      # image can go through the install e2e (test-plain-install.yml with
+      # payload_ref) before it merges. It is not signed and never moves
+      # testing, latest or stable.
+      - name: Push the branch image to GHCR
+        id: push_branch
+        if: ${{ github.ref != 'refs/heads/testing' && github.event_name == 'workflow_dispatch' && inputs.push_image }}
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          slug=$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-100)
+          tag="branch-${slug}"
+          ref="${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}"
+          echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          sudo podman tag "localhost/${PUBLISH_NAME}:latest" "$ref"
+          digestfile="${RUNNER_TEMP}/push-branch-digest"
+          for i in 1 2 3; do
+            sudo podman push --compression-format=zstd --digestfile "$digestfile" "$ref" && break
+            [ "$i" = 3 ] && { echo "::error::push of ${ref} failed three times"; exit 1; }
+            echo "Retry $i..."; sleep 5
+          done
+          digest=$(sudo cat "$digestfile")
+          echo "- \`${IMAGE_REGISTRY}/${PUBLISH_NAME}:${tag}@${digest}\` (branch image, unsigned)" >> "$GITHUB_STEP_SUMMARY"
+
+  sign_final:
+    needs: build_final
+    if: ${{ !cancelled() && needs.build_final.result == 'success' && needs.build_final.outputs.digest != '' && needs.build_final.outputs.digest_nvidia != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      packages: write
+      id-token: write
+    steps:
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the images (cosign keyless)
+        env:
+          IMAGE_DIGEST: ${{ needs.build_final.outputs.digest }}
+          IMAGE_DIGEST_NVIDIA: ${{ needs.build_final.outputs.digest_nvidia }}
+        run: |
+          set -euo pipefail
+          for pair in "base:${IMAGE_DIGEST}" "nvidia:${IMAGE_DIGEST_NVIDIA}"; do
+            slot="${pair%%:*}"
+            digest="${pair#*:}"
+            if [ "$slot" = base ]; then NAME="${PUBLISH_NAME}"; else NAME="${NVIDIA_IMAGE_NAME}"; fi
+            ref="${IMAGE_REGISTRY}/${NAME}@${digest}"
+            [[ "$ref" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
+              || { echo "::error::not a digest reference: ${ref}"; exit 1; }
+            for i in 1 2 3; do
+              cosign sign --yes "$ref" && break
+              [ "$i" = 3 ] && { echo "::error::cannot sign ${ref}"; exit 1; }
+              sleep 20
+            done
+            cosign verify "$ref" \
+              --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          done
+
+      # Installed systems check this signature: policy.json requires
+      # ghcr.io/tuna-os/ohio to be signed by files/tuna/signing/tuna-os.pub,
+      # read through registries.d/tuna-os.yaml (use-sigstore-attachments), so
+      # it is written as the legacy sha256-<digest>.sig attachment.
+      - name: Check out the public key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: files/tuna/signing
+          sparse-checkout-cone-mode: false
+
+      - name: Sign the images (cosign key, checked by policy.json)
+        env:
+          IMAGE_DIGEST: ${{ needs.build_final.outputs.digest }}
+          IMAGE_DIGEST_NVIDIA: ${{ needs.build_final.outputs.digest_nvidia }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$COSIGN_PRIVATE_KEY" ] || { echo "::error::COSIGN_PRIVATE_KEY is not set"; exit 1; }
+          for pair in "base:${IMAGE_DIGEST}" "nvidia:${IMAGE_DIGEST_NVIDIA}"; do
+            slot="${pair%%:*}"
+            digest="${pair#*:}"
+            if [ "$slot" = base ]; then NAME="${PUBLISH_NAME}"; else NAME="${NVIDIA_IMAGE_NAME}"; fi
+            ref="${IMAGE_REGISTRY}/${NAME}@${digest}"
+            [[ "$ref" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
+              || { echo "::error::not a digest reference: ${ref}"; exit 1; }
+            for i in 1 2 3; do
+              cosign sign --yes --key env://COSIGN_PRIVATE_KEY \
+                --new-bundle-format=false --use-signing-config=false "$ref" && break
+              [ "$i" = 3 ] && { echo "::error::cannot sign ${ref} with the key"; exit 1; }
+              sleep 20
+            done
+            # The key installed systems hold must verify what was just pushed.
+            # --new-bundle-format=false reads the legacy .sig attachment written
+            # above. Without it cosign 3 reads the keyless bundle from the step
+            # before and fails: "expected key signature, not certificate"
+            # (run 47675363937).
+            cosign verify --key files/tuna/signing/tuna-os.pub --new-bundle-format=false "$ref" > /dev/null
+          done
