@@ -208,16 +208,25 @@ jobs:
         env:
           HEAD_SHA: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.sha }}
           INPUT_PAYLOAD_REF: ${{ inputs.payload_ref }}
+          INPUT_RELEASE_CHANNEL: ${{ inputs.release_channel }}
+          INPUT_SKIP_UPLOAD: ${{ inputs.skip_upload }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           PRODUCT="ohio"
           if [[ "${INPUT_PAYLOAD_REF}" =~ ^ghcr\.io/tuna-os/ohio-nvidia(@|:|$) ]]; then
             PRODUCT="ohio-nvidia"
           fi
+          CHANNEL="${INPUT_RELEASE_CHANNEL:-testing}"
+          if [ -z "${INPUT_RELEASE_CHANNEL}" ] && [ "${INPUT_SKIP_UPLOAD}" = "true" ]; then
+            CHANNEL="gate"
+          fi
           DATE=$(date -u +%Y%m%d)
           SHA=$(echo "${HEAD_SHA}" | cut -c1-7)
           {
             echo "product=${PRODUCT}"
-            echo "dated=${PRODUCT}-live-${DATE}-${SHA}-${{ github.run_id }}-${{ github.run_attempt }}.iso"
+            echo "channel=${CHANNEL}"
+            echo "dated=${PRODUCT}-live-${CHANNEL}-${DATE}-${SHA}-${RUN_ID}-${RUN_ATTEMPT}.iso"
             echo "path=output/ohio-live.iso"
           } >> "$GITHUB_OUTPUT"
 
@@ -343,7 +352,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: boot-screenshot-${{ steps.iso.outputs.product }}
+          name: boot-screenshot-${{ steps.iso.outputs.product }}-${{ steps.iso.outputs.channel }}
           path: screenshot.png
           if-no-files-found: warn
           retention-days: 7
@@ -352,7 +361,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: boot-serial-${{ steps.iso.outputs.product }}
+          name: boot-serial-${{ steps.iso.outputs.product }}-${{ steps.iso.outputs.channel }}
           path: /tmp/serial.log
           if-no-files-found: warn
           retention-days: 7

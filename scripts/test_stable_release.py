@@ -7,6 +7,7 @@ that log their calls. Nothing reaches a registry or GitHub.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
 PROMOTE = WORKFLOWS / "promote-stable.yml"
 ROLLBACK = WORKFLOWS / "rollback-stable.yml"
+BUILD_ISO = WORKFLOWS / "build-iso.yml"
+PLAIN_E2E = WORKFLOWS / "test-plain-install.yml"
+LUKS_E2E = WORKFLOWS / "test-luks-install.yml"
 IMAGE = "ghcr.io/tuna-os/ohio"
 IMAGE_NVIDIA = "ghcr.io/tuna-os/ohio-nvidia"
 IDENTITY = "https://github.com/tuna-os/ohio/.github/workflows/build-ohio.yml@refs/heads/testing"
@@ -377,7 +381,131 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn(f"--certificate-identity {IDENTITY} \\\n  {IMAGE}:stable", policy)
         iso_identity = IDENTITY.replace("build-ohio.yml", "build-iso.yml")
         self.assertIn(f"--certificate-identity {iso_identity} ", policy)
-        self.assertIn("build-iso.yml@${{ github.ref }}", (WORKFLOWS / "build-iso.yml").read_text())
+        self.assertIn("build-iso.yml@${{ github.ref }}", BUILD_ISO.read_text())
+
+
+def upload_artifact_names(text):
+    return re.findall(
+        r"uses:\s*actions/upload-artifact@[^\n]+\n(?:[ \t]+(?!- name:)[^\n]*\n)*?[ \t]+name:\s*([^\n]+)",
+        text,
+    )
+
+
+def run_step_script(workflow, name, **env):
+    script = step_script(workflow.read_text(), name)
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "output"
+        output.touch()
+        full_env = dict(os.environ, **env, GITHUB_OUTPUT=str(output))
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
+                                cwd=directory, env=full_env,
+                                capture_output=True, text=True, timeout=30)
+        parsed = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
+        return result, parsed
+
+
+@unittest.skipUnless(shutil.which("bash"), "bash is required to exercise workflow steps")
+class VariantArtifactTests(unittest.TestCase):
+    def test_promote_stable_build_iso_calls_do_not_collide_on_artifacts(self):
+        promote_text = PROMOTE.read_text()
+        iso_text = BUILD_ISO.read_text()
+        templates = upload_artifact_names(iso_text)
+        self.assertEqual(len(templates), 5, templates)
+        self.assertIn("${{ inputs.release_channel || 'testing' }}", iso_text)
+        self.assertIn("${{ inputs.payload_ref }}", iso_text)
+
+        calls = [
+            ("iso", f"{IMAGE}@{DIGEST}", "", "true", "ohio", "gate"),
+            ("iso-nvidia", f"{IMAGE_NVIDIA}@{NVIDIA_DIGEST}", "", "true", "ohio-nvidia", "gate"),
+            ("stable-iso", f"{IMAGE}@{DIGEST}", "stable", "false", "ohio", "stable"),
+            ("stable-iso-nvidia", f"{IMAGE_NVIDIA}@{NVIDIA_DIGEST}", "stable", "false", "ohio-nvidia", "stable"),
+        ]
+        # Pin caller wiring in promote-stable.yml for all 4 build-iso.yml calls.
+        for job, ref, channel, skip_upload, *_ in calls:
+            block = promote_text.split(f"\n  {job}:\n", 1)[1].split("\n\n", 1)[0]
+            expected_ref = ("ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}"
+                            if "nvidia" not in job
+                            else "ghcr.io/tuna-os/ohio-nvidia@${{ needs.candidate.outputs.digest_nvidia }}")
+            self.assertIn(f"payload_ref: {expected_ref}", block, job)
+            self.assertIn(f"skip_upload: {skip_upload}", block, job)
+            if channel:
+                self.assertIn(f"release_channel: {channel}", block, job)
+            else:
+                self.assertNotIn("release_channel:", block, job)
+
+        uploaded = []
+        for job, ref, channel, skip_upload, product, expected_channel in calls:
+            with self.subTest(job=job):
+                result, outputs = run_step_script(
+                    BUILD_ISO, "Compute ISO name",
+                    HEAD_SHA=SHA,
+                    INPUT_PAYLOAD_REF=ref,
+                    INPUT_RELEASE_CHANNEL=channel,
+                    INPUT_SKIP_UPLOAD=skip_upload,
+                    RUN_ID="123456",
+                    RUN_ATTEMPT="1",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(outputs["product"], product)
+                self.assertEqual(outputs.get("channel"), expected_channel)
+                self.assertIn(f"{product}-live-{expected_channel}-", outputs["dated"])
+                for tmpl in templates:
+                    name = tmpl.strip()
+                    for key, val in outputs.items():
+                        name = name.replace(f"${{{{ steps.iso.outputs.{key} }}}}", val)
+                    self.assertNotIn("${{", name, f"unresolved template in {tmpl}: {name}")
+                    uploaded.append((job, name))
+
+        names = [name for _, name in uploaded]
+        self.assertEqual(len(names), len(set(names)), f"duplicate artifact names across promote-stable: {uploaded}")
+
+        # Standalone testing build (workflow_run / push on testing) defaults to channel=testing.
+        result, outputs = run_step_script(
+            BUILD_ISO, "Compute ISO name",
+            HEAD_SHA=SHA,
+            INPUT_PAYLOAD_REF="",
+            INPUT_RELEASE_CHANNEL="",
+            INPUT_SKIP_UPLOAD="",
+            RUN_ID="123456",
+            RUN_ATTEMPT="1",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outputs["product"], "ohio")
+        self.assertEqual(outputs.get("channel"), "testing")
+
+    def test_install_workflows_separate_ohio_and_nvidia_variants(self):
+        cases = [
+            ("", ""),
+            (f"{IMAGE}:testing", ""),
+            (f"{IMAGE}@{DIGEST}", ""),
+            (f"{IMAGE_NVIDIA}:testing", "-nvidia"),
+            (f"{IMAGE_NVIDIA}@{NVIDIA_DIGEST}", "-nvidia"),
+            (IMAGE_NVIDIA, "-nvidia"),
+            (f"{IMAGE_NVIDIA}x:testing", ""),
+        ]
+        for workflow, expected_artifacts, screenshot_var in (
+            (PLAIN_E2E, 4, "PATH_IN_REPO"),
+            (LUKS_E2E, 2, "path_in_repo"),
+        ):
+            text = workflow.read_text()
+            with self.subTest(workflow=workflow.name):
+                self.assertIn("${{ inputs.payload_ref }}", text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0])
+                for ref, expected_suffix in cases:
+                    result, outputs = run_step_script(workflow, "Determine variant", PAYLOAD_REF=ref)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(outputs.get("suffix"), expected_suffix, (workflow.name, ref))
+
+                templates = upload_artifact_names(text)
+                self.assertEqual(len(templates), expected_artifacts, (workflow.name, templates))
+                base_names = [t.replace("${{ matrix.installer_channel }}", "stable").replace("${{ steps.variant.outputs.suffix }}", "") for t in templates]
+                nvidia_names = [t.replace("${{ matrix.installer_channel }}", "stable").replace("${{ steps.variant.outputs.suffix }}", "-nvidia") for t in templates]
+                for tmpl in templates:
+                    self.assertIn("${{ steps.variant.outputs.suffix }}", tmpl, workflow.name)
+                self.assertEqual(len(set(base_names + nvidia_names)), 2 * expected_artifacts)
+
+                screenshot_lines = [line for line in text.splitlines() if f"{screenshot_var}=" in line]
+                self.assertEqual(len(screenshot_lines), 1, workflow.name)
+                self.assertIn("${{ steps.variant.outputs.suffix }}", screenshot_lines[0], workflow.name)
 
 
 if __name__ == "__main__":
