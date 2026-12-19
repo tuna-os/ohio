@@ -42,7 +42,9 @@ SESSION_DIRS = (
     Path("etc/X11/sessions"),
 )
 SECTION_RE = re.compile(r"^\s*\[([^]]+)\]\s*(?:[#;].*)?$")
-FALLBACK_RE = re.compile(r"^(\s*FallbackSession\s*=\s*)([^#;\s]*)(\s*(?:[#;].*)?)$")
+FALLBACK_RE = re.compile(
+    r"^(\s*+FallbackSession\s*+=\s*+)([^#;\s]*+)(\s*+(?:[#;].*)?)$"
+)
 
 
 def log(message: str) -> None:
