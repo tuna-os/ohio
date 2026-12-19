@@ -506,3 +506,18 @@ jobs:
           path: output/initial-setup.png
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Make serial logs readable
+        if: always()
+        run: sudo chmod a+r /tmp/ohio-qemu-plain-*.log 2>/dev/null || true
+
+      - name: Upload serial logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: initial-setup-proof-serial-logs
+          path: |
+            /tmp/ohio-qemu-plain-live-serial.log
+            /tmp/ohio-qemu-plain-installed-serial.log
+          if-no-files-found: ignore
+          retention-days: 14

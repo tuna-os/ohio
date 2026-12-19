@@ -551,7 +551,7 @@ plain-test-qemu target installer_channel="stable":
         done
         echo "screendump ${INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm}" \
             | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
-        sudo grep -aE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" || true
+        sudo grep -a -A20 -E 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" || true
         sudo grep -aq OHIO_INITIAL_SETUP_OK "$LOG"
     fi
 

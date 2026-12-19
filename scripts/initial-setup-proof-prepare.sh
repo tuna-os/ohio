@@ -25,7 +25,7 @@ for etc in "${etcs[@]}"; do
     cat > "$etc/ohio-e2e/initial-setup-proof.sh" <<'PROOF'
 #!/usr/bin/bash
 for _ in $(seq 1 300); do
-    if pgrep -f gnome-initial-setup >/dev/null; then
+    if pgrep -f '/gnome-initial-setup( |$)' >/dev/null; then
         echo OHIO_INITIAL_SETUP_OK > /dev/ttyS0
         exit 0
     fi
