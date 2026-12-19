@@ -34,11 +34,17 @@ sudo bootc switch ghcr.io/tuna-os/ohio:stable
 
 Use `:testing` for the daily build.
 
-**NVIDIA GPUs:** `ghcr.io/tuna-os/ohio` is the non-NVIDIA image (AMD, Intel, and Nouveau). If you are switching from an NVIDIA image (such as `ghcr.io/projectbluefin/dakota-nvidia`) and want to keep the proprietary NVIDIA driver stack (open kernel modules for Turing+ GPUs: GTX 16xx, RTX 20xx–50xx), switch to `ghcr.io/tuna-os/ohio-nvidia:testing` instead — `:stable` promotion for `ohio-nvidia` is not wired yet (tracked in [#201](https://github.com/tuna-os/ohio/issues/201)):
+**NVIDIA GPUs:** `ghcr.io/tuna-os/ohio` is the non-NVIDIA image (AMD, Intel, and Nouveau). To keep the proprietary NVIDIA driver stack (open kernel modules), switch to `ghcr.io/tuna-os/ohio-nvidia` instead:
 
 ```sh
-sudo bootc switch ghcr.io/tuna-os/ohio-nvidia:testing
+sudo bootc switch ghcr.io/tuna-os/ohio-nvidia:stable
 ```
+
+Use `:testing` for the daily build. `ohio-nvidia:stable` moves in lockstep with `ohio:stable` (same commit, same gates), and the first `:stable` tag appears with the first lockstep promotion after this change. Until then, use `ghcr.io/tuna-os/ohio-nvidia:testing`.
+
+Hardware floor: Turing and newer only (GTX 16xx, RTX 20xx–50xx). Pascal and older GPUs are not supported by this image. CI proves the image is well-formed, but real-hardware validation is still pending, so the variant is experimental ([#201](https://github.com/tuna-os/ohio/issues/201)).
+
+Coming from `dakota-nvidia`? Switch to `ohio-nvidia`, not `ohio`, to keep the driver. After rebooting, check `lspci -nnk | grep -A3 -E 'VGA|3D|Display'` for `Kernel driver in use: nvidia`, and run `nvidia-smi`. `sudo bootc rollback` returns to the previous deployment.
 
 Switching an NVIDIA machine to the base `ghcr.io/tuna-os/ohio` image removes the proprietary driver stack so the NVIDIA GPU falls back to Nouveau (or the integrated GPU handles display). On boot without NVIDIA kernel modules, `ohio-nvidia-migrate` backs up and removes unmodified stock `/etc` NVIDIA module requests, modprobe rules, vendor ICDs, and dangling NVIDIA unit links without overwriting local customizations. After rebooting, check active GPU drivers with `lspci -nnk | grep -A3 -E 'VGA|3D|Display'`, or return to the previous deployment with `sudo bootc rollback`.
 
