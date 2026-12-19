@@ -72,7 +72,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@d41f96a2c4a1d52b4b96f88b9c9d75c51a407e74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -130,6 +130,13 @@ jobs:
       # it needs instead of every stage archive (brussels #414: final job
       # 57 -> 36 min).
       element_cache: true
+      # tuna-os/bst-ci#152 step 2 (experiment, ohio#302): leave artifacts
+      # the public remotes already have out of the core and chunk CAS
+      # archives, so build_final pulls them from cache.projectbluefin.io
+      # on demand instead of restoring them. Draft only; do not merge.
+      # Enabled on the base invocation only, so the experiment changes a
+      # single variable against baseline run 49053576648.
+      prune_public_cached: true
 
   # The NVIDIA closure, planned the same way under its own cache namespace
   # (cache-ohio-nvidia-*). The two invocations run in parallel and share
@@ -138,7 +145,7 @@ jobs:
   # elements (driver, modules) are extra work. build_final restores both
   # CAS sets and builds both targets in one session.
   multirunner-nvidia:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@d41f96a2c4a1d52b4b96f88b9c9d75c51a407e74  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
