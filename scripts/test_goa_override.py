@@ -3,6 +3,8 @@
 
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 
@@ -22,6 +24,46 @@ class GoaOverrideTests(unittest.TestCase):
         element = ELEMENT.read_text()
         self.assertRegex(element, r"url: gnome_downloads:gnome-online-accounts/3\.\d+/gnome-online-accounts-3\.\d+\.\d+\.tar\.xz")
         self.assertIn("- kind: patch_queue\n  path: patches/gnome-online-accounts\n", element)
+
+    def test_the_element_builds_goas_kerberos_provider(self) -> None:
+        # Settings > Users > Enterprise Login and Online Accounts' Kerberos
+        # row need GOA's kerberos provider and goa-identity-service (#116).
+        element = ELEMENT.read_text()
+        self.assertRegex(element, r"(?m)^  meson-local: >-\n(?:    .*\n)*?    -Dkerberos=true$")
+        self.assertIn("- freedesktop-sdk.bst:components/krb5.bst\n", element)
+        proof = (ROOT / "scripts/system-proof.sh").read_text()
+        self.assertIn("goa-identity-service", proof)
+
+    def test_the_goa_identity_check_survives_missing_lib_dirs(self) -> None:
+        # The guest proof runs under `set -euo pipefail`. `find` exits 1 when
+        # one of its search dirs is absent, which used to abort the whole
+        # proof before the missing/optional reporting could run.
+        proof = (ROOT / "scripts/system-proof.sh").read_text()
+        check = next(
+            line for line in proof.splitlines() if line.startswith("goa_identity=$(")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            libexec = root / "libexec"
+            libexec.mkdir()
+            identity = libexec / "goa-identity-service"
+            identity.write_text("")
+            check = check.replace(
+                "/usr/libexec /usr/lib /usr/lib64",
+                f"{libexec} {root / 'lib'} {root / 'lib64'}",
+            )
+            script = f"""set -euo pipefail
+missing=""
+{check}
+[ -n "$goa_identity" ] || missing="$missing goa-identity-service"
+printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
+"""
+            result = subprocess.run(
+                ["bash", "-c", script], text=True, capture_output=True
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"identity={identity}", result.stdout)
+        self.assertIn("missing=\n", result.stdout)
 
     def test_every_patch_says_where_it_stands_upstream(self) -> None:
         patches = sorted(PATCHES.glob("*.patch"))

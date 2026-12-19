@@ -294,9 +294,12 @@ def check_desktop_file(
 
     errors: list[str] = []
     dbus_activatable = entry.get("DBusActivatable", "").lower() == "true"
+    no_display = entry.get("NoDisplay", "").lower() == "true"
     exec_val = entry.get("Exec", "").strip()
     if not exec_val:
-        if not dbus_activatable:
+        # A NoDisplay entry with no Exec launches nothing: it only names an
+        # app id and icon for windows, like QEMU's own qemu.desktop.
+        if not dbus_activatable and not no_display:
             errors.append(f"{rel}: [Desktop Entry] missing Exec= and DBusActivatable is not true")
     else:
         ok, reason = _is_exec_resolvable(root, exec_val)

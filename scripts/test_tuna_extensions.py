@@ -29,6 +29,9 @@ PORTS = {
     "custom-command-list@storageb.github.com": "org.tuna.extensions.CommandMenu",
     "BudsLink-Companion@maniacx.github.com": "org.tuna.extensions.BudsLink",
 }
+# Tuna extensions Ohio turns on though Dakota does not (owner decisions).
+# Tailscale (#235): it shows nothing without a running tailscaled.
+OHIO_EXTRAS = {"org.tuna.extensions.Tailscale"}
 BUILT_IN_OR_NATIVE = {
     "caffeine@patapon.info",
     "appindicatorsupport@rgcjonas.gmail.com",
@@ -67,7 +70,7 @@ class TunaExtensionPorts(unittest.TestCase):
     def test_tuna_defaults_match_dakota_defaults(self) -> None:
         dakota = set(listed(VALIDATOR.read_text(), "      enabled-extensions"))
         enabled = listed(OVERRIDE.read_text(), "enabled-extensions")
-        expected = sorted(PORTS[uuid] for uuid in dakota if uuid in PORTS)
+        expected = sorted({PORTS[uuid] for uuid in dakota if uuid in PORTS} | OHIO_EXTRAS)
         self.assertEqual(sorted(enabled), expected)
         self.assertIn("[org.tuna.shell.extensions]", OVERRIDE.read_text())
 

@@ -509,3 +509,64 @@ migrate-pam-keyring action="apply":
             sudo /usr/libexec/ohio-pam-keyring-migrate rollback
             ;;
     esac
+
+# Check /etc for carried-over NVIDIA configs or dangling unit links when booted without NVIDIA drivers
+[group('System')]
+check-nvidia:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x /usr/libexec/ohio-nvidia-migrate ]; then
+        echo "ohio-nvidia-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    /usr/libexec/ohio-nvidia-migrate check
+
+# Review, apply, or roll back carried-over NVIDIA cleanup on non-NVIDIA Ohio
+[group('System')]
+migrate-nvidia action="apply":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ACTION={{ quote(action) }}
+    case "$ACTION" in
+        apply|diff|check|rollback) ;;
+        *) echo "action must be apply, diff, check, or rollback" >&2; exit 2 ;;
+    esac
+    if [ ! -x /usr/libexec/ohio-nvidia-migrate ]; then
+        echo "ohio-nvidia-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    case "$ACTION" in
+        check)
+            exec /usr/libexec/ohio-nvidia-migrate check
+            ;;
+        diff)
+            exec /usr/libexec/ohio-nvidia-migrate diff
+            ;;
+        apply)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-nvidia apply in a terminal." >&2
+                exit 1
+            fi
+            set +e
+            DIFF_OUT="$(/usr/libexec/ohio-nvidia-migrate diff 2>&1)"
+            DIFF_RC=$?
+            set -e
+            printf '%s\n' "$DIFF_OUT"
+            if [ "$DIFF_RC" -ne 0 ]; then
+                exit "$DIFF_RC"
+            fi
+            if [ "$DIFF_OUT" = "ohio-nvidia-migrate: no NVIDIA cleanup needed." ]; then
+                exit 0
+            fi
+            gum confirm "Remove carried-over stock NVIDIA files/links (backup saved under /var/lib/ohio/nvidia-backups)?" || exit 0
+            sudo /usr/libexec/ohio-nvidia-migrate apply
+            ;;
+        rollback)
+            if [[ ! -t 0 || ! -t 1 ]]; then
+                echo "Run ujust migrate-nvidia rollback in a terminal." >&2
+                exit 1
+            fi
+            gum confirm "Restore carried-over NVIDIA files/links from the latest backup?" || exit 0
+            sudo /usr/libexec/ohio-nvidia-migrate rollback
+            ;;
+    esac

@@ -34,7 +34,7 @@ tunaOS's generators made. The build does not render them.
 | Accent | the record's `gnome_accent` as the schema default, which every session reads unless its own settings change it | `tuna/branding.bst` (rendered `zz1-tunaos-ohio-accent.gschema.override`) |
 | fastfetch | TunaOS's layout, rendered: the name as a two-tone lettermark in the accent, then `<name> · part of <project>, built on <base>` and the system. Plain `fastfetch` reads `/etc/xdg/fastfetch/config.jsonc` after the user's own config; `neofetch` runs `fastfetch` | `tuna/branding.bst`; `bluefin/common.bst` removes common's `ublue-fastfetch` aliases |
 | Boot splash | `splash` on every install and upgrade (bootc `kargs.d`, never `quiet`), and Plymouth's bgrt theme: the firmware logo with Ohio's boot logo as the watermark, in the initramfs, so the LUKS passphrase prompt is graphical | `tuna/splash-kargs.bst`, `bluefin/plymouth-bluefin-theme.bst` (replaces GNOME OS's theme in the junction, so the initramfs carries it) |
-| Terminal | Blueshell, the only terminal | `tuna/blueshell.bst` |
+| Terminal | Blueshell Flatpak, the only terminal | `tuna/blueshell.bst` |
 | Identity file | `/usr/share/tunaos/identity.env`, which TunaOS's desktop scripts and checks read | `tuna/branding.bst` (rendered) |
 | Runtime check | `tunaos-sibling-branding.service` prints `TUNAOS_BRANDING_OK` or `TUNAOS_BRANDING_FAIL` at each boot; the ISO boot gate needs `TUNAOS_BRANDING_OK` | `tuna/branding.bst` (rendered) |
 
@@ -53,9 +53,12 @@ choose.
 
 Blueshell (`tuna-os/blueshell`) is Ghostty's terminal with Ptyxis's
 interface and its Toolbox, Distrobox and Podman tabs. It replaces Dakota's
-Ghostty and is built into the image from source, as Ghostty was, so a
-first boot without a network still has a terminal and every launch path
-can name it:
+Ghostty. Ohio builds no terminal into the image: `tuna/blueshell.bst` drops
+a preinstall for `org.tunaos.blueshell` into
+`/usr/share/flatpak/preinstall.d/`, and flatpak-preinstall.service installs
+it on first boot from FlatPark, the signed remote already in the image
+(`bluefin/firstboot-services.bst`). A person who removes it keeps it
+removed. Every launch path then names the Flatpak's desktop file:
 
 - `xdg-terminal-exec` lists `org.tunaos.blueshell.desktop` first for the
   Tuna session's desktop names (`tuna-` and `gnome-xdg-terminals.list`) and
@@ -69,22 +72,13 @@ can name it:
   `org.gnome.shell favorite-apps`, so Ohio installs GNOME Shell's settings
   schemas without GNOME Shell (`tuna/gnome-shell-schemas.bst`); without
   them the dock shows GNOME's built-in favourites and cannot pin.
-- Files' "Open in Blueshell" entry comes from Blueshell's Nautilus
-  extension.
+- Files' "Open in Blueshell" entry: `tuna/blueshell.bst` retargets Bluefin's
+  Nautilus extension at `flatpak run org.tunaos.blueshell`.
 
-The binary's built-in application id is Ghostty's, so the launcher passes
-`--class=org.tunaos.blueshell` and its windows match Blueshell's desktop
-file. Ghostty's own desktop file stays hidden and renamed, for windows
-started without `--class`. Ghostty's icon is not licensed to Blueshell and
-is not installed.
-
-The pin is a `ptyxis-port` commit, the branch Blueshell's Flatpak is
-published from: the last release, v1.3.1, predates the app id
-`org.tunaos.blueshell` and Blueshell's names in windows and notifications.
-To move it, pick a commit whose CI passed and run
-`python3 files/scripts/generate_blueshell_sources.py <commit>`, which pins
-the source archive, regenerates its Zig dependency graph and moves
-`tuna/blueshell-zig.bst` to the Zig series the commit needs.
+No native Ghostty binary, hidden Ghostty desktop file or Ghostty icon
+ships in Ohio. The Flatpak owns `org.tunaos.blueshell.desktop`, its icon
+and its window class, so the dock, app grid and `xdg-terminal-exec` all
+resolve to the same app.
 
 ## Licences
 

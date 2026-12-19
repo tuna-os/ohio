@@ -1,0 +1,1 @@
+System Flathub remotes switched from Bluefin or Dakota now clear inherited missing `/usr/share/ublue-os/flatpak-blocklist` filters and stale backup filter files at boot, while preserving available filter files and administrator-configured custom filters.

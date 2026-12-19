@@ -1,0 +1,13 @@
+[Unit]
+Description=Remove stale systemd enablement links inherited from Bluefin
+Documentation=https://github.com/tuna-os/ohio/issues/262
+After=local-fs.target
+ConditionPathExists=!/var/lib/ohio/systemd-links-migrate.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-systemd-links-migrate
+
+[Install]
+WantedBy=multi-user.target

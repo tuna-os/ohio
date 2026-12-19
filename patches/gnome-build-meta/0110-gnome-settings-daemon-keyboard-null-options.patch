@@ -1,0 +1,48 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta ships gnome-settings-daemon with the NULL xkb-options cleanup fixed.
+Subject: core/gnome-settings-daemon: fix NULL xkb-options cleanup at login
+
+Carry the fix as a source patch on the inherited meson element so Ohio
+continues to pick up GNOME's version and dependency updates.
+
+diff --git a/elements/core/gnome-settings-daemon.bst b/elements/core/gnome-settings-daemon.bst
+--- a/elements/core/gnome-settings-daemon.bst
++++ b/elements/core/gnome-settings-daemon.bst
+@@ -5,6 +5,8 @@ sources:
+   url: gnome_downloads:gnome-settings-daemon/51/gnome-settings-daemon-51.1.tar.xz
+   ref: e7de8d30ae2d63c7a9a21f8f0247219275cbc1d7f5ed09205e4a47642666f6ae
++- kind: patch
++  path: patches/gnome-settings-daemon/0001-keyboard-null-options.patch
+ build-depends:
+ - (@): include/gcc-for-recc.yml
+ - buildsystems/meson.bst
+ - freedesktop-sdk.bst:components/perl.bst
+diff --git a/patches/gnome-settings-daemon/0001-keyboard-null-options.patch b/patches/gnome-settings-daemon/0001-keyboard-null-options.patch
+new file mode 100644
+--- /dev/null
++++ b/patches/gnome-settings-daemon/0001-keyboard-null-options.patch
+@@ -0,0 +1,24 @@
++Upstream-Status: Pending
++Exit: Drop when the gnome-settings-daemon release includes the NULL xkb-options fix.
++Subject: keyboard: unref only a set xkb-options value
++
++g_settings_get_user_value() returns NULL when xkb-options has no
++user value. The initial-settings path then reads localed options but
++still unrefs the original NULL pointer, triggering a GLib critical.
++
++Unref only the non-NULL return value. Leave the localed fallback and
++all configured input sources and options unchanged.
++
++diff --git a/plugins/keyboard/gsd-keyboard-manager.c b/plugins/keyboard/gsd-keyboard-manager.c
++--- a/plugins/keyboard/gsd-keyboard-manager.c
+++++ b/plugins/keyboard/gsd-keyboard-manager.c
++@@ -326,7 +326,8 @@ maybe_create_initial_settings (GsdKeyboardManager *manager)
++         options = g_settings_get_user_value (settings, KEY_KEYBOARD_OPTIONS);
++         if (options == NULL)
++                 get_options_from_xkb_config (manager);
++-        g_variant_unref (options);
+++        else
+++                g_variant_unref (options);
++ }
++
++ static void

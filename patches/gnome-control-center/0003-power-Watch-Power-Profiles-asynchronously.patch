@@ -1,0 +1,313 @@
+From bebfc1f2e5d04688dd87321132ec75321583ffcb Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Sun, 13 Dec 2026 15:05:01 +0000
+Subject: [PATCH] power: Watch Power Profiles asynchronously
+
+setup_power_profiles() created the org.freedesktop.UPower.PowerProfiles proxy and called Properties.GetAll synchronously on the GTK main thread during panel initialization. When power-profiles-daemon is unavailable or stalled in D-Bus activation (such as a 25 s systemd service_start_timeout), switching to or opening the Power panel froze the entire Settings window.
+
+Watch org.freedesktop.UPower.PowerProfiles asynchronously with g_bus_watch_name() (G_BUS_NAME_WATCHER_FLAGS_AUTO_START) and create the proxy asynchronously via g_dbus_proxy_new() when a name owner appears. Keep the Power Mode section and low-battery power-saver row hidden while the service is unavailable, populate them when it appears, and clear them if it vanishes. Cancel pending requests when the panel is deactivated or disposed.
+
+Upstream-Status: Pending [issue tuna-os/ohio#153]
+
+Drop when gnome-control-center upstream loads Power Profiles asynchronously.
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ panels/power/cc-power-panel.c | 197 ++++++++++++++++++++++++++--------
+ 1 file changed, 151 insertions(+), 46 deletions(-)
+
+diff --git a/panels/power/cc-power-panel.c b/panels/power/cc-power-panel.c
+index 8d7cbe7..2122418 100644
+--- a/panels/power/cc-power-panel.c
++++ b/panels/power/cc-power-panel.c
+@@ -102,7 +102,11 @@ struct _CcPowerPanel {
+     gboolean has_brightness_control;
+ 
+     GDBusProxy *power_profiles_proxy;
+-    guint power_profiles_prop_id;
++    gulong power_profiles_prop_id;
++    guint power_profiles_watch_id;
++    guint power_profiles_generation;
++    GCancellable *power_profiles_cancellable;
++    gulong power_profiles_panel_cancel_id;
+     CcPowerProfileRow *power_profiles_row[NUM_CC_POWER_PROFILES];
+     gboolean power_profiles_in_update;
+     gboolean has_performance_degraded;
+@@ -765,6 +769,11 @@ performance_profile_set_active (CcPowerPanel *self, const char *profile_str)
+     if (profile == CC_POWER_PROFILE_UNKNOWN)
+         return;
+ 
++    if (!self->power_profiles_row[profile]) {
++        g_warning ("Not setting profile '%s' as it doesn't have a widget", profile_str);
++        return;
++    }
++
+     button = cc_power_profile_row_get_radio_button (self->power_profiles_row[profile]);
+     if (!button) {
+         g_warning ("Not setting profile '%s' as it doesn't have a widget", profile_str);
+@@ -921,89 +930,114 @@ set_active_profile_cb (GObject *source_object, GAsyncResult *res, gpointer user_
+     }
+ }
+ 
++typedef struct {
++    CcPowerPanel *self;
++    guint generation;
++} PowerProfilesProxyData;
++
+ static void
+ power_profile_button_toggled_cb (CcPowerProfileRow *row, gpointer user_data)
+ {
+     CcPowerPanel *self = user_data;
+     CcPowerProfile profile;
+-    g_autoptr(GDBusConnection) connection = NULL;
+-    g_autoptr(GError) error = NULL;
++    GDBusConnection *connection;
+ 
+     if (!cc_power_profile_row_get_active (row))
+         return;
+     if (self->power_profiles_in_update)
+         return;
++    if (!self->power_profiles_proxy)
++        return;
+ 
+     profile = cc_power_profile_row_get_profile (row);
+-
+-    connection = g_bus_get_sync (G_BUS_TYPE_SYSTEM, cc_panel_get_cancellable (CC_PANEL (self)), &error);
+-    if (!connection) {
+-        if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+-            g_warning ("system bus not available: %s", error->message);
+-        return;
+-    }
++    connection = g_dbus_proxy_get_connection (self->power_profiles_proxy);
+ 
+     g_dbus_connection_call (connection, "org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles",
+                             "org.freedesktop.DBus.Properties", "Set",
+                             g_variant_new ("(ssv)", "org.freedesktop.UPower.PowerProfiles", "ActiveProfile",
+                                            g_variant_new_string (cc_power_profile_to_str (profile))),
+-                            NULL, G_DBUS_CALL_FLAGS_NONE, -1, cc_panel_get_cancellable (CC_PANEL (self)),
++                            NULL, G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, cc_panel_get_cancellable (CC_PANEL (self)),
+                             set_active_profile_cb, NULL);
+ }
+ 
+ static void
+-setup_power_profiles (CcPowerPanel *self)
++clear_power_profiles (CcPowerPanel *self)
+ {
+-    g_autoptr(GDBusConnection) connection = NULL;
+-    g_autoptr(GVariant) variant = NULL;
+-    g_autoptr(GVariant) props = NULL;
+-    guint i, num_children;
++    guint i;
++
++    g_clear_signal_handler (&self->power_profiles_prop_id, self->power_profiles_proxy);
++    g_clear_object (&self->power_profiles_proxy);
++
++    for (i = 0; i < NUM_CC_POWER_PROFILES; i++)
++        self->power_profiles_row[i] = NULL;
++
++    gtk_list_box_remove_all (self->power_profile_listbox);
++    gtk_list_box_remove_all (self->power_profile_info_listbox);
++    gtk_widget_set_visible (GTK_WIDGET (self->power_profile_info_listbox), FALSE);
++    gtk_widget_set_visible (GTK_WIDGET (self->power_profile_section), FALSE);
++    self->has_performance_degraded = FALSE;
++    update_power_saver_low_battery_row_visibility (self);
++}
++
++static void
++power_profiles_proxy_ready_cb (GObject *source_object, GAsyncResult *res, gpointer user_data)
++{
++    PowerProfilesProxyData *data = user_data;
++    g_autoptr(CcPowerPanel) self = g_steal_pointer (&data->self);
++    guint generation = data->generation;
++    g_autoptr(GDBusProxy) proxy = NULL;
+     g_autoptr(GError) error = NULL;
+-    const char *performance_degraded;
+-    const char *active_profile;
++    g_autofree char *name_owner = NULL;
+     g_autoptr(GVariant) profiles = NULL;
++    g_autoptr(GVariant) degraded_variant = NULL;
++    g_autoptr(GVariant) active_variant = NULL;
++    const char *active_profile = NULL;
++    guint i, num_children;
+     GtkCheckButton *last_button;
+ 
+-    self->power_profiles_proxy = cc_object_storage_create_dbus_proxy_sync (
+-        G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, "org.freedesktop.UPower.PowerProfiles",
+-        "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles", NULL, &error);
++    g_free (data);
+ 
+-    if (!self->power_profiles_proxy) {
+-        g_debug ("Could not create Power Profiles proxy: %s", error->message);
++    proxy = g_dbus_proxy_new_finish (res, &error);
++    if (!proxy) {
++        if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++            g_debug ("Could not create Power Profiles proxy: %s", error->message);
+         return;
+     }
+ 
+-    connection = g_bus_get_sync (G_BUS_TYPE_SYSTEM, cc_panel_get_cancellable (CC_PANEL (self)), &error);
+-    if (!connection) {
+-        if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+-            g_warning ("system bus not available: %s", error->message);
++    if (self->power_profiles_watch_id == 0 || generation != self->power_profiles_generation)
+         return;
+-    }
+ 
+-    variant = g_dbus_connection_call_sync (connection, "org.freedesktop.UPower.PowerProfiles",
+-                                           "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.DBus.Properties",
+-                                           "GetAll", g_variant_new ("(s)", "org.freedesktop.UPower.PowerProfiles"),
+-                                           NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
++    name_owner = g_dbus_proxy_get_name_owner (proxy);
++    if (!name_owner) {
++        g_debug ("Power Profiles service has no owner");
++        clear_power_profiles (self);
++        return;
++    }
+ 
+-    if (!variant) {
+-        g_debug ("Failed to get properties for Power Profiles: %s", error->message);
+-        g_clear_object (&self->power_profiles_proxy);
++    profiles = g_dbus_proxy_get_cached_property (proxy, "Profiles");
++    if (!profiles || !g_variant_is_of_type (profiles, G_VARIANT_TYPE ("aa{sv}"))) {
++        g_debug ("Failed to get properties for Power Profiles");
++        clear_power_profiles (self);
+         return;
+     }
+ 
+-    gtk_widget_set_visible (GTK_WIDGET (self->power_profile_section), TRUE);
++    clear_power_profiles (self);
++    self->power_profiles_proxy = g_steal_pointer (&proxy);
+ 
+-    props = g_variant_get_child_value (variant, 0);
+-    performance_degraded = variant_lookup_string (props, "PerformanceDegraded");
+-    self->has_performance_degraded = performance_degraded != NULL;
+-    active_profile = variant_lookup_string (props, "ActiveProfile");
++    degraded_variant = g_dbus_proxy_get_cached_property (self->power_profiles_proxy, "PerformanceDegraded");
++    self->has_performance_degraded =
++        degraded_variant != NULL && g_variant_is_of_type (degraded_variant, G_VARIANT_TYPE_STRING);
++
++    active_variant = g_dbus_proxy_get_cached_property (self->power_profiles_proxy, "ActiveProfile");
++    if (active_variant && g_variant_is_of_type (active_variant, G_VARIANT_TYPE_STRING))
++        active_profile = g_variant_get_string (active_variant, NULL);
+ 
+     last_button = NULL;
+-    profiles = g_variant_lookup_value (props, "Profiles", NULL);
+     num_children = g_variant_n_children (profiles);
+     for (i = 0; i < num_children; i++) {
+-        g_autoptr(GVariant) profile_variant;
++        g_autoptr(GVariant) profile_variant = NULL;
+         const char *name;
++        const char *driver;
+         GtkCheckButton *button;
+         CcPowerProfile profile;
+         CcPowerProfileRow *row;
+@@ -1015,7 +1049,8 @@ setup_power_profiles (CcPowerPanel *self)
+         name = variant_lookup_string (profile_variant, "Profile");
+         if (!name)
+             continue;
+-        g_debug ("Adding row for profile '%s' (driver: %s)", name, variant_lookup_string (profile_variant, "Driver"));
++        driver = variant_lookup_string (profile_variant, "Driver");
++        g_debug ("Adding row for profile '%s' (driver: %s)", name, driver ? driver : "unknown");
+ 
+         profile = cc_power_profile_from_str (name);
+ 
+@@ -1035,9 +1070,18 @@ setup_power_profiles (CcPowerPanel *self)
+         last_button = button;
+     }
+ 
+-    self->power_profiles_in_update = TRUE;
+-    performance_profile_set_active (self, active_profile);
+-    self->power_profiles_in_update = FALSE;
++    if (last_button == NULL) {
++        clear_power_profiles (self);
++        return;
++    }
++
++    gtk_widget_set_visible (GTK_WIDGET (self->power_profile_section), TRUE);
++
++    if (active_profile) {
++        self->power_profiles_in_update = TRUE;
++        performance_profile_set_active (self, active_profile);
++        self->power_profiles_in_update = FALSE;
++    }
+ 
+     self->power_profiles_prop_id =
+         g_signal_connect_object (G_OBJECT (self->power_profiles_proxy), "g-properties-changed",
+@@ -1049,6 +1093,57 @@ setup_power_profiles (CcPowerPanel *self)
+     update_power_saver_low_battery_row_visibility (self);
+ }
+ 
++static void
++power_profiles_appeared_cb (GDBusConnection *connection, const gchar *name, const gchar *name_owner, gpointer user_data)
++{
++    CcPowerPanel *self = CC_POWER_PANEL (user_data);
++    PowerProfilesProxyData *data;
++
++    self->power_profiles_generation++;
++    g_cancellable_cancel (self->power_profiles_cancellable);
++    g_clear_object (&self->power_profiles_cancellable);
++    self->power_profiles_cancellable = g_cancellable_new ();
++
++    data = g_new0 (PowerProfilesProxyData, 1);
++    data->self = g_object_ref (self);
++    data->generation = self->power_profiles_generation;
++
++    g_dbus_proxy_new (connection, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, "org.freedesktop.UPower.PowerProfiles",
++                      "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles",
++                      self->power_profiles_cancellable, power_profiles_proxy_ready_cb, data);
++}
++
++static void
++power_profiles_vanished_cb (GDBusConnection *connection, const gchar *name, gpointer user_data)
++{
++    CcPowerPanel *self = CC_POWER_PANEL (user_data);
++
++    self->power_profiles_generation++;
++    g_cancellable_cancel (self->power_profiles_cancellable);
++    clear_power_profiles (self);
++}
++
++static void
++power_profiles_panel_cancelled_cb (GCancellable *cancellable, CcPowerPanel *self)
++{
++    self->power_profiles_generation++;
++    g_clear_handle_id (&self->power_profiles_watch_id, g_bus_unwatch_name);
++    g_cancellable_cancel (self->power_profiles_cancellable);
++}
++
++static void
++setup_power_profiles (CcPowerPanel *self)
++{
++    self->power_profiles_panel_cancel_id =
++        g_cancellable_connect (cc_panel_get_cancellable (CC_PANEL (self)),
++                               G_CALLBACK (power_profiles_panel_cancelled_cb), self, NULL);
++
++    self->power_profiles_watch_id =
++        g_bus_watch_name (G_BUS_TYPE_SYSTEM, "org.freedesktop.UPower.PowerProfiles",
++                          G_BUS_NAME_WATCHER_FLAGS_AUTO_START, power_profiles_appeared_cb, power_profiles_vanished_cb,
++                          self, NULL);
++}
++
+ static void
+ switch_to_single_page_layout (CcPowerPanel *self)
+ {
+@@ -1134,6 +1229,16 @@ cc_power_panel_dispose (GObject *object)
+     g_clear_pointer (&self->devices, g_ptr_array_unref);
+     g_clear_object (&self->up_client);
+     g_clear_object (&self->iio_proxy);
++    self->power_profiles_generation++;
++    if (self->power_profiles_panel_cancel_id != 0) {
++        g_cancellable_disconnect (cc_panel_get_cancellable (CC_PANEL (self)),
++                                  self->power_profiles_panel_cancel_id);
++        self->power_profiles_panel_cancel_id = 0;
++    }
++    g_clear_handle_id (&self->power_profiles_watch_id, g_bus_unwatch_name);
++    g_cancellable_cancel (self->power_profiles_cancellable);
++    g_clear_object (&self->power_profiles_cancellable);
++    g_clear_signal_handler (&self->power_profiles_prop_id, self->power_profiles_proxy);
+     g_clear_object (&self->power_profiles_proxy);
+     if (self->iio_proxy_watch_id != 0)
+         g_bus_unwatch_name (self->iio_proxy_watch_id);
+-- 
+2.39.5
+

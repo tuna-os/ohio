@@ -13,6 +13,11 @@
 #   Ohio's GNOME Online Accounts showed as an "Other" row (tuna-desktop
 #   #1546, docs/accounts/2026-12-09-matrix-journey). Carried for as long as
 #   that provider is.
+# - 0003 watches org.freedesktop.UPower.PowerProfiles asynchronously instead
+#   of blocking panel init on a synchronous D-Bus proxy and GetAll call, so
+#   Settings stays responsive when power-profiles-daemon activation stalls
+#   (tuna-os/ohio#153) and recovers when the service appears. Carried until
+#   upstream GNOME Settings loads Power Profiles asynchronously.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto

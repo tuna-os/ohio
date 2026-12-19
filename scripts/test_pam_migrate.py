@@ -111,6 +111,19 @@ class PamMigrateTests(unittest.TestCase):
         status = json.loads((root / "run/ohio-pam-migrate/status.json").read_text())
         self.assertEqual(status["status"], "clean")
 
+    def test_spdx_license_sidecars_are_not_pam_files(self) -> None:
+        # REUSE ships SPDX sidecars such as /etc/pam.d/chfn.license next to
+        # the PAM files; PAM never reads them, so check must not flag them.
+        root = self.make_tree(postlogin=SEALED_POSTLOGIN)
+        (root / "etc/pam.d/chfn.license").write_text(
+            "SPDX-FileCopyrightText: 1990 - 1994 Julianne Frances Haugh\n"
+            "SPDX-License-Identifier: BSD-3-Clause\n",
+            encoding="utf-8",
+        )
+        res = self.run_cli("check", "--root", str(root), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(json.loads(res.stdout)["clean"])
+
     def test_classic_postlogin_detection_migration_and_rollback(self) -> None:
         root = self.make_tree(postlogin=CLASSIC_POSTLOGIN)
         check = self.run_cli("check", "--root", str(root), "--json")

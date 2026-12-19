@@ -1,0 +1,20 @@
+# Tuna Desktop's opt-in agent features (tuna-desktop docs/default-agent.md,
+# tuna-os/ohio#237). Every one stays off until the person picks an agent.
+#
+# default-agent is empty: the open-agent key does nothing, the crash watcher
+# (tuna-crash-agent.service) stays idle, and Compass offers no agent. The
+# person picks one on Initial Setup's AI Assistant page
+# (tuna/gnome-initial-setup.bst) or later in Settings. Nothing else is turned
+# on here: the dictation engine is not added to the input sources, the agent
+# quota meter is not in enabled-extensions
+# (files/tuna-extensions/zz3-tuna-extensions.gschema.override) and its
+# endpoint stays empty, and tuna-mcp is configured in no agent.
+[org/tuna/shell]
+default-agent=''
+
+# Open the default agent: a desktop app directly, a CLI in a terminal. It
+# does nothing while default-agent is empty (Tuna leaves it unbound, as
+# GNOME 51 has no such key). Settings > Keyboard lists it with Tuna's own
+# keys, so the person can rebind or clear it.
+[org/tuna/shell/keybindings]
+open-agent=['<Shift><Control><Super>a']

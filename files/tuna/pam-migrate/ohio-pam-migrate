@@ -52,7 +52,9 @@ STANDARD_SECURITY_DIRS = (
     "lib/security",
 )
 
-IGNORED_SUFFIXES = ("~", ".bak", ".orig", ".rpmsave", ".rpmnew", ".rpmorig", ".dpkg-old", ".dpkg-dist", ".dpkg-new")
+# Not PAM service files: editor and package-manager leftovers, and the SPDX
+# sidecars (chfn.license, ...) that REUSE-compliant packages install beside them.
+IGNORED_SUFFIXES = ("~", ".bak", ".orig", ".rpmsave", ".rpmnew", ".rpmorig", ".dpkg-old", ".dpkg-dist", ".dpkg-new", ".license")
 PAM_FACILITIES = frozenset({"auth", "account", "password", "session"})
 SIMPLE_CONTROLS = frozenset({"required", "requisite", "sufficient", "optional", "include", "substack"})
 NON_ENFORCING_ACTIONS = frozenset({"ignore", "ok", "done", "default"})

@@ -1,0 +1,1489 @@
+From 7099cce18dd03116016ceb4f45202421d1add04e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 11:30:09 -0500
+Subject: [PATCH] Add an AI Assistant page for first login (TunaOS)
+
+TunaOS lets a person pick the desktop's default coding agent, which Tuna
+Desktop reads from GSettings org.tuna.shell default-agent; while it is
+empty every agent feature stays off (tuna-os/ohio#240,
+tuna-os/tuna-desktop#1916).
+
+The page offers the desktop apps Agents (org.tunaos.Agents, recommended
+and first), Claude, ChatGPT / Codex and Antigravity, plus the command-line
+agents found on PATH. None is chosen, so the page shows Skip; Skip or None
+put the empty default back. Apps that are not installed cannot be chosen
+and are not installed: a button opens them in the software centre. The
+key is written only where Tuna Desktop's schema has it.
+
+For Agents and omp, whose model providers Oh My Pi signs in to, an
+optional Sign In group drives `omp --mode rpc --no-session
+--no-extensions`: get_login_providers lists the providers, login signs
+in, the authorization page opens through GtkUriLauncher (the OpenURI
+portal) and plain input prompts are relayed in a dialog. Other dialogs
+are answered as cancelled so omp never waits on them.
+
+The page runs in existing-user mode, so the sign-in lands in the
+person's own home. Upstream turns that mode off (GNOME Shell's tour,
+#120 and #12); it stays off for every other page, and runs for this page
+and the summary when omp is on PATH and the page has not been offered
+before. Its stamp, gnome-initial-setup-ai-assistant-done, is written when
+the page is shown and when existing-user mode ends; the copy worker does
+not copy it, so an account created in new-user mode still gets the page,
+and the first-login unit runs while either stamp is missing.
+
+Upstream-Status: Inappropriate [TunaOS setting; GNOME has no default agent]
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ ...gnome-initial-setup-first-login.service.in |    5 +-
+ gnome-initial-setup/gnome-initial-setup.c     |   28 +-
+ .../ai-assistant/ai-assistant.gresource.xml   |    6 +
+ .../ai-assistant/gis-ai-assistant-page.c      | 1130 +++++++++++++++++
+ .../ai-assistant/gis-ai-assistant-page.h      |   38 +
+ .../ai-assistant/gis-ai-assistant-page.ui     |  110 ++
+ .../pages/ai-assistant/meson.build            |   10 +
+ gnome-initial-setup/pages/meson.build         |    1 +
+ po/POTFILES.in                                |    2 +
+ 9 files changed, 1328 insertions(+), 2 deletions(-)
+ create mode 100644 gnome-initial-setup/pages/ai-assistant/ai-assistant.gresource.xml
+ create mode 100644 gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.c
+ create mode 100644 gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.h
+ create mode 100644 gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.ui
+ create mode 100644 gnome-initial-setup/pages/ai-assistant/meson.build
+
+diff --git a/data/gnome-initial-setup-first-login.service.in b/data/gnome-initial-setup-first-login.service.in
+index 9e224d8..f435394 100644
+--- a/data/gnome-initial-setup-first-login.service.in
++++ b/data/gnome-initial-setup-first-login.service.in
+@@ -4,7 +4,10 @@ Description=GNOME Initial Setup
+ BindsTo=gnome-session.target
+ After=gnome-session.target
+ 
+-ConditionPathExists=!%E/gnome-initial-setup-done
++# TunaOS: or once for the AI Assistant page, whose stamp new-user mode
++# does not copy to the account it creates
++ConditionPathExists=|!%E/gnome-initial-setup-done
++ConditionPathExists=|!%E/gnome-initial-setup-ai-assistant-done
+ 
+ # Never run in GDM
+ ConditionUser=!@system
+diff --git a/gnome-initial-setup/gnome-initial-setup.c b/gnome-initial-setup/gnome-initial-setup.c
+index 02f7dad..05166df 100644
+--- a/gnome-initial-setup/gnome-initial-setup.c
++++ b/gnome-initial-setup/gnome-initial-setup.c
+@@ -37,6 +37,7 @@
+ #include "pages/privacy/gis-privacy-page.h"
+ #include "pages/software/gis-software-page.h"
+ #include "pages/account/gis-account-pages.h"
++#include "pages/ai-assistant/gis-ai-assistant-page.h"
+ #include "pages/parental-controls/gis-parental-controls-page.h"
+ #include "pages/password/gis-password-page.h"
+ #include "pages/summary/gis-summary-page.h"
+@@ -74,12 +75,22 @@ static PageData page_table[] = {
+   PAGE (parental_controls, TRUE),
+   PAGE (parent_password, TRUE),
+ #endif
++  PAGE (ai_assistant, FALSE),
+   PAGE (summary,  FALSE),
+   { NULL },
+ };
+ 
+ #undef PAGE
+ 
++/* TunaOS: existing-user mode stays as upstream disables it (see main ())
++ * except for the AI Assistant page, which needs the person's own home for
++ * their sign-in. It shows only these pages. */
++static const gchar * const existing_user_pages[] = {
++  "ai_assistant",
++  "summary",
++  NULL
++};
++
+ static gboolean
+ should_skip_page (const gchar  *page_id,
+                   gchar       **skip_pages)
+@@ -221,6 +232,10 @@ rebuild_pages_cb (GisDriver *driver)
+   for (; page_data->page_id != NULL; ++page_data) {
+     skipped = FALSE;
+ 
++    /* Not prepared at all, so their skip handlers change nothing */
++    if (!is_new_user && !g_strv_contains (existing_user_pages, page_data->page_id))
++      continue;
++
+     if ((page_data->new_user_only && !is_new_user) ||
+         (should_skip_page (page_data->page_id, skip_pages)))
+       skipped = TRUE;
+@@ -319,7 +334,7 @@ main (int argc, char *argv[])
+    * https://gitlab.gnome.org/GNOME/gnome-initial-setup/-/issues/120#note_1019004
+    * https://gitlab.gnome.org/GNOME/gnome-initial-setup/-/issues/12
+    */
+-  if (mode == GIS_DRIVER_MODE_EXISTING_USER) {
++  if (mode == GIS_DRIVER_MODE_EXISTING_USER && !gis_ai_assistant_page_wanted ()) {
+     g_message ("Skipping gnome-initial-setup for existing user");
+     gis_ensure_stamp_files (driver);
+     exit (EXIT_SUCCESS);
+@@ -355,6 +370,17 @@ gis_ensure_stamp_files (GisDriver *driver)
+       g_warning ("Unable to create %s: %s", done_file, error->message);
+       g_clear_error (&error);
+   }
++
++  /* TunaOS: the AI Assistant page is offered once, in existing-user mode */
++  if (gis_driver_get_mode (driver) == GIS_DRIVER_MODE_EXISTING_USER) {
++      g_autofree gchar *ai_done_file = g_build_filename (g_get_user_config_dir (),
++                                                         GIS_AI_ASSISTANT_STAMP_FILE, NULL);
++
++      if (!g_file_set_contents (ai_done_file, "yes", -1, &error)) {
++          g_warning ("Unable to create %s: %s", ai_done_file, error->message);
++          g_clear_error (&error);
++      }
++  }
+ }
+ 
+ /**
+diff --git a/gnome-initial-setup/pages/ai-assistant/ai-assistant.gresource.xml b/gnome-initial-setup/pages/ai-assistant/ai-assistant.gresource.xml
+new file mode 100644
+index 0000000..fdd0f01
+--- /dev/null
++++ b/gnome-initial-setup/pages/ai-assistant/ai-assistant.gresource.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<gresources>
++  <gresource prefix="/org/gnome/initial-setup">
++    <file preprocess="xml-stripblanks" alias="gis-ai-assistant-page.ui">gis-ai-assistant-page.ui</file>
++  </gresource>
++</gresources>
+diff --git a/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.c b/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.c
+new file mode 100644
+index 0000000..0ab923c
+--- /dev/null
++++ b/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.c
+@@ -0,0 +1,1130 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ */
++
++/* AI Assistant page {{{1 */
++
++/* TunaOS: choose the desktop's default coding agent (GSettings
++ * org.tuna.shell default-agent) on first login, and optionally sign in to
++ * a model provider through Oh My Pi's RPC mode, as tuna-os/agents does.
++ * Nothing is chosen by default and nothing is installed: skipping the page
++ * leaves default-agent empty, which keeps every agent feature off.
++ */
++
++#define PAGE_ID "ai_assistant"
++
++#include "config.h"
++#include "ai-assistant-resources.h"
++#include "gis-ai-assistant-page.h"
++
++#include <gio/gdesktopappinfo.h>
++#include <glib/gi18n.h>
++#include <gtk/gtk.h>
++#include <json-glib/json-glib.h>
++#include <errno.h>
++#include <string.h>
++
++#include "gis-page-header.h"
++
++#define SHELL_SCHEMA "org.tuna.shell"
++#define DEFAULT_AGENT_KEY "default-agent"
++
++typedef struct
++{
++  const char *id;       /* org.tuna.shell default-agent value */
++  const char *name;     /* product name, not translated */
++  const char *app_id;   /* Flatpak app ID of a desktop app */
++  const char *program;  /* command of a CLI agent */
++} AgentChoice;
++
++/* The registry shared with Tuna Desktop and Compass. Agents comes first:
++ * it is the recommended choice. */
++static const AgentChoice app_choices[] = {
++  { "agents", "Agents", "org.tunaos.Agents", NULL },
++  { "claude-desktop", "Claude", "com.anthropic.ClaudeDesktop", NULL },
++  { "codex-desktop", "ChatGPT / Codex", "com.openai.ChatGPT", NULL },
++  { "antigravity", "Antigravity", "com.google.Antigravity", NULL },
++};
++
++static const AgentChoice cli_choices[] = {
++  { "omp", "Oh My Pi", NULL, "omp" },
++  { "claude", "Claude Code", NULL, "claude" },
++  { "codex", "Codex", NULL, "codex" },
++  { "gemini", "Gemini CLI", NULL, "gemini" },
++  { "opencode", "OpenCode", NULL, "opencode" },
++  { "copilot", "GitHub Copilot CLI", NULL, "copilot" },
++  { "agy", "Antigravity", NULL, "agy" },
++  { "crush", "Crush", NULL, "crush" },
++  { "grok", "Grok", NULL, "grok" },
++  { "pi", "Pi", NULL, "pi" },
++};
++
++struct _GisAiAssistantPage
++{
++  GisPage parent;
++
++  GtkWidget *apps_group;
++  GtkWidget *cli_group;
++  GtkWidget *signin_group;
++  GtkWidget *provider_row;
++  GtkWidget *sign_in_row;
++  GtkWidget *signin_spinner;
++  GtkWidget *signin_status_label;
++
++  GtkWidget *none_check;
++  GtkWidget *group_check;
++  GSettings *shell_settings;
++  char *omp_path;
++
++  /* omp --mode rpc --no-session --no-extensions */
++  GSubprocess *omp;
++  GDataInputStream *omp_stdout;
++  GOutputStream *omp_stdin;
++  GCancellable *omp_cancellable;
++  gboolean omp_ready;
++  GQueue omp_outbox;
++  gboolean omp_writing;
++  guint64 omp_serial;
++
++  char *providers_request;
++  char *login_request;
++  GPtrArray *provider_ids;
++  GtkStringList *provider_names;
++  char *login_provider_name;
++
++  AdwDialog *input_dialog;
++  GtkWidget *input_entry;
++  char *input_request;
++};
++
++G_DEFINE_TYPE (GisAiAssistantPage, gis_ai_assistant_page, GIS_TYPE_PAGE);
++
++static gboolean omp_send (GisAiAssistantPage *page, JsonNode *message);
++static void omp_read_next_line (GisAiAssistantPage *page);
++static void omp_stop (GisAiAssistantPage *page);
++
++/* Whether existing-user mode has anything to show: Oh My Pi is installed
++ * and the page has not been shown to this user yet. */
++gboolean
++gis_ai_assistant_page_wanted (void)
++{
++  g_autofree char *omp = g_find_program_in_path ("omp");
++  g_autofree char *stamp = g_build_filename (g_get_user_config_dir (),
++                                             GIS_AI_ASSISTANT_STAMP_FILE, NULL);
++
++  return omp != NULL && !g_file_test (stamp, G_FILE_TEST_EXISTS);
++}
++
++/* org.tuna.shell is Tuna Desktop's; without its default-agent key there is
++ * nothing to write. */
++static GSettings *
++shell_settings_new (void)
++{
++  GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++  g_autoptr(GSettingsSchema) schema = NULL;
++
++  if (source == NULL)
++    return NULL;
++
++  schema = g_settings_schema_source_lookup (source, SHELL_SCHEMA, TRUE);
++  if (schema == NULL || !g_settings_schema_has_key (schema, DEFAULT_AGENT_KEY))
++    return NULL;
++
++  return g_settings_new_full (schema, NULL, NULL);
++}
++
++static const char *
++selected_agent (GisAiAssistantPage *page)
++{
++  GtkWidget *group[] = { page->apps_group, page->cli_group };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (group); i++)
++    {
++      GPtrArray *checks = g_object_get_data (G_OBJECT (group[i]), "checks");
++
++      for (guint j = 0; checks != NULL && j < checks->len; j++)
++        {
++          GtkCheckButton *check = g_ptr_array_index (checks, j);
++
++          if (gtk_check_button_get_active (check))
++            return g_object_get_data (G_OBJECT (check), "agent-id");
++        }
++    }
++
++  return NULL;
++}
++
++static JsonObject *
++object_member (JsonObject *object,
++               const char *name)
++{
++  JsonNode *node = json_object_get_member (object, name);
++
++  return node != NULL && JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
++}
++
++static JsonArray *
++array_member (JsonObject *object,
++              const char *name)
++{
++  JsonNode *node = json_object_get_member (object, name);
++
++  return node != NULL && JSON_NODE_HOLDS_ARRAY (node) ? json_node_get_array (node) : NULL;
++}
++
++static void
++set_signin_status (GisAiAssistantPage *page,
++                   gboolean            busy,
++                   const char         *text)
++{
++  gtk_widget_set_visible (page->signin_spinner, busy);
++  gtk_label_set_text (GTK_LABEL (page->signin_status_label), text ? text : "");
++}
++
++static void
++update_sign_in_row (GisAiAssistantPage *page)
++{
++  gboolean signing_in = page->login_request != NULL;
++  gboolean have_providers = page->provider_ids != NULL && page->provider_ids->len > 0;
++
++  adw_preferences_row_set_title (ADW_PREFERENCES_ROW (page->sign_in_row),
++                                 signing_in ? _("_Cancel Sign-In") : _("_Sign In"));
++  gtk_widget_set_sensitive (page->sign_in_row, signing_in || have_providers);
++  gtk_widget_set_sensitive (page->provider_row, !signing_in && have_providers);
++}
++
++/* Oh My Pi RPC {{{2 */
++
++static char *
++omp_next_id (GisAiAssistantPage *page)
++{
++  return g_strdup_printf ("gis-%" G_GUINT64_FORMAT, ++page->omp_serial);
++}
++
++static JsonNode *
++omp_message (const char *type,
++             const char *id,
++             const char *first_member,
++             ...)
++{
++  g_autoptr(JsonBuilder) builder = json_builder_new ();
++  const char *member;
++  va_list args;
++
++  json_builder_begin_object (builder);
++  if (id != NULL)
++    {
++      json_builder_set_member_name (builder, "id");
++      json_builder_add_string_value (builder, id);
++    }
++  json_builder_set_member_name (builder, "type");
++  json_builder_add_string_value (builder, type);
++
++  /* Pairs of member name and string value */
++  va_start (args, first_member);
++  for (member = first_member; member != NULL; member = va_arg (args, const char *))
++    {
++      json_builder_set_member_name (builder, member);
++      json_builder_add_string_value (builder, va_arg (args, const char *));
++    }
++  va_end (args);
++
++  json_builder_end_object (builder);
++
++  return json_builder_get_root (builder);
++}
++
++static void
++omp_reply_cancelled (GisAiAssistantPage *page,
++                     const char         *request_id)
++{
++  g_autoptr(JsonBuilder) builder = json_builder_new ();
++  g_autoptr(JsonNode) node = NULL;
++
++  /* An answer to an omp that has gone, never a reason to start one */
++  if (page->omp == NULL)
++    return;
++
++  json_builder_begin_object (builder);
++  json_builder_set_member_name (builder, "type");
++  json_builder_add_string_value (builder, "extension_ui_response");
++  json_builder_set_member_name (builder, "id");
++  json_builder_add_string_value (builder, request_id);
++  json_builder_set_member_name (builder, "cancelled");
++  json_builder_add_boolean_value (builder, TRUE);
++  json_builder_end_object (builder);
++
++  node = json_builder_get_root (builder);
++  omp_send (page, node);
++}
++
++static void omp_flush (GisAiAssistantPage *page);
++
++/* The bytes being written live until the write ends, even past the page */
++typedef struct
++{
++  GisAiAssistantPage *page;
++  GBytes *bytes;
++  GCancellable *cancellable;  /* cancelled once its omp is gone */
++} OmpWrite;
++
++static void
++omp_write_done_cb (GObject      *source,
++                   GAsyncResult *result,
++                   gpointer      user_data)
++{
++  OmpWrite *write = user_data;
++  GisAiAssistantPage *page = write->page;
++  g_autoptr(GError) error = NULL;
++  gboolean cancelled = FALSE;
++
++  if (!g_output_stream_write_all_finish (G_OUTPUT_STREAM (source), result, NULL, &error))
++    {
++      cancelled = g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++      if (!cancelled)
++        g_warning ("Could not write to omp: %s", error->message);
++    }
++
++  cancelled = cancelled || g_cancellable_is_cancelled (write->cancellable);
++  g_bytes_unref (write->bytes);
++  g_object_unref (write->cancellable);
++  g_free (write);
++
++  if (cancelled)
++    return;
++
++  page->omp_writing = FALSE;
++  omp_flush (page);
++}
++
++/* One write at a time, and none before omp says it is ready: it drops
++ * commands that arrive earlier. */
++static void
++omp_flush (GisAiAssistantPage *page)
++{
++  OmpWrite *write;
++  gconstpointer data;
++  gsize size;
++
++  if (page->omp == NULL || !page->omp_ready || page->omp_writing ||
++      g_queue_is_empty (&page->omp_outbox))
++    return;
++
++  write = g_new0 (OmpWrite, 1);
++  write->page = page;
++  write->bytes = g_queue_pop_head (&page->omp_outbox);
++  write->cancellable = g_object_ref (page->omp_cancellable);
++  data = g_bytes_get_data (write->bytes, &size);
++  page->omp_writing = TRUE;
++  g_output_stream_write_all_async (page->omp_stdin, data, size,
++                                   G_PRIORITY_DEFAULT, page->omp_cancellable,
++                                   omp_write_done_cb, write);
++}
++
++static void
++omp_exited_cb (GObject      *source,
++               GAsyncResult *result,
++               gpointer      user_data)
++{
++  GisAiAssistantPage *page = user_data;
++  g_autoptr(GError) error = NULL;
++
++  if (!g_subprocess_wait_finish (G_SUBPROCESS (source), result, &error) &&
++      g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    return;
++
++  if (page->omp != G_SUBPROCESS (source))
++    return;
++
++  if (page->login_request != NULL || page->providers_request != NULL)
++    set_signin_status (page, FALSE, _("Oh My Pi stopped unexpectedly."));
++
++  omp_stop (page);
++}
++
++static gboolean
++omp_start (GisAiAssistantPage *page)
++{
++  g_autoptr(GSubprocessLauncher) launcher = NULL;
++  g_autoptr(GError) error = NULL;
++
++  if (page->omp != NULL)
++    return TRUE;
++
++  if (page->omp_path == NULL)
++    return FALSE;
++
++  launcher = g_subprocess_launcher_new (G_SUBPROCESS_FLAGS_STDIN_PIPE |
++                                        G_SUBPROCESS_FLAGS_STDOUT_PIPE |
++                                        G_SUBPROCESS_FLAGS_STDERR_SILENCE);
++  g_subprocess_launcher_set_cwd (launcher, g_get_home_dir ());
++
++  page->omp = g_subprocess_launcher_spawn (launcher, &error,
++                                           page->omp_path,
++                                           "--mode", "rpc",
++                                           "--no-session",
++                                           "--no-extensions",
++                                           NULL);
++  if (page->omp == NULL)
++    {
++      g_warning ("Could not start omp: %s", error->message);
++      set_signin_status (page, FALSE, _("Could not start Oh My Pi."));
++      return FALSE;
++    }
++
++  page->omp_cancellable = g_cancellable_new ();
++  page->omp_stdin = g_object_ref (g_subprocess_get_stdin_pipe (page->omp));
++  page->omp_stdout = g_data_input_stream_new (g_subprocess_get_stdout_pipe (page->omp));
++  g_data_input_stream_set_newline_type (page->omp_stdout, G_DATA_STREAM_NEWLINE_TYPE_LF);
++
++  g_subprocess_wait_async (page->omp, page->omp_cancellable, omp_exited_cb, page);
++  omp_read_next_line (page);
++
++  return TRUE;
++}
++
++static void
++close_input_dialog (GisAiAssistantPage *page)
++{
++  g_clear_pointer (&page->input_request, g_free);
++  if (page->input_dialog != NULL)
++    adw_dialog_force_close (page->input_dialog);
++}
++
++/* Ends omp without touching the page's widgets */
++static void
++omp_teardown (GisAiAssistantPage *page)
++{
++  close_input_dialog (page);
++
++  if (page->omp_cancellable != NULL)
++    g_cancellable_cancel (page->omp_cancellable);
++  if (page->omp != NULL)
++    g_subprocess_force_exit (page->omp);
++
++  g_clear_object (&page->omp_cancellable);
++  g_clear_object (&page->omp_stdin);
++  g_clear_object (&page->omp_stdout);
++  g_clear_object (&page->omp);
++  g_queue_clear_full (&page->omp_outbox, (GDestroyNotify) g_bytes_unref);
++  page->omp_writing = FALSE;
++  page->omp_ready = FALSE;
++
++  g_clear_pointer (&page->providers_request, g_free);
++  g_clear_pointer (&page->login_request, g_free);
++}
++
++static void
++omp_stop (GisAiAssistantPage *page)
++{
++  omp_teardown (page);
++  gtk_widget_set_visible (page->signin_spinner, FALSE);
++  update_sign_in_row (page);
++}
++
++static gboolean
++omp_send (GisAiAssistantPage *page,
++          JsonNode           *message)
++{
++  g_autofree char *text = NULL;
++  char *line;
++
++  if (!omp_start (page))
++    return FALSE;
++
++  text = json_to_string (message, FALSE);
++  line = g_strconcat (text, "\n", NULL);
++  g_queue_push_tail (&page->omp_outbox, g_bytes_new_take (line, strlen (line)));
++  omp_flush (page);
++
++  return TRUE;
++}
++
++/* announce: say so while waiting; a refresh after signing in keeps the
++ * sign-in result on show instead */
++static void
++request_providers (GisAiAssistantPage *page,
++                   gboolean            announce)
++{
++  g_autoptr(JsonNode) message = NULL;
++
++  if (page->providers_request != NULL)
++    return;
++
++  page->providers_request = omp_next_id (page);
++  message = omp_message ("get_login_providers", page->providers_request, NULL);
++  if (announce)
++    set_signin_status (page, TRUE, _("Looking for providers…"));
++  if (!omp_send (page, message))
++    g_clear_pointer (&page->providers_request, g_free);
++}
++
++static void
++providers_received (GisAiAssistantPage *page,
++                    JsonObject         *response)
++{
++  JsonObject *data = NULL;
++  JsonArray *providers = NULL;
++  guint selected;
++
++  g_clear_pointer (&page->providers_request, g_free);
++
++  if (json_object_get_boolean_member_with_default (response, "success", FALSE) &&
++      (data = object_member (response, "data")) != NULL)
++    providers = array_member (data, "providers");
++
++  if (providers == NULL)
++    {
++      set_signin_status (page, FALSE, _("Could not list the providers to sign in to."));
++      update_sign_in_row (page);
++      return;
++    }
++
++  selected = adw_combo_row_get_selected (ADW_COMBO_ROW (page->provider_row));
++  g_ptr_array_set_size (page->provider_ids, 0);
++  gtk_string_list_splice (page->provider_names, 0,
++                          g_list_model_get_n_items (G_LIST_MODEL (page->provider_names)),
++                          NULL);
++
++  for (guint i = 0; i < json_array_get_length (providers); i++)
++    {
++      JsonNode *node = json_array_get_element (providers, i);
++      JsonObject *provider = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
++      const char *id, *name;
++      g_autofree char *label = NULL;
++
++      if (provider == NULL ||
++          !json_object_get_boolean_member_with_default (provider, "available", FALSE))
++        continue;
++
++      id = json_object_get_string_member_with_default (provider, "id", NULL);
++      name = json_object_get_string_member_with_default (provider, "name", id);
++      if (id == NULL)
++        continue;
++
++      if (json_object_get_boolean_member_with_default (provider, "authenticated", FALSE))
++        /* Translators: a model provider the person is already signed in to */
++        label = g_strdup_printf (_("%s (signed in)"), name);
++      else
++        label = g_strdup (name);
++
++      g_ptr_array_add (page->provider_ids, g_strdup (id));
++      gtk_string_list_append (page->provider_names, label);
++      {
++        g_autoptr(GObject) item = g_list_model_get_item (G_LIST_MODEL (page->provider_names),
++                                                         page->provider_ids->len - 1);
++        g_object_set_data_full (item, "provider-name", g_strdup (name), g_free);
++      }
++    }
++
++  if (selected != GTK_INVALID_LIST_POSITION && selected < page->provider_ids->len)
++    adw_combo_row_set_selected (ADW_COMBO_ROW (page->provider_row), selected);
++
++  if (page->provider_ids->len == 0)
++    set_signin_status (page, FALSE, _("There are no providers to sign in to."));
++  else if (gtk_widget_get_visible (page->signin_spinner))
++    set_signin_status (page, FALSE, NULL);
++
++  update_sign_in_row (page);
++}
++
++static void
++login_finished (GisAiAssistantPage *page,
++                JsonObject         *response)
++{
++  g_autofree char *text = NULL;
++
++  g_clear_pointer (&page->login_request, g_free);
++  close_input_dialog (page);
++
++  if (json_object_get_boolean_member_with_default (response, "success", FALSE))
++    {
++      /* Translators: the parameter is a model provider, like "Anthropic" */
++      text = g_strdup_printf (_("Signed in to %s."), page->login_provider_name);
++      set_signin_status (page, FALSE, text);
++      update_sign_in_row (page);
++      request_providers (page, FALSE);
++      return;
++    }
++
++  /* Translators: the first parameter is a model provider, like "Anthropic";
++   * the second is the reason, in English, from Oh My Pi */
++  text = g_strdup_printf (_("Could not sign in to %s: %s"),
++                          page->login_provider_name,
++                          json_object_get_string_member_with_default (response, "error",
++                                                                      _("unknown error")));
++  set_signin_status (page, FALSE, text);
++  update_sign_in_row (page);
++}
++
++static void
++uri_launched_cb (GObject      *source,
++                 GAsyncResult *result,
++                 gpointer      user_data)
++{
++  g_autoptr(GError) error = NULL;
++
++  if (!gtk_uri_launcher_launch_finish (GTK_URI_LAUNCHER (source), result, &error))
++    g_warning ("Could not open the sign-in page: %s", error->message);
++}
++
++static void
++open_uri (GisAiAssistantPage *page,
++          const char         *uri)
++{
++  g_autoptr(GtkUriLauncher) launcher = gtk_uri_launcher_new (uri);
++  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (page));
++
++  gtk_uri_launcher_launch (launcher, GTK_IS_WINDOW (root) ? GTK_WINDOW (root) : NULL,
++                           NULL, uri_launched_cb, NULL);
++}
++
++static void
++input_dialog_response_cb (AdwAlertDialog     *dialog,
++                          const char         *response,
++                          GisAiAssistantPage *page)
++{
++  g_autofree char *request = g_steal_pointer (&page->input_request);
++
++  if (request == NULL)
++    return;
++
++  if (page->omp == NULL)
++    return;
++
++  if (g_strcmp0 (response, "continue") == 0)
++    {
++      g_autoptr(JsonNode) message = NULL;
++
++      message = omp_message ("extension_ui_response", request,
++                             "value", gtk_editable_get_text (GTK_EDITABLE (page->input_entry)),
++                             NULL);
++      omp_send (page, message);
++    }
++  else
++    {
++      omp_reply_cancelled (page, request);
++    }
++}
++
++static void
++input_dialog_closed_cb (AdwDialog          *dialog,
++                        GisAiAssistantPage *page)
++{
++  if (page->input_dialog == dialog)
++    {
++      page->input_dialog = NULL;
++      page->input_entry = NULL;
++    }
++}
++
++/* Oh My Pi asks for a code or other plain text while signing in. */
++static void
++show_input_dialog (GisAiAssistantPage *page,
++                   JsonObject         *request)
++{
++  const char *id = json_object_get_string_member_with_default (request, "id", NULL);
++  const char *title = json_object_get_string_member_with_default (request, "title", "");
++  const char *placeholder = json_object_get_string_member_with_default (request, "placeholder", NULL);
++  gboolean secret = json_object_get_boolean_member_with_default (request, "secret", FALSE);
++  AdwDialog *dialog;
++  GtkWidget *entry;
++
++  if (id == NULL)
++    return;
++
++  if (page->input_request != NULL)
++    {
++      /* One question at a time */
++      omp_reply_cancelled (page, id);
++      return;
++    }
++
++  if (secret)
++    {
++      entry = gtk_password_entry_new ();
++      gtk_password_entry_set_show_peek_icon (GTK_PASSWORD_ENTRY (entry), TRUE);
++      g_object_set (entry, "activates-default", TRUE, "placeholder-text", placeholder, NULL);
++    }
++  else
++    {
++      entry = gtk_entry_new ();
++      gtk_entry_set_activates_default (GTK_ENTRY (entry), TRUE);
++      gtk_entry_set_placeholder_text (GTK_ENTRY (entry), placeholder);
++    }
++
++  dialog = adw_alert_dialog_new (_("Sign In"), title);
++  adw_alert_dialog_set_extra_child (ADW_ALERT_DIALOG (dialog), entry);
++  adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog),
++                                  "cancel", _("_Cancel"),
++                                  "continue", _("C_ontinue"),
++                                  NULL);
++  adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "continue",
++                                            ADW_RESPONSE_SUGGESTED);
++  adw_alert_dialog_set_default_response (ADW_ALERT_DIALOG (dialog), "continue");
++  adw_alert_dialog_set_close_response (ADW_ALERT_DIALOG (dialog), "cancel");
++
++  page->input_request = g_strdup (id);
++  page->input_dialog = dialog;
++  page->input_entry = entry;
++  g_signal_connect (dialog, "response", G_CALLBACK (input_dialog_response_cb), page);
++  g_signal_connect (dialog, "closed", G_CALLBACK (input_dialog_closed_cb), page);
++
++  adw_dialog_present (dialog, GTK_WIDGET (page));
++  gtk_widget_grab_focus (entry);
++}
++
++static void
++ui_request_received (GisAiAssistantPage *page,
++                     JsonObject         *request)
++{
++  const char *id = json_object_get_string_member_with_default (request, "id", NULL);
++  const char *method = json_object_get_string_member_with_default (request, "method", "");
++
++  if (g_str_equal (method, "open_url"))
++    {
++      const char *url = json_object_get_string_member_with_default (request, "url", NULL);
++      const char *instructions = json_object_get_string_member_with_default (request, "instructions", NULL);
++
++      if (page->login_request == NULL || url == NULL)
++        return;
++
++      open_uri (page, url);
++      set_signin_status (page, TRUE,
++                         instructions != NULL ? instructions
++                                              : _("Continue signing in in your web browser."));
++    }
++  else if (g_str_equal (method, "input"))
++    {
++      if (page->login_request != NULL)
++        show_input_dialog (page, request);
++      else if (id != NULL)
++        omp_reply_cancelled (page, id);
++    }
++  else if (g_str_equal (method, "notify"))
++    {
++      if (page->login_request != NULL)
++        set_signin_status (page, TRUE,
++                           json_object_get_string_member_with_default (request, "message", NULL));
++    }
++  else if (g_str_equal (method, "cancel"))
++    {
++      const char *target = json_object_get_string_member_with_default (request, "targetId", NULL);
++
++      if (target != NULL && g_strcmp0 (target, page->input_request) == 0)
++        close_input_dialog (page);
++    }
++  else if (id != NULL &&
++           (g_str_equal (method, "select") || g_str_equal (method, "confirm") ||
++            g_str_equal (method, "editor") || g_str_equal (method, "ask") ||
++            g_str_equal (method, "form")))
++    {
++      /* Dialogs that this page does not offer: answer so omp does not wait */
++      omp_reply_cancelled (page, id);
++    }
++}
++
++static void
++omp_line_received (GisAiAssistantPage *page,
++                   const char         *line)
++{
++  g_autoptr(JsonParser) parser = json_parser_new ();
++  JsonNode *root;
++  JsonObject *object;
++  const char *type, *id;
++
++  if (!json_parser_load_from_data (parser, line, -1, NULL))
++    return;
++
++  root = json_parser_get_root (parser);
++  if (root == NULL || !JSON_NODE_HOLDS_OBJECT (root))
++    return;
++
++  object = json_node_get_object (root);
++  type = json_object_get_string_member_with_default (object, "type", "");
++  id = json_object_get_string_member_with_default (object, "id", NULL);
++
++  if (g_str_equal (type, "ready"))
++    {
++      page->omp_ready = TRUE;
++      omp_flush (page);
++    }
++  else if (g_str_equal (type, "response"))
++    {
++      if (id != NULL && g_strcmp0 (id, page->providers_request) == 0)
++        providers_received (page, object);
++      else if (id != NULL && g_strcmp0 (id, page->login_request) == 0)
++        login_finished (page, object);
++    }
++  else if (g_str_equal (type, "extension_ui_request"))
++    {
++      ui_request_received (page, object);
++    }
++}
++
++static void
++omp_line_read_cb (GObject      *source,
++                  GAsyncResult *result,
++                  gpointer      user_data)
++{
++  GisAiAssistantPage *page = user_data;
++  g_autoptr(GError) error = NULL;
++  g_autofree char *line = NULL;
++
++  line = g_data_input_stream_read_line_finish_utf8 (G_DATA_INPUT_STREAM (source),
++                                                    result, NULL, &error);
++  if (error != NULL)
++    {
++      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        g_warning ("Could not read from omp: %s", error->message);
++      return;
++    }
++
++  /* End of output (omp_exited_cb tidies up), or an omp that has gone */
++  if (line == NULL || page->omp_stdout != G_DATA_INPUT_STREAM (source))
++    return;
++
++  omp_line_received (page, line);
++
++  /* Handling the line may have stopped omp */
++  if (page->omp_stdout == G_DATA_INPUT_STREAM (source))
++    omp_read_next_line (page);
++}
++
++static void
++omp_read_next_line (GisAiAssistantPage *page)
++{
++  g_data_input_stream_read_line_async (page->omp_stdout, G_PRIORITY_DEFAULT,
++                                       page->omp_cancellable,
++                                       omp_line_read_cb, page);
++}
++
++/* Page {{{2 */
++
++static void
++sign_in_row_activated_cb (GisAiAssistantPage *page)
++{
++  g_autoptr(JsonNode) message = NULL;
++  g_autofree char *text = NULL;
++  guint selected;
++
++  if (page->login_request != NULL)
++    {
++      omp_stop (page);
++      set_signin_status (page, FALSE, _("Sign-in cancelled."));
++      return;
++    }
++
++  selected = adw_combo_row_get_selected (ADW_COMBO_ROW (page->provider_row));
++  if (selected == GTK_INVALID_LIST_POSITION || selected >= page->provider_ids->len)
++    return;
++
++  {
++    g_autoptr(GObject) item = g_list_model_get_item (G_LIST_MODEL (page->provider_names), selected);
++
++    g_free (page->login_provider_name);
++    page->login_provider_name = g_strdup (g_object_get_data (item, "provider-name"));
++  }
++
++  page->login_request = omp_next_id (page);
++  message = omp_message ("login", page->login_request,
++                         "providerId", g_ptr_array_index (page->provider_ids, selected),
++                         NULL);
++
++  /* Translators: the parameter is a model provider, like "Anthropic" */
++  text = g_strdup_printf (_("Signing in to %s…"), page->login_provider_name);
++  set_signin_status (page, TRUE, text);
++  update_sign_in_row (page);
++  if (!omp_send (page, message))
++    {
++      g_clear_pointer (&page->login_request, g_free);
++      update_sign_in_row (page);
++    }
++}
++
++/* Signing in goes through Oh My Pi, so it is offered for the agents that use
++ * its sign-in: Agents and omp itself. */
++static void
++update_signin_group (GisAiAssistantPage *page)
++{
++  const char *agent = selected_agent (page);
++  gboolean visible = page->omp_path != NULL &&
++                     (g_strcmp0 (agent, "agents") == 0 || g_strcmp0 (agent, "omp") == 0);
++
++  gtk_widget_set_visible (page->signin_group, visible);
++
++  if (visible && page->provider_ids->len == 0)
++    request_providers (page, TRUE);
++}
++
++static void
++choice_toggled_cb (GisAiAssistantPage *page,
++                   GtkCheckButton     *check)
++{
++  if (!gtk_check_button_get_active (check))
++    return;
++
++  gis_page_set_complete (GIS_PAGE (page), selected_agent (page) != NULL);
++  update_signin_group (page);
++}
++
++static void
++open_in_software_cb (GtkButton          *button,
++                     GisAiAssistantPage *page)
++{
++  g_autofree char *uri = g_strconcat ("appstream://",
++                                      (const char *) g_object_get_data (G_OBJECT (button), "app-id"),
++                                      NULL);
++  open_uri (page, uri);
++}
++
++static GtkWidget *
++add_choice (GisAiAssistantPage *page,
++            GtkWidget          *group,
++            const char         *agent_id,
++            const char         *title,
++            const char         *subtitle,
++            gboolean            available)
++{
++  GPtrArray *checks = g_object_get_data (G_OBJECT (group), "checks");
++  GtkWidget *row = adw_action_row_new ();
++  GtkWidget *check = gtk_check_button_new ();
++
++  if (checks == NULL)
++    {
++      checks = g_ptr_array_new ();
++      g_object_set_data_full (G_OBJECT (group), "checks", checks,
++                              (GDestroyNotify) g_ptr_array_unref);
++    }
++
++  adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), title);
++  adw_preferences_row_set_use_markup (ADW_PREFERENCES_ROW (row), FALSE);
++  if (subtitle != NULL)
++    adw_action_row_set_subtitle (ADW_ACTION_ROW (row), subtitle);
++
++  gtk_widget_set_valign (check, GTK_ALIGN_CENTER);
++  gtk_widget_set_sensitive (check, available);
++  if (page->group_check == NULL)
++    page->group_check = check;
++  else
++    gtk_check_button_set_group (GTK_CHECK_BUTTON (check), GTK_CHECK_BUTTON (page->group_check));
++  g_object_set_data_full (G_OBJECT (check), "agent-id", g_strdup (agent_id), g_free);
++  g_signal_connect_swapped (check, "toggled", G_CALLBACK (choice_toggled_cb), page);
++
++  adw_action_row_add_prefix (ADW_ACTION_ROW (row), check);
++  if (available)
++    adw_action_row_set_activatable_widget (ADW_ACTION_ROW (row), check);
++
++  adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), row);
++  g_ptr_array_add (checks, check);
++
++  return row;
++}
++
++static void
++add_app_choice (GisAiAssistantPage *page,
++                const AgentChoice  *choice,
++                gboolean            recommended)
++{
++  g_autofree char *desktop_id = g_strconcat (choice->app_id, ".desktop", NULL);
++  g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new (desktop_id);
++  const char *subtitle;
++  GtkWidget *row;
++
++  if (info != NULL)
++    subtitle = recommended ? _("Recommended") : NULL;
++  else
++    subtitle = recommended ? _("Recommended. Not installed: you can get it from Software later.")
++                           : _("Not installed: you can get it from Software later.");
++
++  row = add_choice (page, page->apps_group, choice->id, choice->name, subtitle, info != NULL);
++
++  if (info == NULL)
++    {
++      GtkWidget *button = gtk_button_new_with_mnemonic (_("_View in Software"));
++
++      gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
++      g_object_set_data_full (G_OBJECT (button), "app-id", g_strdup (choice->app_id), g_free);
++      g_signal_connect (button, "clicked", G_CALLBACK (open_in_software_cb), page);
++      adw_action_row_add_suffix (ADW_ACTION_ROW (row), button);
++    }
++}
++
++static void
++add_choices (GisAiAssistantPage *page)
++{
++  GtkWidget *none_row;
++
++  for (gsize i = 0; i < G_N_ELEMENTS (app_choices); i++)
++    add_app_choice (page, &app_choices[i], i == 0);
++
++  none_row = add_choice (page, page->apps_group, NULL, _("None"), _("No agent features"), TRUE);
++  page->none_check = adw_action_row_get_activatable_widget (ADW_ACTION_ROW (none_row));
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cli_choices); i++)
++    {
++      g_autofree char *path = g_find_program_in_path (cli_choices[i].program);
++
++      if (path == NULL)
++        continue;
++
++      add_choice (page, page->cli_group, cli_choices[i].id, cli_choices[i].name,
++                  cli_choices[i].program, TRUE);
++      gtk_widget_set_visible (page->cli_group, TRUE);
++    }
++
++  gtk_check_button_set_active (GTK_CHECK_BUTTON (page->none_check), TRUE);
++}
++
++static void
++gis_ai_assistant_page_constructed (GObject *object)
++{
++  GisAiAssistantPage *page = GIS_AI_ASSISTANT_PAGE (object);
++
++  G_OBJECT_CLASS (gis_ai_assistant_page_parent_class)->constructed (object);
++
++  page->shell_settings = shell_settings_new ();
++  page->omp_path = g_find_program_in_path ("omp");
++  page->provider_ids = g_ptr_array_new_with_free_func (g_free);
++  page->provider_names = gtk_string_list_new (NULL);
++  adw_combo_row_set_model (ADW_COMBO_ROW (page->provider_row),
++                           G_LIST_MODEL (page->provider_names));
++
++  add_choices (page);
++
++  /* None is chosen: Skip, which leaves default-agent alone */
++  gis_page_set_skippable (GIS_PAGE (page), TRUE);
++  gis_page_set_complete (GIS_PAGE (page), FALSE);
++}
++
++static void
++gis_ai_assistant_page_dispose (GObject *object)
++{
++  GisAiAssistantPage *page = GIS_AI_ASSISTANT_PAGE (object);
++
++  omp_teardown (page);
++
++  g_clear_object (&page->shell_settings);
++  g_clear_object (&page->provider_names);
++  g_clear_pointer (&page->provider_ids, g_ptr_array_unref);
++
++  G_OBJECT_CLASS (gis_ai_assistant_page_parent_class)->dispose (object);
++}
++
++static void
++gis_ai_assistant_page_finalize (GObject *object)
++{
++  GisAiAssistantPage *page = GIS_AI_ASSISTANT_PAGE (object);
++
++  g_free (page->omp_path);
++  g_free (page->login_provider_name);
++
++  G_OBJECT_CLASS (gis_ai_assistant_page_parent_class)->finalize (object);
++}
++
++static gboolean
++gis_ai_assistant_page_apply (GisPage      *gis_page,
++                             GCancellable *cancellable)
++{
++  GisAiAssistantPage *page = GIS_AI_ASSISTANT_PAGE (gis_page);
++  const char *agent = selected_agent (page);
++
++  if (page->shell_settings == NULL)
++    {
++      if (agent != NULL)
++        g_warning ("Not setting the default agent: " SHELL_SCHEMA " has no "
++                   DEFAULT_AGENT_KEY " key");
++      return FALSE;
++    }
++
++  /* None restores the default, an empty default-agent */
++  if (agent == NULL)
++    g_settings_reset (page->shell_settings, DEFAULT_AGENT_KEY);
++  else
++    g_settings_set_string (page->shell_settings, DEFAULT_AGENT_KEY, agent);
++
++  return FALSE;
++}
++
++static void
++gis_ai_assistant_page_locale_changed (GisPage *page)
++{
++  gis_page_set_title (GIS_PAGE (page), _("AI Assistant"));
++}
++
++static void
++gis_ai_assistant_page_shown (GisPage *gis_page)
++{
++  GisAiAssistantPage *page = GIS_AI_ASSISTANT_PAGE (gis_page);
++  g_autofree char *stamp = g_build_filename (g_get_user_config_dir (),
++                                             GIS_AI_ASSISTANT_STAMP_FILE, NULL);
++  g_autoptr(GError) error = NULL;
++
++  /* Offered once: closing the window now does not bring it back */
++  if (!gis_get_mock_mode () &&
++      (g_mkdir_with_parents (g_get_user_config_dir (), 0700) != 0 ||
++       !g_file_set_contents (stamp, "yes", -1, &error)))
++    g_warning ("Unable to create %s: %s", stamp,
++               error != NULL ? error->message : g_strerror (errno));
++
++  gtk_widget_grab_focus (page->none_check);
++}
++
++static void
++gis_ai_assistant_page_class_init (GisAiAssistantPageClass *klass)
++{
++  GisPageClass *page_class = GIS_PAGE_CLASS (klass);
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  gtk_widget_class_set_template_from_resource (GTK_WIDGET_CLASS (klass), "/org/gnome/initial-setup/gis-ai-assistant-page.ui");
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisAiAssistantPage, apps_group);
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisAiAssistantPage, cli_group);
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisAiAssistantPage, signin_group);
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisAiAssistantPage, provider_row);
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisAiAssistantPage, sign_in_row);
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisAiAssistantPage, signin_spinner);
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisAiAssistantPage, signin_status_label);
++  gtk_widget_class_bind_template_callback (GTK_WIDGET_CLASS (klass), sign_in_row_activated_cb);
++
++  page_class->page_id = PAGE_ID;
++  page_class->locale_changed = gis_ai_assistant_page_locale_changed;
++  page_class->apply = gis_ai_assistant_page_apply;
++  page_class->shown = gis_ai_assistant_page_shown;
++  object_class->constructed = gis_ai_assistant_page_constructed;
++  object_class->dispose = gis_ai_assistant_page_dispose;
++  object_class->finalize = gis_ai_assistant_page_finalize;
++}
++
++static void
++gis_ai_assistant_page_init (GisAiAssistantPage *page)
++{
++  g_type_ensure (GIS_TYPE_PAGE_HEADER);
++  gtk_widget_init_template (GTK_WIDGET (page));
++}
++
++GisPage *
++gis_prepare_ai_assistant_page (GisDriver *driver)
++{
++  /* Existing-user mode only, and only with Oh My Pi installed */
++  if (gis_driver_get_mode (driver) != GIS_DRIVER_MODE_EXISTING_USER ||
++      !gis_ai_assistant_page_wanted ())
++    return NULL;
++
++  return g_object_new (GIS_TYPE_AI_ASSISTANT_PAGE,
++                       "driver", driver,
++                       NULL);
++}
+diff --git a/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.h b/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.h
+new file mode 100644
+index 0000000..faf2ee1
+--- /dev/null
++++ b/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.h
+@@ -0,0 +1,38 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include <glib-object.h>
++
++#include "gnome-initial-setup.h"
++
++G_BEGIN_DECLS
++
++/* In the user's configuration directory once the page has been offered.
++ * The copy worker does not copy it from GNOME Initial Setup's own home, so
++ * an account created in new-user mode gets the page on its first login. */
++#define GIS_AI_ASSISTANT_STAMP_FILE "gnome-initial-setup-ai-assistant-done"
++
++#define GIS_TYPE_AI_ASSISTANT_PAGE (gis_ai_assistant_page_get_type ())
++G_DECLARE_FINAL_TYPE (GisAiAssistantPage, gis_ai_assistant_page, GIS, AI_ASSISTANT_PAGE, GisPage);
++
++gboolean gis_ai_assistant_page_wanted (void);
++GisPage *gis_prepare_ai_assistant_page (GisDriver *driver);
++
++G_END_DECLS
+diff --git a/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.ui b/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.ui
+new file mode 100644
+index 0000000..9c75bce
+--- /dev/null
++++ b/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.ui
+@@ -0,0 +1,110 @@
++<?xml version="1.0"?>
++<interface>
++  <requires lib="gtk" version="4.0"/>
++  <template class="GisAiAssistantPage" parent="GisPage">
++
++    <child>
++      <object class="AdwPreferencesPage">
++
++        <child>
++          <object class="AdwPreferencesGroup">
++            <property name="accessible-role">group</property>
++            <child>
++              <object class="GisPageHeader" id="header">
++                <property name="margin_top">24</property>
++                <property name="title" translatable="yes">AI Assistant</property>
++                <property name="subtitle" translatable="yes">Choose an assistant to help with tasks on this computer. Agent features stay off unless you choose one.</property>
++                <property name="icon_name">chat-message-new-symbolic</property>
++                <property name="show_icon" bind-source="GisAiAssistantPage" bind-property="small-screen" bind-flags="invert-boolean|sync-create"/>
++              </object>
++            </child>
++          </object>
++        </child>
++
++        <child>
++          <object class="AdwPreferencesGroup" id="apps_group">
++            <property name="title" translatable="yes">Assistant</property>
++          </object>
++        </child>
++
++        <child>
++          <object class="AdwPreferencesGroup" id="cli_group">
++            <property name="title" translatable="yes">Command-Line Agents</property>
++            <property name="description" translatable="yes">Found on this computer. They open in a terminal.</property>
++            <property name="visible">False</property>
++          </object>
++        </child>
++
++        <child>
++          <object class="AdwPreferencesGroup" id="signin_group">
++            <property name="title" translatable="yes">Sign In</property>
++            <property name="description" translatable="yes">Optionally sign in to a model provider now. Your sign-in is kept in your home folder.</property>
++            <property name="visible">False</property>
++            <child>
++              <object class="AdwComboRow" id="provider_row">
++                <property name="title" translatable="yes">_Provider</property>
++                <property name="use-underline">True</property>
++                <property name="sensitive">False</property>
++              </object>
++            </child>
++            <child>
++              <object class="AdwButtonRow" id="sign_in_row">
++                <property name="title" translatable="yes">_Sign In</property>
++                <property name="use-underline">True</property>
++                <property name="sensitive">False</property>
++                <signal name="activated" handler="sign_in_row_activated_cb" object="GisAiAssistantPage" swapped="yes"/>
++              </object>
++            </child>
++            <child>
++              <object class="GtkBox">
++                <property name="margin-top">12</property>
++                <property name="spacing">6</property>
++                <child>
++                  <object class="AdwSpinner" id="signin_spinner">
++                    <property name="visible">False</property>
++                  </object>
++                </child>
++                <child>
++                  <object class="GtkLabel" id="signin_status_label">
++                    <property name="hexpand">True</property>
++                    <property name="wrap">True</property>
++                    <property name="wrap-mode">word-char</property>
++                    <property name="xalign">0.0</property>
++                    <property name="selectable">True</property>
++                    <accessibility>
++                      <property name="label" translatable="yes">Sign-in status</property>
++                    </accessibility>
++                    <style>
++                      <class name="caption"/>
++                    </style>
++                  </object>
++                </child>
++              </object>
++            </child>
++          </object>
++        </child>
++
++        <child>
++          <object class="AdwPreferencesGroup">
++            <child>
++              <object class="GtkLabel" id="footer_label">
++                <property name="valign">end</property>
++                <property name="vexpand">True</property>
++                <property name="label" translatable="yes">Apps that are not installed can be installed later from Software. Nothing is installed now.</property>
++                <property name="xalign">0.5</property>
++                <property name="justify">center</property>
++                <property name="wrap">True</property>
++                <property name="margin_bottom">18</property>
++                <style>
++                  <class name="dim-label"/>
++                </style>
++              </object>
++            </child>
++          </object>
++        </child>
++
++      </object>
++    </child>
++
++  </template>
++</interface>
+diff --git a/gnome-initial-setup/pages/ai-assistant/meson.build b/gnome-initial-setup/pages/ai-assistant/meson.build
+new file mode 100644
+index 0000000..5912209
+--- /dev/null
++++ b/gnome-initial-setup/pages/ai-assistant/meson.build
+@@ -0,0 +1,10 @@
++sources += gnome.compile_resources(
++    'ai-assistant-resources',
++    files('ai-assistant.gresource.xml'),
++    c_name: 'ai_assistant'
++)
++
++sources += files(
++    'gis-ai-assistant-page.c',
++    'gis-ai-assistant-page.h'
++)
+diff --git a/gnome-initial-setup/pages/meson.build b/gnome-initial-setup/pages/meson.build
+index 8d327f6..da0b9f4 100644
+--- a/gnome-initial-setup/pages/meson.build
++++ b/gnome-initial-setup/pages/meson.build
+@@ -1,5 +1,6 @@
+ pages = [
+    'account',
++   'ai-assistant',
+    'language',
+    'keyboard',
+    'network',
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index cc7e1df..90e4fde 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -16,6 +16,8 @@ gnome-initial-setup/pages/account/gis-account-page.ui
+ gnome-initial-setup/pages/account/um-photo-dialog.c
+ gnome-initial-setup/pages/account/um-realm-manager.c
+ gnome-initial-setup/pages/account/um-utils.c
++gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.c
++gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.ui
+ gnome-initial-setup/pages/keyboard/cc-input-chooser.c
+ gnome-initial-setup/pages/keyboard/gis-keyboard-page.c
+ gnome-initial-setup/pages/keyboard/gis-keyboard-page.ui

@@ -53,6 +53,7 @@ config:
       # live user's app grid too, to open it again after "Try Bluefin".
       install -Dm644 -t "$home/.local/share/applications" data/org.projectbluefin.Installer.desktop
       echo yes >"$home/.config/gnome-initial-setup-done"
+      echo yes >"$home/.config/gnome-initial-setup-ai-assistant-done"
       mkdir -p "$home/.config/systemd/user"
       for unit in oo7-daemon.service oo7-portal.service gnome-keyring-daemon.service \
                   gnome-keyring-daemon.socket dbus-org.freedesktop.secrets.service; do

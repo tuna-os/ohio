@@ -34,6 +34,14 @@ sudo bootc switch ghcr.io/tuna-os/ohio:stable
 
 Use `:testing` for the daily build.
 
+**NVIDIA GPUs:** `ghcr.io/tuna-os/ohio` is the non-NVIDIA image (AMD, Intel, and Nouveau). If you are switching from an NVIDIA image (such as `ghcr.io/projectbluefin/dakota-nvidia`) and want to keep the proprietary NVIDIA driver stack (open kernel modules for Turing+ GPUs: GTX 16xx, RTX 20xx–50xx), switch to `ghcr.io/tuna-os/ohio-nvidia:testing` instead — `:stable` promotion for `ohio-nvidia` is not wired yet (tracked in [#201](https://github.com/tuna-os/ohio/issues/201)):
+
+```sh
+sudo bootc switch ghcr.io/tuna-os/ohio-nvidia:testing
+```
+
+Switching an NVIDIA machine to the base `ghcr.io/tuna-os/ohio` image removes the proprietary driver stack so the NVIDIA GPU falls back to Nouveau (or the integrated GPU handles display). On boot without NVIDIA kernel modules, `ohio-nvidia-migrate` backs up and removes unmodified stock `/etc` NVIDIA module requests, modprobe rules, vendor ICDs, and dangling NVIDIA unit links without overwriting local customizations. After rebooting, check active GPU drivers with `lspci -nnk | grep -A3 -E 'VGA|3D|Display'`, or return to the previous deployment with `sudo bootc rollback`.
+
 **How Ohio ships:** there is no `.iso` file to download. The published medium is the installer image `ghcr.io/tuna-os/ohio-installer:ohio-tuna-<date>` on GHCR, cosign-signed. The browser builder and Escape Hatch stream it and write the ISO or the stick. The Live ISO is built, signed, and boot-tested in CI.
 
 **Why Ohio is not listed yet:** the builder catalog covers tunaOS's own images only. Ohio is a sibling image, and the catalog has no path for siblings yet. Closing that gap is what lets the builder and Escape Hatch offer Ohio the way they offer the other images.

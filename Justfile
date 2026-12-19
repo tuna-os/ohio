@@ -152,6 +152,10 @@ validate:
     python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
+    python3 -m unittest scripts.test_flatpak_remote_migrate
+    python3 -m unittest scripts.test_mimeapps_migrate
+    python3 -m unittest scripts.test_systemd_links_migrate
+    python3 -m unittest scripts.test_nvidia_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
 

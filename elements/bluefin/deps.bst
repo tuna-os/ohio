@@ -60,6 +60,7 @@ depends:
   - bluefin/just-overrides.bst
   - bluefin/zswap-config.bst
   - tuna/splash-kargs.bst
+  - tuna/bluetooth-kargs.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
   - bluefin/firstboot-date.bst
@@ -69,6 +70,10 @@ depends:
   # Text Editor as the plain-text default.
   - tuna/office-suite.bst
   - tuna/compass.bst
+  # The agent features' apps, off until the person picks an agent: Agents
+  # (a FlatPark preinstall) and its backend omp.
+  - tuna/agents.bst
+  - tuna/omp.bst
   # Ohio's Bazaar hook and bazaar.service preset, on top of common's Bazaar.
   - tuna/bazaar.bst
   # Opens .flatpakrepo files (Bazaar does not).
@@ -107,6 +112,23 @@ depends:
   - bluefin/vte.bst
   - bluefin/network.bst
   - bluefin/nfs-utils.bst
+  # LDAP client library for SSSD, adcli and realmd (#116).
+  - bluefin/openldap.bst
+  # Active Directory join tool, used by realmd and SSSD (#116).
+  - bluefin/adcli.bst
+  # Domain join service behind `realm join` and Enterprise Login (#116).
+  - bluefin/realmd.bst
+  # Samba support libraries SSSD links against; sssd follows (#116).
+  - bluefin/talloc.bst
+  - bluefin/tevent.bst
+  - bluefin/tdb.bst
+  - bluefin/ldb.bst
+  # SSSD's dhash and ini_config libraries (#116).
+  - bluefin/ding-libs.bst
+  # SSSD and sssd-kcm for FreeIPA, AD and LDAP logins (#116).
+  - bluefin/sssd.bst
+  # NSS and PAM wiring for SSSD (#116).
+  - bluefin/nsswitch-sss.bst
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
@@ -155,6 +177,10 @@ depends:
   - bluefin/migrate-var-home-passwd.bst
   - tuna/pam-migrate.bst
   - tuna/pam-keyring-migrate.bst
+  - tuna/flatpak-remote-migrate.bst
+  - tuna/mimeapps-migrate.bst
+  - tuna/systemd-links-migrate.bst
+  - tuna/nvidia-migrate.bst
 
   - gnome-build-meta.bst:gnomeos-deps/snapd.bst
   # Incus — system container and VM manager.

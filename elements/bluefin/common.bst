@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-157-g52951ecb736cc6991d410197343b352a13f11357
+  ref: v2026.11-168-g4968668e02dd5e4c661b9bdc0b6ffe06a08495d9
 # 0002-ghostty-dual-theme is gone: common's Ghostty profile follows the
 # GNOME Dark/Light style itself now.
 # 0003-uwelcome-interactive-only is gone: common guards uwelcome on an
@@ -28,6 +28,14 @@ sources:
 # Ohio's curated row (tuna/bazaar.bst) ahead of Bluefin's page.
 - kind: patch
   path: patches/common/0010-bazaar-tuna-curated-row-first.patch
+# ChairLift: hide the GNOME Shell extension switches (no gnome-extensions on
+# Tuna, #172) and send Help to TunaOS and Ohio's issue form (#163).
+- kind: patch
+  path: patches/common/0011-chairlift-tuna-config.patch
+# Report a Problem has no Ohio route in bluefin-report: `ujust report` and
+# the launcher open Ohio's issue form instead (#163).
+- kind: patch
+  path: patches/common/0012-report-ohio-issue-form.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -155,6 +163,7 @@ config:
       exit 1
     fi
     sed -i -e "s/ on Bluefin / on ${OS_NAME} /g" -e "s/On Bluefin, /On ${OS_NAME}, /g" \
+      -e "s/ Bluefin installs / ${OS_NAME} installs /g" \
       -e "s/@OS_NAME@/${OS_NAME}/g" "${BAZAAR_YAML}"
     if [ "$(sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" | wc -l)" != 0 ]; then
       sed -n '/Bluefin\|@OS_NAME@/p' "${BAZAAR_YAML}" >&2
@@ -249,4 +258,11 @@ config:
 
     # Add BudsLink to default system flatpaks
     echo 'flatpak "io.github.maniacx.BudsLink"' >> "%{install-root}%{datadir}/ublue-os/homebrew/system-flatpaks.Brewfile"
+
+    # Mirror the image's canonical /etc/xdg/mimeapps.list under
+    # /usr/share/ohio/xdg/mimeapps.list so ohio-mimeapps-migrate
+    # (tuna/mimeapps-migrate.bst) can reconcile retained stock MIME defaults
+    # after an in-place bootc switch or upgrade.
+    install -Dm0644 "%{install-root}%{sysconfdir}/xdg/mimeapps.list" \
+      "%{install-root}%{datadir}/ohio/xdg/mimeapps.list"
   - "%{install-extra}"

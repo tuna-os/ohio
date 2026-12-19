@@ -1,0 +1,11 @@
+# Agents (tuna-os/agents), the omp desktop frontend and the recommended
+# default agent, installed once on first boot by flatpak-preinstall.service
+# from FlatPark, the GPG-signed remote the image already carries
+# (/usr/share/flatpak/remotes.d/flatpark.flatpakrepo, from
+# projectbluefin/common), as Compass is. Installing it chooses nothing:
+# org.tuna.shell default-agent stays empty until the person picks an agent.
+# Until FlatPark lists the app, flatpak preinstall has nothing to install
+# for this entry. A person who uninstalls it keeps it uninstalled.
+[Flatpak Preinstall org.tunaos.Agents]
+Branch=stable
+IsRuntime=false

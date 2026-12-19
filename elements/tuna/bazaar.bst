@@ -11,7 +11,8 @@
 # - /usr/libexec/ohio-bazaar-migrate + ohio-bazaar-migrate.service: reconciles
 #   inherited /etc/bazaar stock files after bootc switch/upgrade while
 #   preserving intentional local edits and reporting conflicts;
-# - a user preset that enables bazaar.service, so the store stays warm.
+# - a user preset that enables bazaar.service, so the store stays warm, and a
+#   drop-in that skips it in GDM greeter sessions (no display there).
 #
 # The shell side (App Details and Uninstall… through Bazaar, its search
 # provider) is configured in files/dconf/13-tuna-compass and
@@ -57,3 +58,4 @@ config:
     enable ohio-bazaar-migrate.service
     PRESET
   - install -Dm0644 10-ohio-bazaar.preset "%{install-root}%{indep-libdir}/systemd/user-preset/10-ohio-bazaar.preset"
+  - install -Dm0644 10-ohio-skip-greeter.conf "%{install-root}%{indep-libdir}/systemd/user/bazaar.service.d/10-ohio-skip-greeter.conf"
