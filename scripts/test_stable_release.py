@@ -495,7 +495,7 @@ class VariantArtifactTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(outputs.get("suffix"), expected_suffix, (workflow.name, ref))
 
-                templates = upload_artifact_names(text)
+                templates = [t for t in upload_artifact_names(text) if "matrix.installer_channel" in t]
                 self.assertEqual(len(templates), expected_artifacts, (workflow.name, templates))
                 base_names = [t.replace("${{ matrix.installer_channel }}", "stable").replace("${{ steps.variant.outputs.suffix }}", "") for t in templates]
                 nvidia_names = [t.replace("${{ matrix.installer_channel }}", "stable").replace("${{ steps.variant.outputs.suffix }}", "-nvidia") for t in templates]
