@@ -224,13 +224,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          INSTALLER_CHANNEL: ${{ matrix.installer_channel }}
+          VARIANT_SUFFIX: ${{ steps.variant.outputs.suffix }}
         run: |
           sudo chmod a+r /tmp/plain-screenshot-final.ppm 2>/dev/null || true
 
           convert /tmp/plain-screenshot-final.ppm /tmp/plain-final-boot.png 2>/dev/null || true
           [[ -f /tmp/plain-final-boot.png ]] || exit 0
 
-          PATH_IN_REPO="plain-e2e/${RUN_ID}/${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}/final-boot.png"
+          PATH_IN_REPO="plain-e2e/${RUN_ID}/${INSTALLER_CHANNEL}${VARIANT_SUFFIX}/final-boot.png"
           EXISTING_SHA=$(gh api "/repos/${REPO}/contents/${PATH_IN_REPO}?ref=ci-screenshots" \
             --jq '.sha' 2>/dev/null || echo "")
 

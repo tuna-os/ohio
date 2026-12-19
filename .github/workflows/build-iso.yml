@@ -232,10 +232,11 @@ jobs:
 
       - name: Generate SHA256 checksum
         id: checksum
+        env:
+          ISO: ${{ steps.iso.outputs.path }}
+          DATED: ${{ steps.iso.outputs.dated }}
+          PRODUCT: ${{ steps.iso.outputs.product }}
         run: |
-          ISO="${{ steps.iso.outputs.path }}"
-          DATED="${{ steps.iso.outputs.dated }}"
-          PRODUCT="${{ steps.iso.outputs.product }}"
           sha256sum "$ISO" | sed "s|${ISO}|${DATED}|" | tee "output/${DATED}-CHECKSUM"
           sha256sum "$ISO" | sed "s|${ISO}|${PRODUCT}-live-latest.iso|" > "output/${PRODUCT}-live-latest.iso-CHECKSUM"
           echo "path=output/${DATED}-CHECKSUM" >> "$GITHUB_OUTPUT"
