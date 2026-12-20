@@ -55,3 +55,17 @@ Drop the overrides once the image gains `authselect`.
 `scripts/system-proof.sh` checks the PAM and NSS wiring and that
 `getent passwd root` still resolves. The end-to-end join test against the
 tuna-auth test servers needs a VM and is done by hand.
+
+`scripts/userdb-proof.sh` is an opt-in, advisory proof for userdb-only users
+such as tuna-auth's (UIDs 2,000,300,000-2,000,499,999). It serves a static
+`/run/userdb/tunauserdbproof.user` record, the path tuna-userdb's
+`io.systemd.UserDatabase` records take, so no tuna-auth code is installed. On
+the VM the plain install test leaves running, it checks that `getent passwd`
+and `userdbctl` resolve the user, that accounts-daemon handles
+`FindUserByName` and `CacheUser` and lists the user in `ListCachedUsers`, that
+`SystemAccount` is false, and it logs `UID_MIN`/`UID_MAX`, the disposition and
+accountsservice's human classification. A FAIL on the classification is a
+finding about UID limits, not a script bug. It removes the drop-in at the end.
+Run it from `test-plain-install.yml` with the `userdb_proof` dispatch input, or
+locally with `just plain-userdb-proof <target>`. Settings -> Users and the
+greeter need a person to look at them.
