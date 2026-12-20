@@ -54,7 +54,7 @@ for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
 done
 
 # shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} OHIO_TARGETS_PROOF=${OHIO_TARGETS_PROOF:-optional} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} OHIO_TARGETS_PROOF=${OHIO_TARGETS_PROOF:-required} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -428,12 +428,11 @@ else:
 fi
 
 echo "System targets"
-# Until elements/tuna/tuna-desktop.bst is pinned past the GDM
-# session-registration fix (tuna-desktop#1846), problems here are warnings on
-# every run. The default flips to required in the PR that bumps that pin;
-# OHIO_TARGETS_PROOF=required makes them fail the proof explicitly.
+# elements/tuna/tuna-desktop.bst now carries the GDM session-registration fix
+# (tuna-desktop#1846), so problems here fail the proof by default.
+# OHIO_TARGETS_PROOF=optional turns them into warnings.
 tfail() {
-    if [ "${OHIO_TARGETS_PROOF:-optional}" = required ]; then
+    if [ "${OHIO_TARGETS_PROOF:-required}" = required ]; then
         fail "$*"
     else
         echo "  warn: $*"

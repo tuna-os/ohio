@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The System targets section of system-proof.sh: warns by default, fails when required."""
+"""The System targets section of system-proof.sh: fails by default, warns when optional."""
 from __future__ import annotations
 
 import os
@@ -19,7 +19,7 @@ def _section() -> str:
     return text[start:end]
 
 
-def _run(required: bool) -> tuple[int, str]:
+def _run(optional: bool) -> tuple[int, str]:
     with tempfile.TemporaryDirectory() as tmp:
         bindir = Path(tmp)
         stubs = {
@@ -44,25 +44,26 @@ def _run(required: bool) -> tuple[int, str]:
             + 'echo "fails=$fails"\n'
         )
         env = {"PATH": f"{bindir}:{os.environ['PATH']}"}
-        if required:
-            env["OHIO_TARGETS_PROOF"] = "required"
+        if optional:
+            env["OHIO_TARGETS_PROOF"] = "optional"
         r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout
 
 
 class SystemTargetsTests(unittest.TestCase):
-    def test_default_only_warns(self):
+    def test_default_fails(self):
         rc, out = _run(False)
+        self.assertNotIn("fails=0", out)
+        self.assertIn("FAIL: graphical.target is inactive", out)
+        self.assertIn("FAIL: systemctl is-system-running = starting", out)
+        self.assertNotIn("warn:", out)
+
+    def test_optional_only_warns(self):
+        rc, out = _run(True)
         self.assertEqual(rc, 0, out)
         self.assertIn("fails=0", out)
         self.assertIn("warn: systemd jobs still queued", out)
         self.assertNotIn("FAIL:", out)
-
-    def test_required_fails(self):
-        rc, out = _run(True)
-        self.assertNotIn("fails=0", out)
-        self.assertIn("FAIL: graphical.target is inactive", out)
-        self.assertIn("FAIL: systemctl is-system-running = starting", out)
 
     def test_section_is_last(self):
         text = PROOF.read_text()
