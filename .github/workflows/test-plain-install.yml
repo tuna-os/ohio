@@ -59,6 +59,10 @@ on:
         description: 'Also run the advisory GNOME Initial Setup boot proof'
         type: boolean
         default: false
+      userdb_proof:
+        description: 'Also run the advisory userdb-only user proof (AccountsService, nss-systemd)'
+        type: boolean
+        default: false
   schedule:
     # Weekly on Tuesday 04:00 UTC, staggered from the LUKS e2e (Monday).
     - cron: '0 4 * * 2'
@@ -334,6 +338,24 @@ jobs:
         with:
           name: plain-e2e-system-proof-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: output/system-proof.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Userdb proof (userdb-only user through nss-systemd and accounts-daemon)
+        # Opt-in and advisory (#306): a static /run/userdb record in
+        # tuna-auth's UID range on the installed system the plain test left
+        # running (scripts/userdb-proof.sh). No tuna-auth code is installed.
+        id: userdb_proof
+        if: github.event_name == 'workflow_dispatch' && inputs.userdb_proof && steps.plain_test.outcome == 'success'
+        continue-on-error: true
+        run: just output_dir=output plain-userdb-proof "$TARGET"
+
+      - name: Upload userdb proof log
+        if: always() && steps.userdb_proof.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-userdb-proof-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
+          path: output/userdb-proof.log
           if-no-files-found: ignore
           retention-days: 14
 
