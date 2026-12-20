@@ -582,3 +582,9 @@ plain-wait-boot target:
 # mei_gsc_proxy and regulatory.db, pam_oo7's logging and the default fonts.
 plain-system-proof target:
     ./scripts/system-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/system-proof.log"
+
+# Opt-in userdb proof (#306) on the same running system: a userdb-only user
+# in tuna-auth's UID range, served from a static /run/userdb drop-in, through
+# nss-systemd and accounts-daemon (scripts/userdb-proof.sh).
+plain-userdb-proof target:
+    ./scripts/userdb-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/userdb-proof.log"
