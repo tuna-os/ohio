@@ -24,7 +24,7 @@ config:
       --libdir=%{libdir} \
       --disable-python \
       --without-gettext \
-      --bundled-libraries=NONE \
+      --bundled-libraries=cmocka \
       --builtin-libraries=replace
 
   build-commands:
@@ -32,3 +32,4 @@ config:
 
   install-commands:
   - make -j1 DESTDIR="%{install-root}" install
+  - rm -rf "%{install-root}%{libdir}/tevent"

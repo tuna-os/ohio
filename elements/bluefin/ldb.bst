@@ -28,7 +28,7 @@ config:
       --disable-python \
       --without-gettext \
       --without-ldb-lmdb \
-      --bundled-libraries=NONE \
+      --bundled-libraries=cmocka,popt \
       --builtin-libraries=replace
 
   build-commands:
