@@ -22,6 +22,11 @@ depends:
 config:
   configure-commands:
   - |
+    # ldb 2.9.2's lib/replace calls memset_explicit with a 4-argument signature
+    # whenever it is detected, but glibc >= 2.43 (the SDK ships 2.44) provides the
+    # C23 3-argument one. Skip the detection so the memset fallback is used.
+    sed -i "s/CHECK_FUNCS('memset_s memset_explicit')/CHECK_FUNCS('memset_s')/" lib/replace/wscript
+    grep -q "CHECK_FUNCS('memset_s')" lib/replace/wscript
     ./configure \
       --prefix=%{prefix} \
       --libdir=%{libdir} \
