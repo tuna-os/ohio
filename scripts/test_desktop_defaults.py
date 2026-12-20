@@ -1092,5 +1092,22 @@ class GdmFallbackSessionTests(unittest.TestCase):
         self.assertIn("FallbackSession=tuna", (ROOT / "files/tuna/custom.conf").read_text())
 
 
+class DockFavouritesTests(unittest.TestCase):
+    """The dock names only apps the image installs (#124)."""
+
+    def test_favorite_apps_are_pinned(self) -> None:
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(ROOT / "files/tuna/branding/zz2-ohio-branding.gschema.override")
+        favourites = ast.literal_eval(parser["org.gnome.shell"]["favorite-apps"])
+        self.assertEqual(favourites, [
+            "org.mozilla.firefox.desktop",
+            "org.gnome.Nautilus.desktop",
+            "org.tunaos.blueshell.desktop",
+            "io.github.kolunmi.Bazaar.desktop",
+        ])
+        for absent in ("org.mozilla.thunderbird.desktop", "org.gnome.Software.desktop", "code.desktop"):
+            self.assertNotIn(absent, favourites)
+
+
 if __name__ == "__main__":
     unittest.main()
