@@ -65,10 +65,13 @@ class Fake:
         if args[:2] == ["gh", "api"]:
             return self.s["compare"].get(args[2].split("/compare/", 1)[1], "diverged") + "\n"
         if args[0] == "skopeo":
-            tag = args[-1].rsplit(":", 1)[1]
-            if tag not in self.s["tags"]:
+            repo_tag = args[-1].removeprefix("docker://")
+            repo, tag = repo_tag.rsplit(":", 1)
+            table = (self.s["nvidia_tags"] if repo == ap.NVIDIA_IMAGE and "nvidia_tags" in self.s
+                     else self.s["tags"])
+            if tag not in table:
                 raise subprocess.CalledProcessError(1, args)
-            digest, rev = self.s["tags"][tag]
+            digest, rev = table[tag]
             return json.dumps({"Digest": digest, "Labels": {"org.opencontainers.image.revision": rev}})
         raise AssertionError(f"unexpected call {args}")
 
@@ -179,6 +182,32 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(decide(s)[0].action, "promote")
         s["promote-stable.yml"] = [dict(fail, databaseId=82)] + s["promote-stable.yml"]
         self.assertEqual(decide(s)[0].action, "stop")
+
+    def test_stops_when_nvidia_candidate_tag_is_missing(self):
+        s = base()
+        s["nvidia_tags"] = {"stable": (D_STABLE, STABLE)}
+        d, _ = decide(s)
+        self.assertEqual(d.action, "stop")
+        self.assertIn(f"{ap.NVIDIA_IMAGE}:{OLD} does not exist", d.reason)
+
+    def test_pre_nvidia_stable_returns_nothing_even_without_nvidia_tag(self):
+        s = base()
+        s["tags"]["stable"] = (D_OLD, OLD)
+        s["nvidia_tags"] = {}
+        self.assertEqual(decide(s)[0].action, "nothing")
+
+    def test_promotes_when_base_is_at_sha_but_nvidia_stable_is_not_yet_set(self):
+        s = base()
+        s["tags"]["stable"] = (D_OLD, OLD)
+        s["nvidia_tags"] = {OLD: ("sha256:" + "9" * 64, OLD)}
+        d, _ = decide(s)
+        self.assertEqual((d.action, d.sha), ("promote", OLD))
+
+    def test_nothing_when_candidate_is_not_ahead_of_nvidia_stable(self):
+        s = base()
+        s["nvidia_tags"] = {"stable": ("sha256:" + "8" * 64, NEW), OLD: ("sha256:" + "9" * 64, OLD)}
+        s["compare"][f"{NEW}...{OLD}"] = "behind"
+        self.assertEqual(decide(s)[0].action, "nothing")
 
 
 class WorkflowContractTests(unittest.TestCase):

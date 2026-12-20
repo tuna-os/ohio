@@ -1,10 +1,19 @@
-Subject: fix(brightness): replay dimming after scanout resumes
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unknown <unknown@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 03:18:38 +0000
+Subject: [PATCH 2/2] fix(brightness): replay dimming after scanout resumes
 
 Upstream-Status: Pending
 Exit: Drop when the tracked Tuna Desktop revision defers dimming until the owned connector is enabled.
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ crates/backlight/src/lib.rs                |  27 +-
+ crates/shell-gtk/src/brightness_service.rs | 283 ++++++++++++++-------
+ scripts/lib/gnome-brightness-proof.py      |  20 ++
+ 3 files changed, 236 insertions(+), 94 deletions(-)
 
 diff --git a/crates/backlight/src/lib.rs b/crates/backlight/src/lib.rs
-index 36a02e2e..cf6e53d3 100644
+index 36a02e2e4..cf6e53d3c 100644
 --- a/crates/backlight/src/lib.rs
 +++ b/crates/backlight/src/lib.rs
 @@ -13,6 +13,9 @@ use tuna_output::NativeOutputInfo;
@@ -71,7 +80,7 @@ index 36a02e2e..cf6e53d3 100644
          assert!(owner_current(&selected).is_err());
          assert!(readback(device).is_err());
 diff --git a/crates/shell-gtk/src/brightness_service.rs b/crates/shell-gtk/src/brightness_service.rs
-index c6237824..6fd63a08 100644
+index c62378243..6fd63a08a 100644
 --- a/crates/shell-gtk/src/brightness_service.rs
 +++ b/crates/shell-gtk/src/brightness_service.rs
 @@ -6,6 +6,8 @@ use glib::variant::ToVariant;
@@ -212,8 +221,13 @@ index c6237824..6fd63a08 100644
          self.refresh();
 -        if !policy.auto.is_finite() {
 -            done(Err("non-finite automatic brightness target".into()));
-+        if self.busy.get() {
-+            done(Ok(0.0));
+-            return;
+-        }
+         if self.busy.get() {
+-            // Dropping SetDimming(false) here left `dimming` set and every
+-            // brightness target clamped to the idle level. Keep the latest.
+-            self.policy_requested.set(Some((policy, reset)));
+             done(Ok(0.0));
              return;
          }
 +        if self.inventory_error.borrow().0.as_deref() == Some(CONNECTOR_DISABLED)
@@ -243,14 +257,11 @@ index c6237824..6fd63a08 100644
 +    }
 +    fn set_auto(self: &Rc<Self>, value: f64, done: Done) {
 +        self.refresh();
-         if self.busy.get() {
--            // Dropping SetDimming(false) here left `dimming` set and every
--            // brightness target clamped to the idle level. Keep the latest.
--            self.policy_requested.set(Some((policy, reset)));
++        if self.busy.get() {
 +            self.auto_requested.set(Some(value));
-             done(Ok(0.0));
-             return;
-         }
++            done(Ok(0.0));
++            return;
++        }
 +        let mut policy = self.model.borrow().policy;
 +        policy.auto = value;
 +        self.policy(policy, value < 0.0, None, done);
@@ -519,7 +530,7 @@ index c6237824..6fd63a08 100644
  }
  
 diff --git a/scripts/lib/gnome-brightness-proof.py b/scripts/lib/gnome-brightness-proof.py
-index 737c68a1..5d957538 100644
+index 737c68a18..5d957538a 100644
 --- a/scripts/lib/gnome-brightness-proof.py
 +++ b/scripts/lib/gnome-brightness-proof.py
 @@ -274,6 +274,26 @@ def main():

@@ -111,6 +111,19 @@ class PamMigrateTests(unittest.TestCase):
         status = json.loads((root / "run/ohio-pam-migrate/status.json").read_text())
         self.assertEqual(status["status"], "clean")
 
+    def test_spdx_license_sidecars_are_not_pam_files(self) -> None:
+        # REUSE ships SPDX sidecars such as /etc/pam.d/chfn.license next to
+        # the PAM files; PAM never reads them, so check must not flag them.
+        root = self.make_tree(postlogin=SEALED_POSTLOGIN)
+        (root / "etc/pam.d/chfn.license").write_text(
+            "SPDX-FileCopyrightText: 1990 - 1994 Julianne Frances Haugh\n"
+            "SPDX-License-Identifier: BSD-3-Clause\n",
+            encoding="utf-8",
+        )
+        res = self.run_cli("check", "--root", str(root), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(json.loads(res.stdout)["clean"])
+
     def test_classic_postlogin_detection_migration_and_rollback(self) -> None:
         root = self.make_tree(postlogin=CLASSIC_POSTLOGIN)
         check = self.run_cli("check", "--root", str(root), "--json")
@@ -146,6 +159,32 @@ class PamMigrateTests(unittest.TestCase):
         rb = self.run_cli("rollback", "--root", str(root))
         self.assertEqual(rb.returncode, 0, rb.stderr)
         self.assertEqual((root / "etc/pam.d/postlogin").read_text(), CLASSIC_POSTLOGIN)
+
+    def test_boot_after_rollback_holds_and_apply_clears_hold(self) -> None:
+        root = self.make_tree(postlogin=CLASSIC_POSTLOGIN)
+        self.assertEqual(self.run_cli("boot", "--root", str(root)).returncode, 0)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), SEALED_POSTLOGIN)
+
+        rb = self.run_cli("rollback", "--root", str(root))
+        self.assertEqual(rb.returncode, 0, rb.stderr)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), CLASSIC_POSTLOGIN)
+
+        # The next boot must not undo the explicit rollback.
+        boot_after_rb = self.run_cli("boot", "--root", str(root))
+        self.assertEqual(boot_after_rb.returncode, 0, boot_after_rb.stderr)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), CLASSIC_POSTLOGIN)
+        status = json.loads((root / "run/ohio-pam-migrate/status.json").read_text())
+        self.assertEqual(status["status"], "held_after_rollback")
+        self.assertTrue((root / "var/lib/ohio/pam-backups/rollback-hold.json").is_file())
+
+        # Explicit apply clears the hold and re-applies the migration.
+        apply_res = self.run_cli("apply", "--root", str(root))
+        self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), SEALED_POSTLOGIN)
+        self.assertFalse((root / "var/lib/ohio/pam-backups/rollback-hold.json").exists())
+
+        self.assertEqual(self.run_cli("boot", "--root", str(root)).returncode, 0)
+        self.assertEqual((root / "etc/pam.d/postlogin").read_text(), SEALED_POSTLOGIN)
 
     def test_preserves_local_policy_comments_and_trailing_session_rules(self) -> None:
         custom = (

@@ -103,11 +103,16 @@ class TunaExtensionPorts(unittest.TestCase):
         # Valent's Flatpak in place of GSConnect's daemon.
         self.assertFalse((ROOT / "elements/tuna/gsconnect.bst").exists())
         self.assertNotIn("gsconnect", deps)
+        self.assertIn("tuna/valent.bst", deps)
+        valent_bst = (ROOT / "elements/tuna/valent.bst").read_text()
+        self.assertIn("%{datadir}/flatpak/preinstall.d/org.tunaos.valent.preinstall", valent_bst)
         self.assertIn("tuna/valent-nautilus.bst", deps)
         files_ext = (ROOT / "elements/tuna/valent-nautilus.bst").read_text()
         self.assertIn("nautilus-python/extensions/valent-nautilus.py", files_ext)
-        preinstall = ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall"
-        self.assertIn("[Flatpak Preinstall ca.andyholmes.Valent]", preinstall.read_text())
+        preinstall = ROOT / "files/tuna/valent/org.tunaos.valent.preinstall"
+        self.assertIn("[Flatpak Preinstall org.tunaos.valent]", preinstall.read_text())
+        self.assertFalse(list((ROOT / "files/tuna/valent").glob("*.flatpakrepo")))
+        self.assertFalse((ROOT / "files/oci/bluefin-flatpak/preinstall.d/ca.andyholmes.Valent.preinstall").exists())
         defaults = DEFAULTS.read_text()
         for keyfile in ("06-dakota-keybindings", "08-dakota-extension-defaults"):
             self.assertIn(f"distro.d/{keyfile}", defaults)

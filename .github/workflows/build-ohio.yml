@@ -27,9 +27,8 @@ name: Build Ohio (Multi-Runner)
 # together. The key-write step fails closed when the secret is missing, and
 # the signing pass fails when the key does not match the Ohio certificate in
 # files/boot-keys/modules/linux-module-cert.crt (`just secure-boot-keygen`
-# makes both). Promotion and rollback stay base-only until Phase 2
-# extends them to the variant together, so ohio-nvidia is :testing-only
-# until then.
+# makes both). Promotion and rollback (promote-stable.yml,
+# rollback-stable.yml) move both images together in lockstep.
 
 on:
   schedule:

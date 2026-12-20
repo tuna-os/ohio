@@ -343,6 +343,10 @@ class CompassDefaultsTests(unittest.TestCase):
         launcher = parser["org/tuna/shell/launcher"]
         self.assertEqual(launcher["app-ids"], "['org.tunaos.compass']")
         self.assertEqual(launcher["list-windows-allowed-clients"], "['org.tunaos.compass']")
+        # tuna-os/ohio#98: Compass may read the clipboard history without a prompt,
+        # and the grant does not switch the history itself on.
+        self.assertEqual(launcher["clipboard-history-allowed-clients"], "['org.tunaos.compass']")
+        self.assertNotIn("clipboard-history-denied-clients", launcher)
         providers = parser["org/gnome/desktop/search-providers"]
         self.assertIn("'org.tunaos.compass.desktop'", providers["enabled"])
         self.assertNotIn("ai", providers["enabled"].lower())
@@ -353,6 +357,82 @@ class CompassDefaultsTests(unittest.TestCase):
         self.assertIn("  - tuna/compass.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
         self.assertIn(
             'dconf/13-tuna-compass "%{install-root}%{sysconfdir}/dconf/db/distro.d/13-tuna-compass"',
+            (ROOT / "elements/tuna/extension-defaults.bst").read_text(),
+        )
+
+
+class AgentFeatureDefaultsTests(unittest.TestCase):
+    """Tuna's agent features ship installed and off (tuna-os/ohio#237)."""
+
+    def keyfile(self) -> configparser.ConfigParser:
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string((ROOT / "files/dconf/15-tuna-agents").read_text())
+        return parser
+
+    def test_no_agent_is_chosen_and_the_key_is_bound(self) -> None:
+        parser = self.keyfile()
+        self.assertEqual(parser.sections(), ["org/tuna/shell", "org/tuna/shell/keybindings"])
+        self.assertEqual(dict(parser["org/tuna/shell"]), {"default-agent": "''"})
+        self.assertEqual(dict(parser["org/tuna/shell/keybindings"]),
+                         {"open-agent": "['<Shift><Control><Super>a']"})
+
+    def test_no_shipped_default_turns_an_agent_feature_on(self) -> None:
+        for path in list((ROOT / "files").rglob("*")) + list((ROOT / "elements").rglob("*.bst")):
+            if not path.is_file():
+                continue
+            text = path.read_text(errors="ignore")
+            # Dictation is never an input source, the quota meter never an
+            # enabled extension or given a server, tuna-mcp never configured.
+            self.assertNotIn("tuna-dictation')", text, path)
+            self.assertNotRegex(text, r"enabled-extensions=.*AgentQuota", path)
+            self.assertNotRegex(text, r"(?m)^\[org/tuna/extensions/agent-quota\]", path)
+            self.assertNotRegex(text, r"(?m)^\[org/tuna/dictation\]", path)
+            self.assertNotRegex(text, r"enable\s+tuna-crash-agent", path)
+
+    def test_tuna_desktop_installs_the_features(self) -> None:
+        element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+        for target in (
+            '%{bindir}/tuna-crash-agent"',
+            '%{prefix}/lib/systemd/user/tuna-crash-agent.service"',
+            '%{bindir}/tuna-mcp"',
+            '%{datadir}/tuna-desktop/agent-skill/tuna-desktop/SKILL.md"',
+            '%{datadir}/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py"',
+            '%{prefix}/libexec/tuna-dictation-engine"',
+            '%{datadir}/ibus/component/tuna-dictation.xml"',
+            '%{datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml"',
+            '%{datadir}/gnome-control-center/keybindings/50-tuna-shell.xml"',
+        ):
+            self.assertIn(target, element)
+        for crate in ("tuna-crash-agent", "tuna-mcp", "tuna-dictation"):
+            self.assertIn(crate, element)
+
+    def test_agents_preinstall_comes_from_flatpark_like_compass(self) -> None:
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string((ROOT / "files/tuna/agents/org.tunaos.Agents.preinstall").read_text())
+        self.assertEqual(parser.sections(), ["Flatpak Preinstall org.tunaos.Agents"])
+        self.assertEqual(dict(parser["Flatpak Preinstall org.tunaos.Agents"]),
+                         {"Branch": "stable", "IsRuntime": "false"})
+        self.assertFalse(list((ROOT / "files/tuna/agents").glob("*.flatpakrepo")))
+
+    def test_omp_is_the_pinned_release_binary(self) -> None:
+        element = (ROOT / "elements/tuna/omp.bst").read_text()
+        self.assertIn("github_files:can1357/oh-my-pi/releases/download/", element)
+        self.assertIn('install -Dm755 omp "%{install-root}%{bindir}/omp"', element)
+        self.assertIn('strip-binaries: ""', element)
+        self.assertEqual(len(re.findall(r"(?m)^\s*ref: [0-9a-f]{64}$", element)), 3)
+
+    def test_elements_are_in_the_image(self) -> None:
+        deps = (ROOT / "elements/bluefin/deps.bst").read_text()
+        for element in ("tuna/agents.bst", "tuna/omp.bst", "tuna/tuna-desktop.bst"):
+            self.assertIn(f"  - {element}\n", deps)
+        self.assertIn(
+            '%{datadir}/flatpak/preinstall.d/org.tunaos.Agents.preinstall"',
+            (ROOT / "elements/tuna/agents.bst").read_text(),
+        )
+        self.assertIn(
+            'dconf/15-tuna-agents "%{install-root}%{sysconfdir}/dconf/db/distro.d/15-tuna-agents"',
             (ROOT / "elements/tuna/extension-defaults.bst").read_text(),
         )
 
@@ -453,7 +533,7 @@ class BazaarDefaultsTests(unittest.TestCase):
         apps = re.findall(r"^      - (\S+)$", text, re.M)
         self.assertEqual(
             apps,
-            ["org.tunaos.compass", "org.tunaos.letters", "org.tunaos.tables", "org.tunaos.decks", "ca.andyholmes.Valent"],
+            ["org.tunaos.compass", "org.tunaos.letters", "org.tunaos.tables", "org.tunaos.decks", "org.tunaos.valent"],
         )
         # Never the tuna-os remote: nothing here names a remote at all.
         self.assertNotIn("flatpakrepo", text)
@@ -1010,6 +1090,23 @@ class GdmFallbackSessionTests(unittest.TestCase):
 
     def test_custom_conf_still_names_tuna(self) -> None:
         self.assertIn("FallbackSession=tuna", (ROOT / "files/tuna/custom.conf").read_text())
+
+
+class DockFavouritesTests(unittest.TestCase):
+    """The dock names only apps the image installs (#124)."""
+
+    def test_favorite_apps_are_pinned(self) -> None:
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(ROOT / "files/tuna/branding/zz2-ohio-branding.gschema.override")
+        favourites = ast.literal_eval(parser["org.gnome.shell"]["favorite-apps"])
+        self.assertEqual(favourites, [
+            "org.mozilla.firefox.desktop",
+            "org.gnome.Nautilus.desktop",
+            "org.tunaos.blueshell.desktop",
+            "io.github.kolunmi.Bazaar.desktop",
+        ])
+        for absent in ("org.mozilla.thunderbird.desktop", "org.gnome.Software.desktop", "code.desktop"):
+            self.assertNotIn(absent, favourites)
 
 
 if __name__ == "__main__":

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 import difflib
 import hashlib
 import json
@@ -38,8 +37,28 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 from typing import Any
+
+# Shared modules: the installed location first, then the source tree (tests).
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent.parent / "migrate-common")):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_etc_migrate import (  # noqa: E402
+    atomic_write_bytes,
+    clear_rollback_hold,
+    is_ignored_filename,
+    is_symlink_confined as _is_symlink_confined,
+    load_backup_manifest,
+    load_rollback_hold,
+    new_backup_dir,
+    resolve_within_root as _resolve_within_root,
+    restore_manifest_files,
+    sha256_bytes as _sha256_bytes,
+    write_manifest,
+    write_rollback_hold,
+    write_status,
+)
 
 NVIDIA_KERNEL_MODULES = frozenset({"nvidia", "nvidia_modeset", "nvidia_drm", "nvidia_uvm"})
 NVIDIA_MODULE_FILE_RE = re.compile(
@@ -83,7 +102,6 @@ IGNORED_SUFFIXES = (
 
 DEFAULT_BACKUP_REL = "var/lib/ohio/nvidia-backups"
 DEFAULT_STATUS_REL = "run/ohio-nvidia-migrate/status.json"
-ROLLBACK_HOLD_FILENAME = "rollback-hold.json"
 
 # Historical stock /etc/modprobe.d/nvidia.conf payloads from elements/bluefin-nvidia/nvidia-modprobe-config.bst.
 STOCK_MODPROBE_NVIDIA_VARIANTS = (
@@ -182,35 +200,6 @@ class SymlinkPlan:
     unit: str
     link_target: str
     reason: str
-
-
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _is_ignored_filename(name: str) -> bool:
-    return name.startswith(".") or any(name.endswith(suffix) for suffix in IGNORED_SUFFIXES)
-
-
-def _resolve_within_root(root: Path, candidate: Path) -> Path | None:
-    """Resolve candidate strictly while refusing symlink escapes outside root."""
-    root_real = root.resolve()
-    try:
-        resolved = candidate.resolve(strict=True)
-    except OSError:
-        return None
-    if resolved == root_real or root_real in resolved.parents:
-        return resolved
-    return None
-
-
-def _is_symlink_confined(root: Path, link_path: Path) -> bool:
-    """Return True if link_path's parent stays within root without following link_path itself."""
-    root_real = root.resolve()
-    parent_real = _resolve_within_root(root, link_path.parent)
-    if parent_real is None:
-        return False
-    return root_real == parent_real or root_real in parent_real.parents
 
 
 def _discover_module_trees(root: Path) -> list[Path]:
@@ -352,7 +341,7 @@ def _scan_modules_load(root: Path, findings: list[Finding], file_plans: list[Fil
     if ml_dir is None or not ml_dir.is_dir():
         return
     for child in sorted(ml_dir.iterdir()):
-        if _is_ignored_filename(child.name) or not child.name.endswith(".conf"):
+        if is_ignored_filename(child.name, IGNORED_SUFFIXES) or not child.name.endswith(".conf"):
             continue
         rel_path = f"/etc/modules-load.d/{child.name}"
         if child.is_symlink():
@@ -420,7 +409,7 @@ def _scan_modprobe(root: Path, findings: list[Finding], file_plans: list[FilePla
         ),
     }
     for child in sorted(mp_dir.iterdir()):
-        if _is_ignored_filename(child.name) or not child.name.endswith(".conf"):
+        if is_ignored_filename(child.name, IGNORED_SUFFIXES) or not child.name.endswith(".conf"):
             continue
         rel_path = f"/etc/modprobe.d/{child.name}"
         if child.is_symlink():
@@ -622,31 +611,6 @@ def scan_system(root: Path) -> dict[str, Any]:
     }
 
 
-def _atomic_write_bytes(target: Path, data: bytes, mode: int) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, target)
-        dir_fd = os.open(target.parent, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _hold_file_path(backup_base: Path) -> Path:
-    return backup_base / ROLLBACK_HOLD_FILENAME
-
-
 def _is_held_after_rollback(
     root: Path,
     file_plans: list[FilePlan],
@@ -654,12 +618,10 @@ def _is_held_after_rollback(
     backup_base: Path,
 ) -> bool:
     """Return True if all planned removals match an active explicit rollback hold."""
-    hold_path = _hold_file_path(backup_base)
-    if not hold_path.is_file() or (not file_plans and not symlink_plans):
+    if not file_plans and not symlink_plans:
         return False
-    try:
-        hold = json.loads(hold_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    hold = load_rollback_hold(backup_base)
+    if hold is None:
         return False
     expected_files = hold.get("files", {})
     expected_links = hold.get("symlinks", {})
@@ -685,10 +647,6 @@ def _is_held_after_rollback(
     return True
 
 
-def _clear_rollback_hold(backup_base: Path) -> None:
-    _hold_file_path(backup_base).unlink(missing_ok=True)
-
-
 def apply_plans(
     root: Path,
     file_plans: list[FilePlan],
@@ -699,22 +657,12 @@ def apply_plans(
     if not file_plans and not symlink_plans:
         return {"removed_files": [], "removed_symlinks": [], "backup_id": None, "backup_dir": None}
 
-    backup_base.mkdir(parents=True, exist_ok=True)
-    os.chmod(backup_base, 0o700)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup_id = f"{stamp}-{os.getpid()}"
-    backup_dir = backup_base / backup_id
-    suffix = 0
-    while backup_dir.exists():
-        suffix += 1
-        backup_id = f"{stamp}-{os.getpid()}-{suffix}"
-        backup_dir = backup_base / backup_id
-    backup_dir.mkdir(parents=True, mode=0o700)
+    backup_id, backup_dir = new_backup_dir(backup_base)
 
     manifest_files: list[dict[str, Any]] = []
     for plan in file_plans:
         backup_file = backup_dir / plan.backup_rel
-        _atomic_write_bytes(backup_file, plan.original_bytes, 0o600)
+        atomic_write_bytes(backup_file, plan.original_bytes, 0o600)
         manifest_files.append(
             {
                 "path": plan.path,
@@ -735,20 +683,7 @@ def apply_plans(
         for splan in symlink_plans
     ]
 
-    manifest = {
-        "schema": 1,
-        "backup_id": backup_id,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "files": manifest_files,
-        "symlinks": manifest_symlinks,
-    }
-    _atomic_write_bytes(backup_dir / "manifest.json", (json.dumps(manifest, indent=2) + "\n").encode("utf-8"), 0o600)
-
-    latest_link = backup_base / "latest"
-    tmp_link = backup_base / f".latest.{os.getpid()}"
-    tmp_link.unlink(missing_ok=True)
-    os.symlink(backup_id, tmp_link)
-    os.replace(tmp_link, latest_link)
+    write_manifest(backup_base, backup_dir, backup_id, manifest_files, symlinks=manifest_symlinks)
 
     removed_files: list[str] = []
     for plan in file_plans:
@@ -770,7 +705,7 @@ def apply_plans(
         target.unlink()
         removed_symlinks.append(splan.path)
 
-    _clear_rollback_hold(backup_base)
+    clear_rollback_hold(backup_base)
     return {
         "removed_files": removed_files,
         "removed_symlinks": removed_symlinks,
@@ -781,39 +716,8 @@ def apply_plans(
 
 def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None) -> dict[str, Any]:
     """Restore backed-up NVIDIA files and symlinks from backup_base."""
-    if backup_id:
-        target_dir = _resolve_within_root(backup_base, backup_base / backup_id)
-    else:
-        latest = backup_base / "latest"
-        target_dir = _resolve_within_root(backup_base, latest) if latest.is_symlink() else None
-
-    if target_dir is None or not target_dir.is_dir():
-        raise FileNotFoundError(f"no NVIDIA migration backup found under {backup_base}")
-
-    manifest_path = target_dir / "manifest.json"
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"backup manifest missing: {manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    restored_files: list[str] = []
-    hold_files: dict[str, str] = {}
-    for item in manifest.get("files", []):
-        backup_file = _resolve_within_root(target_dir, target_dir / item["backup_rel"])
-        if backup_file is None or not backup_file.is_file():
-            raise FileNotFoundError(f"backup payload missing for {item.get('path')}")
-        payload = backup_file.read_bytes()
-        digest = _sha256_bytes(payload)
-        expected_sha = item.get("original_sha256")
-        if expected_sha and digest != expected_sha:
-            raise RuntimeError(f"backup checksum mismatch for {backup_file}")
-        dest = root / item["path"].lstrip("/")
-        if not _is_symlink_confined(root, dest):
-            raise RuntimeError(f"refusing to restore path outside root: {dest}")
-        if dest.is_symlink():
-            raise RuntimeError(f"refusing to overwrite symlink {dest}")
-        _atomic_write_bytes(dest, payload, int(item.get("mode", 0o644)))
-        restored_files.append(item["path"])
-        hold_files[item["path"]] = digest
+    target_dir, manifest = load_backup_manifest(backup_base, backup_id, "NVIDIA")
+    restored_files, hold_files = restore_manifest_files(root, target_dir, manifest, confine=True)
 
     restored_symlinks: list[str] = []
     hold_symlinks: dict[str, str] = {}
@@ -830,16 +734,7 @@ def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None)
         restored_symlinks.append(item["path"])
         hold_symlinks[item["path"]] = item["link_target"]
 
-    backup_base.mkdir(parents=True, exist_ok=True)
-    os.chmod(backup_base, 0o700)
-    hold_payload = {
-        "schema": 1,
-        "backup_id": manifest.get("backup_id"),
-        "rolled_back_at": datetime.now(timezone.utc).isoformat(),
-        "files": hold_files,
-        "symlinks": hold_symlinks,
-    }
-    _atomic_write_bytes(_hold_file_path(backup_base), (json.dumps(hold_payload, indent=2) + "\n").encode("utf-8"), 0o600)
+    write_rollback_hold(backup_base, manifest.get("backup_id"), files=hold_files, symlinks=hold_symlinks)
 
     return {
         "backup_id": manifest.get("backup_id"),
@@ -849,10 +744,7 @@ def rollback_backup(root: Path, backup_base: Path, backup_id: str | None = None)
 
 
 def _write_status(status_path: Path, payload: dict[str, Any]) -> None:
-    try:
-        _atomic_write_bytes(status_path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"), 0o600)
-    except OSError as exc:
-        print(f"ohio-nvidia-migrate: note: could not write status file {status_path}: {exc}", file=sys.stderr)
+    write_status(status_path, payload, "ohio-nvidia-migrate")
 
 
 def _reload_systemd_if_live(root: Path) -> None:

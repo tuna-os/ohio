@@ -1,0 +1,38 @@
+kind: manual
+description: |
+  ldb, Samba's LDAP-like embedded database. Built from the official Samba release tarball with waf, as a
+  dependency of SSSD (#116). The lmdb backend is off: SSSD's sysdb uses the tdb backend. popt and cmocka come
+  from the tarball's third_party tree as private libraries.
+
+sources:
+- kind: tar
+  url: samba_pub:ldb/ldb-2.9.2.tar.gz
+  ref: d155884002c79dbb1c3d8642f8b1013f2e520b3aeefd6e96412adec5b8d6cbc0
+
+build-depends:
+- freedesktop-sdk.bst:public-stacks/buildsystem-autotools.bst
+- freedesktop-sdk.bst:components/python3.bst
+
+depends:
+- freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+- bluefin/talloc.bst
+- bluefin/tdb.bst
+- bluefin/tevent.bst
+
+config:
+  configure-commands:
+  - |
+    ./configure \
+      --prefix=%{prefix} \
+      --libdir=%{libdir} \
+      --disable-python \
+      --without-gettext \
+      --without-ldb-lmdb \
+      --bundled-libraries=NONE \
+      --builtin-libraries=replace
+
+  build-commands:
+  - make
+
+  install-commands:
+  - make -j1 DESTDIR="%{install-root}" install

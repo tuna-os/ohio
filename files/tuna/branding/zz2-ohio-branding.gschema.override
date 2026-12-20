@@ -22,6 +22,10 @@ picture-options='zoom'
 exec='xdg-terminal-exec'
 exec-arg=''
 
-# The dock: common's favourites with Blueshell after Files.
+# The dock lists only apps the image ships or preinstalls: Firefox (common's
+# flatpak preinstall list), Files, Blueshell and Bazaar. Thunderbird, GNOME
+# Software and VS Code are not installed, and the pre-alpha office suite stays
+# off the dock on purpose. Suite or mail/chat entries return once
+# Lifafa/Mandelbrot are preinstalled (#124).
 [org.gnome.shell]
-favorite-apps=['org.mozilla.firefox.desktop', 'org.mozilla.thunderbird.desktop', 'org.gnome.Nautilus.desktop', 'org.tunaos.blueshell.desktop', 'io.github.kolunmi.Bazaar.desktop', 'org.gnome.Software.desktop', 'code.desktop']
+favorite-apps=['org.mozilla.firefox.desktop', 'org.gnome.Nautilus.desktop', 'org.tunaos.blueshell.desktop', 'io.github.kolunmi.Bazaar.desktop']

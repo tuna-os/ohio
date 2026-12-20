@@ -59,3 +59,11 @@ depends:
 - gnome-build-meta.bst:sdk/libsoup.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 - freedesktop-sdk.bst:components/keyutils.bst
+- freedesktop-sdk.bst:components/krb5.bst
+
+variables:
+  # GOA's Kerberos provider ("Enterprise Login" in Online Accounts) and
+  # goa-identity-service. Upstream defaults this on; state it so a changed
+  # default can't drop it silently (#116).
+  meson-local: >-
+    -Dkerberos=true

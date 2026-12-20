@@ -18,6 +18,13 @@
 #   Settings stays responsive when power-profiles-daemon activation stalls
 #   (tuna-os/ohio#153) and recovers when the service appears. Carried until
 #   upstream GNOME Settings loads Power Profiles asynchronously.
+# - 0004 adds an "Account Identity" row to Applications > app permissions for
+#   the org.tunaos.portal.Accounts grant (tuna-os/ohio#313). The grant lives in
+#   org.freedesktop.impl.portal.PermissionStore, table "accounts", resource
+#   "identity", value ["yes"] or ["no"]; the row is hidden unless the app has
+#   an entry, the switch writes yes/no, and "Reset" deletes the entry. Carried
+#   until the accounts portal grant format changes or GNOME gains a generic
+#   portal-grants UI.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto

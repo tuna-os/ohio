@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 06:30:00 +0000
+Subject: [PATCH] applications: Show the Tuna Accounts portal grant
+
+tuna-portal-accounts (org.tunaos.portal.Accounts) records each app's
+identity grant in org.freedesktop.impl.portal.PermissionStore: table
+"accounts", resource "identity", value ["yes"] (allowed) or ["no"]
+(denied). Add an "Account Identity" row to the app's permissions section
+so the grant can be seen, switched and revoked:
+
+- the row is visible only when the app has an entry in that table, so
+  the panel is unchanged where the portal is not used;
+- the switch is on for "yes" and off for "no", and toggling it calls
+  SetPermission with the new value;
+- "Reset" calls DeletePermission and hides the row.
+
+It reuses the panel's existing permission store helpers.
+
+Upstream-Status: Inappropriate [Tuna Desktop portal]
+
+---
+  panels/applications/cc-applications-panel.blp | 18 ++++++++
+  panels/applications/cc-applications-panel.c   | 59 +++++++++++++++++++++++++++
+  2 files changed, 77 insertions(+)
+
+diff --git a/panels/applications/cc-applications-panel.blp b/panels/applications/cc-applications-panel.blp
+index 5731c00..46e3b1f 100644
+--- a/panels/applications/cc-applications-panel.blp
++++ b/panels/applications/cc-applications-panel.blp
+@@ -220,6 +220,24 @@ template $CcApplicationsPanel: $CcPanel {
+               notify::active => $background_cb(template);
+             }
+ 
++            Adw.SwitchRow accounts_identity_row {
++              visible: false;
++              title: _("Account _Identity");
++              subtitle: _("Let this app use your Tuna account identity");
++              use-underline: true;
++              notify::active => $accounts_identity_cb(template);
++
++              [suffix]
++              Button {
++                valign: center;
++                label: _("Reset");
++                tooltip-text: _("Forget this choice and ask again");
++                clicked => $accounts_identity_reset_cb(template);
++
++                styles ["flat"]
++              }
++            }
++
+             Adw.SwitchRow screenshots_row {
+               title: _("Scr_eenshots");
+               subtitle: _("Take pictures of the screen at any time");
+diff --git a/panels/applications/cc-applications-panel.c b/panels/applications/cc-applications-panel.c
+index fbaddea..7f51d30 100644
+--- a/panels/applications/cc-applications-panel.c
++++ b/panels/applications/cc-applications-panel.c
+@@ -105,6 +105,8 @@ struct _CcApplicationsPanel {
+     AdwPreferencesGroup *permissions_group;
+     AdwSwitchRow *notifications_row;
+     AdwSwitchRow *background_row;
++    AdwSwitchRow *accounts_identity_row;
++    gboolean updating_accounts_identity;
+     AdwSwitchRow *wallpaper_row;
+     AdwSwitchRow *screenshots_row;
+     AdwSwitchRow *sounds_row;
+@@ -484,6 +486,52 @@ background_cb (CcApplicationsPanel *self)
+         set_background_allowed (self, adw_switch_row_get_active (self->background_row));
+ }
+ 
++/* --- Tuna Accounts portal identity grant --- */
++
++static void
++get_accounts_identity_allowed (CcApplicationsPanel *self, const gchar *app_id, gboolean *set, gboolean *allowed)
++{
++    g_auto(GStrv) perms = NULL;
++
++    perms = get_portal_permissions (self, "accounts", "identity", app_id);
++
++    *set = perms != NULL;
++    *allowed = perms != NULL && g_strcmp0 (perms[0], "yes") == 0;
++}
++
++static void
++accounts_identity_cb (CcApplicationsPanel *self)
++{
++    const gchar *perms[2];
++
++    if (self->updating_accounts_identity || !self->current_portal_app_id)
++        return;
++
++    perms[0] = adw_switch_row_get_active (self->accounts_identity_row) ? "yes" : "no";
++    perms[1] = NULL;
++
++    set_portal_permissions (self, "accounts", "identity", self->current_portal_app_id, perms);
++}
++
++static void
++accounts_identity_reset_cb (CcApplicationsPanel *self)
++{
++    g_autoptr(GError) error = NULL;
++
++    if (!self->current_portal_app_id)
++        return;
++
++    g_dbus_proxy_call_sync (self->perm_store, "DeletePermission",
++                            g_variant_new ("(sss)", "accounts", "identity", self->current_portal_app_id), 0, G_MAXINT,
++                            NULL, &error);
++    if (error) {
++        g_warning ("Error deleting portal permissions: %s", error->message);
++        return;
++    }
++
++    gtk_widget_set_visible (GTK_WIDGET (self->accounts_identity_row), FALSE);
++}
++
+ /* --- wallpaper --- */
+ 
+ static void
+@@ -912,6 +960,13 @@ update_permissions_group (CcApplicationsPanel *self, GAppInfo *info)
+         gtk_widget_set_visible (GTK_WIDGET (self->background_row), set);
+         has_any |= set;
+ 
++        get_accounts_identity_allowed (self, portal_app_id, &set, &allowed);
++        self->updating_accounts_identity = TRUE;
++        adw_switch_row_set_active (self->accounts_identity_row, allowed);
++        self->updating_accounts_identity = FALSE;
++        gtk_widget_set_visible (GTK_WIDGET (self->accounts_identity_row), set);
++        has_any |= set;
++
+         get_wallpaper_allowed (self, portal_app_id, &set, &allowed);
+         adw_switch_row_set_active (self->wallpaper_row, allowed);
+         gtk_widget_set_visible (GTK_WIDGET (self->wallpaper_row), set);
+@@ -960,6 +1015,7 @@ update_permissions_group (CcApplicationsPanel *self, GAppInfo *info)
+         has_any |= set;
+ 
+         gtk_widget_set_visible (GTK_WIDGET (self->background_row), FALSE);
++        gtk_widget_set_visible (GTK_WIDGET (self->accounts_identity_row), FALSE);
+         gtk_widget_set_visible (GTK_WIDGET (self->wallpaper_row), FALSE);
+         gtk_widget_set_visible (GTK_WIDGET (self->screenshots_row), FALSE);
+         gtk_widget_set_visible (GTK_WIDGET (self->sounds_row), FALSE);
+@@ -1796,6 +1852,7 @@ cc_applications_panel_class_init (CcApplicationsPanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_sounds_row);
+     gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, notifications_row);
+     gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, background_row);
++    gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, accounts_identity_row);
+     gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, wallpaper_row);
+     gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sandbox_banner);
+     gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sandbox_info_button);
+@@ -1816,6 +1873,8 @@ cc_applications_panel_class_init (CcApplicationsPanelClass *klass)
+     gtk_widget_class_bind_template_callback (widget_class, search_cb);
+     gtk_widget_class_bind_template_callback (widget_class, notification_cb);
+     gtk_widget_class_bind_template_callback (widget_class, background_cb);
++    gtk_widget_class_bind_template_callback (widget_class, accounts_identity_cb);
++    gtk_widget_class_bind_template_callback (widget_class, accounts_identity_reset_cb);
+     gtk_widget_class_bind_template_callback (widget_class, wallpaper_cb);
+     gtk_widget_class_bind_template_callback (widget_class, screenshot_cb);
+     gtk_widget_class_bind_template_callback (widget_class, shortcuts_cb);

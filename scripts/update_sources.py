@@ -170,6 +170,15 @@ DERIVED = {
 # A reason is a decision someone must make before the pin can move, not a
 # missing updater.
 PINNED = {
+    "bluefin/openldap.bst": "no release-monitoring project id recorded yet; bump by hand to the newest 2.6.x LTS",
+    "bluefin/adcli.bst": "no release-monitoring project id recorded yet; bump by hand",
+    "bluefin/realmd.bst": "no release-monitoring project id recorded yet; bump by hand",
+    "bluefin/talloc.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/talloc",
+    "bluefin/tevent.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/tevent",
+    "bluefin/tdb.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/tdb",
+    "bluefin/ldb.bst": "no release-monitoring project id recorded yet; bump by hand from download.samba.org/pub/ldb",
+    "bluefin/ding-libs.bst": "no release-monitoring project id recorded yet; bump by hand from github.com/SSSD/ding-libs/releases",
+    "bluefin/sssd.bst": "no release-monitoring project id recorded yet; bump by hand from github.com/SSSD/sssd/releases",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
     # Upstream's desktop-mode fallback now calls steamosctl, whose session
     # switching only writes SDDM configuration; Dakota uses GDM.
@@ -327,6 +336,10 @@ RELEASES = {
     "bluefin/tealdeer.bst": Release(
         "tealdeer-rs/tealdeer", r"download/(?P<version>v[0-9.]+)/", "download/{tag}/",
         urls=4, skip="aarch64"),
+    # The x86_64 binary and its LICENSE; the ARM binary stays paused.
+    "tuna/omp.bst": Release(
+        "can1357/oh-my-pi", r"download/(?P<version>v[0-9.]+)/", "download/{tag}/",
+        urls=2, skip="arm64"),
     "bluefin/open-vm-tools.bst": Release(
         "vmware/open-vm-tools",
         r"download/(?P<version>stable-[0-9.]+)/open-vm-tools-[0-9.]+-[0-9]+\.tar\.gz",
