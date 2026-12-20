@@ -130,11 +130,8 @@ jobs:
       # it needs instead of every stage archive (brussels #414: final job
       # 57 -> 36 min).
       element_cache: true
-      # tuna-os/bst-ci#152 step 2 (experiment, ohio#302): leave artifacts
-      # the public remotes already have out of the core and chunk CAS
-      # archives, so build_final pulls them from cache.projectbluefin.io
-      # on demand instead of restoring them. Draft only; do not merge.
-      # Enabled on the base invocation only, so the experiment changes a
+      # tuna-os/bst-ci#152 step 2 experiment (ohio#302). The PR is a draft and
+      # must not be merged. Enabled on the base invocation only so it changes a
       # single variable against baseline run 49053576648.
       prune_public_cached: true
 
