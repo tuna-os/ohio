@@ -11,6 +11,8 @@ sources:
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-autotools.bst
+# The man page install pipes each page through soelim, which comes from groff.
+- freedesktop-sdk.bst:components/groff.bst
 
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
