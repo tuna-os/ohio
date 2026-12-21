@@ -10,6 +10,8 @@ sources:
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-autotools.bst
+# adcli's configure needs `rev` from util-linux.
+- freedesktop-sdk.bst:components/util-linux.bst
 
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
