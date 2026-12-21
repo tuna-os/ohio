@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -18,6 +19,7 @@ from scripts import live_iso, pr_test
 
 DIGEST = "sha256:" + "a" * 64
 IMAGE = "ghcr.io/projectbluefin/dakota"
+BST_CI_REVISION = "259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665"
 
 
 class IsoChanged(unittest.TestCase):
@@ -29,6 +31,29 @@ class IsoChanged(unittest.TestCase):
     def test_other_changes_do_not(self) -> None:
         self.assertFalse(pr_test.iso_changed(["elements/oci/bluefin.bst", "docs/live-iso.md",
                                               "scripts/iso_smoke_boot.py.orig", "x/elements/iso/a", ""]))
+
+
+class BuildWorkflowRegression(unittest.TestCase):
+    def test_bst_ci_workflows_use_the_reviewed_revision(self) -> None:
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        references = [
+            revision
+            for path in workflows.glob("*.yml")
+            for revision in re.findall(
+                r"^\s*uses:\s+tuna-os/bst-ci/[^@\s]+@([^\s#]+)",
+                path.read_text(),
+                re.MULTILINE,
+            )
+        ]
+        self.assertTrue(references)
+        self.assertEqual(set(references), {BST_CI_REVISION})
+
+    def test_build_workflow_does_not_pass_unsupported_input(self) -> None:
+        workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "build-ohio.yml"
+        self.assertIsNone(
+            re.search(r"(?m)^\s*prune_public_cached\s*:", workflow.read_text()),
+            "build-ohio.yml passes the unsupported prune_public_cached input",
+        )
 
 
 class Names(unittest.TestCase):
