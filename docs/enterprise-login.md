@@ -37,7 +37,8 @@ needs.
   `pam_sss` lines of Fedora authselect's `sssd` profile with `with-mkhomedir`.
   The image has no `authselect`, so the files are edited statically.
 - `bluefin/nsswitch-sss.bst` adds `sss` after `files` on the `passwd`, `group`
-  and `shadow` lines of `/etc/nsswitch.conf`; the other lines stay as upstream.
+  and `shadow` lines of `/etc/nsswitch.conf`; the other lines stay as supplied
+  by systemd's factory `nsswitch.conf`.
 
 Ordering contract:
 
