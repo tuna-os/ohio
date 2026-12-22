@@ -21,6 +21,10 @@ public:
 
 build-depends:
 - core/sandbox-tools.bst
+# sandbox-tools has only bash and coreutils; the install commands also call
+# grep and sed.
+- freedesktop-sdk.bst:components/grep.bst
+- freedesktop-sdk.bst:components/sed.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 # Staged in the build sandbox for systemd's factory nsswitch.conf, and so this
 # element wins the compose overlap.
@@ -41,5 +45,9 @@ config:
     sed -i -E '/^(passwd|group|shadow):/ { /(^|[[:space:]])sss([[:space:]]|$)/! s/(^[a-z]+:[[:space:]]*files)/\1 sss/ }' \
       "%{install-root}%{sysconfdir}/nsswitch.conf"
     for db in passwd group shadow; do
-      grep -Eq "^$db:[[:space:]]*files sss" "%{install-root}%{sysconfdir}/nsswitch.conf"
+      grep -Eq "^$db:[[:space:]]*files sss" "%{install-root}%{sysconfdir}/nsswitch.conf" || {
+        echo "nsswitch.conf: $db lacks 'files sss'; generated file:" >&2
+        cat "%{install-root}%{sysconfdir}/nsswitch.conf" >&2
+        exit 1
+      }
     done

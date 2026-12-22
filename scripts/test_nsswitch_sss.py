@@ -24,7 +24,46 @@ def _install_commands() -> str:
     return textwrap.dedent(match.group(1))
 
 
+def _build_depends() -> list[str]:
+    match = re.search(r"(?m)^build-depends:\n((?:^- .*\n|^ *#.*\n)+)", ELEMENT.read_text())
+    if match is None:
+        raise AssertionError("element has no build-depends block")
+    return re.findall(r"(?m)^- (\S+)", match.group(1))
+
+
 class NsswitchSssTests(unittest.TestCase):
+    def test_build_depends_stage_the_tools_the_commands_call(self) -> None:
+        # The other tests run with the host's PATH, so they cannot notice a
+        # tool that is missing from the build sandbox.
+        depends = _build_depends()
+        self.assertIn("freedesktop-sdk.bst:components/grep.bst", depends)
+        self.assertIn("freedesktop-sdk.bst:components/sed.bst", depends)
+
+    def test_unexpected_factory_format_names_database_and_prints_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            factory = root / "share/factory/etc/nsswitch.conf"
+            factory.parent.mkdir(parents=True)
+            factory.write_text("passwd: files\ngroup: compat\nshadow: files\n")
+            commands = (
+                _install_commands()
+                .replace("%{datadir}", str(root / "share"))
+                .replace("%{install-root}", str(root / "image"))
+                .replace("%{sysconfdir}", "/etc")
+            )
+            result = subprocess.run(
+                ["bash", "-eu", "-c", commands],
+                cwd=root,
+                env={"PATH": os.environ["PATH"]},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("group lacks 'files sss'", result.stderr)
+            self.assertIn("group: compat\n", result.stderr)
+
     def test_installs_from_systemd_factory_and_preserves_other_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
