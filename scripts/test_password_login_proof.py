@@ -113,9 +113,18 @@ class PasswordLoginProof(unittest.TestCase):
     def keys(self):
         return [line.split()[1] for line in self.monitor if line.startswith("sendkey ")]
 
+    def annotation(self, r):
+        """The one GitHub annotation the run printed."""
+        lines = [line for line in (r.stdout + r.stderr).splitlines() if line.startswith("::")]
+        self.assertEqual(len(lines), 1, lines)
+        return lines[0]
+
     def test_password_login_passes(self):
         r = self.run_proof()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.annotation(r),
+                         "::notice::password login proof passed: Plymouth released, "
+                         "boot targets reached, Power Profiles answered")
         self.assertIn("OHIO_PASSWORD_LOGIN_PROOF_PASS", r.stdout)
         self.assertIn("0 failure(s)", self.log)
         self.assertNotIn("FAIL", self.log)
@@ -136,6 +145,8 @@ class PasswordLoginProof(unittest.TestCase):
         self.assertIn("the login itself did not happen", self.log)
         self.assertNotIn("failure(s)", self.log)
         self.assertIn("OHIO_PASSWORD_LOGIN_PROOF_FAIL", r.stderr)
+        self.assertTrue(self.annotation(r).startswith(
+            "::error::password login proof failed: FAIL: the login itself did not happen"))
 
     def test_automatic_login_still_on_fails_before_typing(self):
         r = self.run_proof(FAKE_AUTOLOGIN="1")
@@ -157,6 +168,13 @@ class PasswordLoginProof(unittest.TestCase):
             self.assertIn(line, self.log)
         self.assertNotIn("the login itself did not happen", self.log)
         self.assertIn("OHIO_PASSWORD_LOGIN_PROOF_FAIL", r.stderr)
+        annotation = self.annotation(r)
+        self.assertTrue(annotation.startswith(
+            "::error::password login proof failed: FAIL: systemd jobs still queued"), annotation)
+        self.assertIn("; FAIL: plymouth-quit-wait.service is activating; "
+                      "FAIL: plymouthd is still running; ", annotation)
+        self.assertNotIn("| 493", annotation)
+        self.assertLess(len(annotation), 700)
 
     def test_power_profiles_activation_timeout_fails(self):
         r = self.run_proof(FAKE_PP_TIMEOUT="1")
@@ -183,6 +201,16 @@ class PasswordLoginProof(unittest.TestCase):
         # Stable promotion calls this workflow and never asks for the proof.
         call = text.split("  workflow_call:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
         self.assertNotIn("password_login_proof", call)
+
+    def test_job_summary_reports_both_proofs(self):
+        step = WORKFLOW.read_text().split("- name: Write job summary\n", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        env, run = step.split("        run: |\n", 1)
+        for name, output, row in (
+                ("SYSTEM_PROOF", "system_proof", "System proof"),
+                ("PASSWORD_LOGIN_PROOF", "password_login_proof", "Password login proof")):
+            self.assertIn(f"{name}: ${{{{ steps.{output}.outcome }}}}\n", env)
+            self.assertIn(f'echo "| {row} | ${{{name}}} |"\n', run)
 
 
 if __name__ == "__main__":

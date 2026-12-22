@@ -72,5 +72,43 @@ class SystemTargetsTests(unittest.TestCase):
         self.assertNotIn('\necho "LocalSearch', tail)
 
 
+class AnnotationTests(unittest.TestCase):
+    """The whole script, with the guest's output and exit status faked."""
+
+    def run_proof(self, output: str, status: int) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "sshpass"
+            stub.write_text(
+                "#!/bin/bash\n"
+                'case "$*" in *"bash -s") cat >/dev/null; printf "%s" "$FAKE_OUTPUT"; exit "$FAKE_STATUS";; esac\n')
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
+                       FAKE_OUTPUT=output, FAKE_STATUS=str(status))
+            return subprocess.run(["bash", str(PROOF), "22", "u", "p", f"{tmp}/proof.log"],
+                                  env=env, capture_output=True, text=True, timeout=60)
+
+    def errors(self, r: subprocess.CompletedProcess[str]) -> list[str]:
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("OHIO_SYSTEM_PROOF_FAIL", r.stderr)
+        return [line for line in r.stdout.splitlines() if line.startswith("::")]
+
+    def test_failure_names_the_failed_checks(self):
+        r = self.run_proof("  ok: a\n  FAIL: b is 5% off\n    | FAIL: quoted\n  FAIL: c\n2 failure(s)\n", 1)
+        self.assertEqual(self.errors(r), ["::error::system proof failed: FAIL: b is 5%25 off; FAIL: c"])
+
+    def test_failure_without_a_fail_line(self):
+        r = self.run_proof("Connection closed\n", 255)
+        self.assertEqual(self.errors(r), ["::error::system proof failed: no FAIL line, see the log"])
+
+    def test_long_failure_is_capped(self):
+        r = self.run_proof(f"  FAIL: {'x' * 2000}\n", 1)
+        self.assertLess(len(self.errors(r)[0]), 700)
+
+    def test_pass_has_no_annotation(self):
+        r = self.run_proof("  ok: a\n0 failure(s)\n", 0)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("::", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
