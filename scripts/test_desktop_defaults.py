@@ -437,6 +437,45 @@ class AgentFeatureDefaultsTests(unittest.TestCase):
         )
 
 
+class QuarterTilingDefaultsTests(unittest.TestCase):
+    """Quarter tiling is off in Tuna and on in Ohio (owner decision, tuna-desktop#1644)."""
+
+    KEYFILE = ROOT / "files/dconf/16-tuna-tiling"
+    ELEMENT = ROOT / "elements/tuna/extension-defaults.bst"
+
+    def keyfile(self, path: Path) -> configparser.ConfigParser:
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string(path.read_text())
+        return parser
+
+    def test_corner_tiling_is_on(self) -> None:
+        parser = self.keyfile(self.KEYFILE)
+        self.assertEqual(parser.sections(), ["org/tuna/shell/wm"])
+        self.assertEqual(dict(parser["org/tuna/shell/wm"]), {"corner-tiling": "true"})
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            'dconf/16-tuna-tiling "%{install-root}%{sysconfdir}/dconf/db/distro.d/16-tuna-tiling"',
+            self.ELEMENT.read_text(),
+        )
+
+    def test_corner_tiling_is_not_locked(self) -> None:
+        # dconf reads locks from distro.d/locks; each line is a key's path.
+        self.assertNotIn("distro.d/locks", self.ELEMENT.read_text())
+        for path in (ROOT / "files").rglob("*"):
+            if path.is_file():
+                self.assertNotIn("/org/tuna/shell/wm/", path.read_text(errors="ignore"), path)
+
+    def test_the_optional_shortcuts_stay_unbound(self) -> None:
+        for path in sorted((ROOT / "files/dconf").iterdir()):
+            parser = self.keyfile(path)
+            for section in parser.sections():
+                for key in parser[section]:
+                    if (section, key) != ("org/tuna/shell/wm", "corner-tiling"):
+                        self.assertNotRegex(key, "corner|quarter", f"{path.name} [{section}]")
+
+
 class BazaarDefaultsTests(unittest.TestCase):
     """Bazaar is Ohio's store: its handlers, provider, hook and service (tuna/bazaar.bst)."""
 
