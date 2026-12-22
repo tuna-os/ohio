@@ -114,7 +114,7 @@ cosign verify --key files/tuna/signing/tuna-os.pub --new-bundle-format=false \
 | Tag | What it is |
 |---|---|
 | `:testing` | Daily builds from the `testing` branch, also tagged `:latest`, `:nightly`, `:testing-<date>`, `:nightly-<date>` and the commit SHA. |
-| `:stable` | A `:testing` build promoted by [promote-stable](.github/workflows/promote-stable.yml), also tagged `:stable-<date>`. Promotion copies the signed digest after that digest has passed a live ISO boot, a plain install and a LUKS install, then publishes the stable ISO. [rollback-stable](.github/workflows/rollback-stable.yml) moves it back. |
+| `:stable` | A `:testing` build promoted by [promote-stable](.github/workflows/promote-stable.yml), also tagged `:stable-<date>`. Promotion copies the signed digest after that digest has passed a live ISO boot, a plain install and a LUKS install, then builds, signs and boot-tests the stable ISO in CI. The ISO stays a CI artifact. [rollback-stable](.github/workflows/rollback-stable.yml) moves it back. |
 | `:branch-<name>` | A manual [build-ohio](.github/workflows/build-ohio.yml) run on another branch, unsigned, so a pull request's image can go through the install tests (`test-plain-install.yml` with `payload_ref`) before it merges. Not for use. |
 
 ## Building from source

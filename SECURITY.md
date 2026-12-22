@@ -17,7 +17,7 @@ vulnerability):
 
 **https://github.com/tuna-os/ohio/security/advisories/new**
 
-This covers everything Ohio publishes: the image, the live ISO and the
+This covers everything Ohio publishes: the image, the installer image and the
 workflows that build and sign them. For a problem you know is in Dakota
 itself, see the security policy of
 [projectbluefin/dakota](https://github.com/projectbluefin/dakota).
@@ -65,11 +65,16 @@ cosign verify --key files/tuna/signing/tuna-os.pub --new-bundle-format=false \
   ghcr.io/tuna-os/ohio:stable
 ```
 
-`build-iso.yml` signs the bytes of each live ISO and publishes a Sigstore
-`.bundle` beside it. Verify a downloaded ISO:
+Ohio publishes no ISO file. Make the installer yourself, with
+[Escape Hatch](https://github.com/tuna-os/escape-hatch#download) or
+[in your browser](https://iso.tunaos.org).
+
+`build-iso.yml` also builds a live ISO as a CI test artifact, and signs its
+bytes. To verify that artifact (details in
+[docs/tunaos-live-iso.md](docs/tunaos-live-iso.md)):
 ```bash
-sha=$(sha256sum ohio-live-latest.iso | cut -d' ' -f1)
-cosign verify-blob --bundle ohio-live-latest.iso.bundle \
+sha=$(sha256sum ohio-live.iso | cut -d' ' -f1)
+cosign verify-blob --bundle ohio-live.iso.bundle \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity https://github.com/tuna-os/ohio/.github/workflows/build-iso.yml@refs/heads/testing \
   "sha256:${sha}"
