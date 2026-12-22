@@ -1,7 +1,9 @@
 # Tuna Desktop (tuna-os/tuna-desktop): the compositor, the GTK 4 shell, the
 # session and the login screen that replace GNOME Shell in Ohio. Built from
 # `main` and bumped by track-bst-sources; the crate list is regenerated from
-# Cargo.lock by `bst source track` (cargo2). The install mirrors the upstream
+# Cargo.lock by `bst source track` (cargo2). Take the ref from that command,
+# not from `git describe`: git_repo counts the commits after the tag in its own
+# way, so its number differs for the same commit. The install mirrors the upstream
 # package recipe, packaging/arch/PKGBUILD `package()`, including the opt-in
 # agent features (tuna-os/ohio#237); the agent quota meter (tuna-desktop#1919)
 # arrives with the extension ports below.
@@ -20,7 +22,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-2042-gf174a0dca11fbf8466308db72e6795c698ef3c0b
+  ref: v1.0.0-beta.4-2052-g8439a84683f4b65029fc5c3810895be463f077c1
 - kind: patch_queue
   path: patches/tuna-desktop
 - kind: cargo2
