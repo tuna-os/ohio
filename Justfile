@@ -152,7 +152,7 @@ validate:
     python3 -m unittest scripts.test_render_card
     python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
     python3 -m unittest scripts.test_nsswitch_sss
-    python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets
+    python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate

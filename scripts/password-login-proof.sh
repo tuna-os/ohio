@@ -1,0 +1,235 @@
+#!/usr/bin/bash
+# Password login proof (#152) on the installed system that plain-test-qemu
+# left running with DESKTOP_PROOF=1. Every other proof uses GDM's automatic
+# login; this one covers the normal path. It turns automatic login off,
+# reboots, signs in at the Tuna greeter by typing through the QEMU monitor,
+# and then requires the boot transaction to have finished:
+#
+#   - no systemd job left, plymouth-quit-wait among them, and no plymouthd;
+#   - multi-user.target and graphical.target active, the system not "starting";
+#   - Power Profiles answers on D-Bus and its activation never timed out.
+#
+# A login that never happened (a harness problem: look at greeter.png) fails
+# with its own message, before any of these checks run.
+#
+#   password-login-proof.sh <ssh_port> <monitor_socket> <user> <password> <out_dir>
+#
+# It reboots the VM and leaves automatic login off, so run it after every
+# other proof. Needs sshpass, socat and imagemagick on the host; the user has
+# passwordless sudo (desktop-proof-prepare.sh).
+set -euo pipefail
+
+PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT=${5:?}
+case "$PASSWORD" in
+    *[!a-z0-9]*)
+        echo "the password has characters outside a-z0-9, which this script cannot type through sendkey" >&2
+        exit 2 ;;
+esac
+# The guest reboots under these connections: ServerAlive ends a dead one.
+OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+      -o ConnectTimeout=5 -o PreferredAuthentications=password
+      -o ServerAliveInterval=5 -o ServerAliveCountMax=6)
+SSH=(sshpass -p "$PASSWORD" ssh "${OPTS[@]}" -p "$PORT" "${USER_NAME}@127.0.0.1")
+LOG="$OUT/password-login-proof.log"
+mkdir -p "$OUT"
+: > "$LOG"
+WORK=$(mktemp -d)
+
+say() { echo "$*" | tee -a "$LOG"; }
+die() { say "FAIL: $*"; exit 1; }
+
+# On every way out: diagnostics after a failure, the log, and the verdict.
+finish() {
+    local status=$?
+    trap - EXIT
+    set +e
+    if [ "$status" != 0 ]; then
+        # shellcheck disable=SC2016 # expanded by the guest shell
+        timeout 60 "${SSH[@]}" 'echo "Sessions"; loginctl list-sessions --no-pager
+            echo "Journal: plymouth-quit-wait, gdm, power-profiles-daemon"
+            sudo -n journalctl -b --no-pager -o short-monotonic -u plymouth-quit-wait -u gdm -u power-profiles-daemon' \
+            2>&1 | sed 's/^/    | /' >> "$LOG"
+    fi
+    rm -rf "$WORK"
+    echo "── $LOG"
+    cat "$LOG"
+    if [ "$status" != 0 ]; then
+        echo "OHIO_PASSWORD_LOGIN_PROOF_FAIL" >&2
+        exit 1
+    fi
+    echo "OHIO_PASSWORD_LOGIN_PROOF_PASS"
+}
+trap finish EXIT
+
+monitor() {
+    local prefix=""
+    test -w "$MONITOR" || prefix=sudo
+    echo "$1" | $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
+}
+
+# A missing screenshot must not decide the proof.
+screenshot() {  # screenshot <name.png>
+    rm -f "$WORK/shot.ppm"
+    monitor "screendump $WORK/shot.ppm" || true
+    sleep 2
+    # In CI QEMU runs under sudo, so the dump belongs to root.
+    [ -r "$WORK/shot.ppm" ] || sudo chown "$(id -u):$(id -g)" "$WORK/shot.ppm" || true
+    convert "$WORK/shot.ppm" "$OUT/$1" || say "no screenshot $1"
+}
+
+# The greeter focuses the first user row, and Return activates it.
+sign_in() {
+    local i
+    monitor "sendkey ret"
+    sleep 5
+    for (( i = 0; i < ${#PASSWORD}; i++ )); do
+        monitor "sendkey ${PASSWORD:i:1}"
+        sleep 0.1
+    done
+    monitor "sendkey ret"
+}
+
+# One line per logind session: " Name=... Type=... Class=... State=... ".
+sessions() {
+    # shellcheck disable=SC2016 # expanded by the guest shell
+    timeout 20 "${SSH[@]}" 'for s in $(loginctl list-sessions --no-legend | awk "{print \$1}"); do
+        echo " $(loginctl show-session "$s" -p Name -p Service -p Type -p Class -p State | tr "\n" " ") "
+    done' 2>/dev/null || true
+}
+
+# has_session <sessions> <Property=value>...: one session has all of them.
+has_session() {
+    local lines=$1 want
+    shift
+    for want in "$@"; do
+        lines=$(grep -F -- " $want " <<< "$lines") || return 1
+    done
+}
+
+wait_login() {
+    for _ in $(seq 1 40); do
+        has_session "$(sessions)" "Name=$USER_NAME" Class=user Type=wayland State=active Service=gdm-password && return 0
+        sleep 3
+    done
+    return 1
+}
+
+boot_id() { timeout 20 "${SSH[@]}" cat /proc/sys/kernel/random/boot_id 2>/dev/null || true; }
+
+say "Turn automatic login off and reboot"
+old_boot=""
+for _ in $(seq 1 12); do
+    old_boot=$(boot_id)
+    [ -n "$old_boot" ] && break
+    sleep 5
+done
+[ -n "$old_boot" ] || die "the installed system does not answer on SSH"
+timeout 60 "${SSH[@]}" 'sudo -n sed -i -E "/^[[:space:]]*AutomaticLogin(Enable)?[[:space:]]*=/d" /etc/gdm/custom.conf &&
+    sudo -n cat /etc/gdm/custom.conf' > "$WORK/custom.conf" || die "could not edit /etc/gdm/custom.conf"
+if grep -E 'AutomaticLogin(Enable)?[[:space:]]*=' "$WORK/custom.conf"; then
+    die "/etc/gdm/custom.conf still turns automatic login on"
+fi
+# The reboot cuts this connection. A shutdown inhibitor the running session
+# holds must not stop it.
+timeout 60 "${SSH[@]}" sudo -n systemctl reboot --check-inhibitors=no >> "$LOG" 2>&1 || true
+
+new_boot=""
+for _ in $(seq 1 40); do
+    sleep 5
+    new_boot=$(boot_id)
+    [ -n "$new_boot" ] && [ "$new_boot" != "$old_boot" ] && break
+    new_boot=""
+done
+[ -n "$new_boot" ] || { screenshot greeter.png; die "the installed system did not come back from the reboot"; }
+say "  ok: rebooted (boot $new_boot)"
+
+say "Wait for the greeter"
+greeter=""
+for _ in $(seq 1 40); do
+    now=$(sessions)
+    if has_session "$now" "Name=$USER_NAME" Type=wayland; then
+        screenshot greeter.png
+        die "$USER_NAME already has a graphical session: automatic login is still on"
+    fi
+    if has_session "$now" Class=greeter State=active &&
+       timeout 20 "${SSH[@]}" pgrep -x tuna-greeter >/dev/null 2>&1; then
+        greeter=1
+        break
+    fi
+    sleep 3
+done
+[ -n "$greeter" ] || { screenshot greeter.png; die "GDM did not start tuna-greeter, so the login itself did not happen"; }
+sleep 15
+screenshot greeter.png
+say "  ok: tuna-greeter is running in an active greeter session"
+
+say "Sign in as $USER_NAME"
+sign_in
+if ! wait_login; then
+    say "  no session yet; typing the password once more"
+    screenshot login-retry.png
+    monitor "sendkey esc"
+    sleep 2
+    sign_in
+    if ! wait_login; then
+        screenshot login-failed.png
+        die "the login itself did not happen: no active gdm-password Wayland session for $USER_NAME. This says nothing about Plymouth; check greeter.png and the typing"
+    fi
+fi
+say "  ok: $USER_NAME has an active gdm-password Wayland session"
+sleep 10
+screenshot session.png
+
+timeout 420 "${SSH[@]}" bash -s >> "$LOG" 2>&1 <<'GUEST' || exit 1
+set -uo pipefail
+fails=0
+ok() { echo "  ok: $*"; }
+fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
+
+echo "System targets after a password login"
+settled=""
+for _ in $(seq 1 24); do
+    if jobs=$(systemctl list-jobs --no-legend 2>/dev/null) && [ -z "$jobs" ]; then settled=1; break; fi
+    sleep 5
+done
+if [ -n "$settled" ]; then
+    ok "no systemd jobs left after login"
+else
+    fail "systemd jobs still queued 2 minutes after login:"
+    systemctl list-jobs --after --no-pager 2>&1 | sed 's/^/    | /'
+fi
+state=$(systemctl is-active plymouth-quit-wait.service 2>/dev/null || true)
+if [ "$state" = activating ]; then fail "plymouth-quit-wait.service is activating"; else ok "plymouth-quit-wait.service is $state"; fi
+if pgrep -x plymouthd >/dev/null; then fail "plymouthd is still running"; else ok "no plymouthd process remains"; fi
+for target in multi-user.target graphical.target; do
+    state=$(systemctl is-active "$target" 2>/dev/null || true)
+    if [ "$state" = active ]; then ok "$target is active"; else fail "$target is $state"; fi
+done
+state=$(systemctl is-system-running 2>/dev/null || true)
+case "$state" in
+    running|degraded) ok "systemctl is-system-running = $state" ;;
+    *) fail "systemctl is-system-running = $state" ;;
+esac
+
+echo "Power Profiles"
+start=$(date +%s)
+if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
+        --object-path /org/freedesktop/UPower/PowerProfiles \
+        --method org.freedesktop.DBus.Peer.Ping >/dev/null; then
+    ok "Power Profiles answered in $(( $(date +%s) - start )) s"
+else
+    fail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
+fi
+journal=$(sudo -n journalctl -b --no-pager -o cat 2>/dev/null || true)
+if [ -z "$journal" ]; then
+    fail "could not read this boot's journal"
+elif timeouts=$(grep -F "Failed to activate service 'org.freedesktop.UPower.PowerProfiles': timed out" <<< "$journal"); then
+    fail "Power Profiles' D-Bus activation timed out this boot:"
+    printf '%s\n' "$timeouts" | sed 's/^/    | /'
+else
+    ok "no Power Profiles activation timeout in this boot's journal"
+fi
+
+echo "${fails} failure(s)"
+[ "$fails" = 0 ]
+GUEST
