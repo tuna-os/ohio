@@ -134,6 +134,11 @@ class LiveIsoInvariants(unittest.TestCase):
             body = text(WORKFLOWS / name)
             for word in ("rclone", "R2_", "secrets: inherit"):
                 self.assertNotIn(word, body, f"{name}: {word}")
+        # A merge from Dakota must not bring its pull request ISO upload back.
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            body = text(path)
+            for word in ("secrets.R2_", "upload-iso"):
+                self.assertNotIn(word, body, f"{path.name}: {word}")
         body = text(WORKFLOWS / "build-iso.yml")
         # The bundle is made from the ISO before it is kept as an artifact.
         self.assertLess(body.index("- name: Sign ISO"), body.index("- name: Upload ISO as artifact"))

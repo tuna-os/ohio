@@ -510,19 +510,6 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      # The same bucket projectbluefin/dakota-iso publishes to. PR names
-      # (<image>-pr-N.iso) never collide with its dakota-live-*.iso files;
-      # pr-cleanup.yml deletes them when the PR closes. Only an ISO that
-      # booted gets this far.
-      - name: Upload the live ISO to R2
-        if: steps.build_iso.outputs.iso != ''
-        env:
-          ISO: ${{ steps.build_iso.outputs.iso }}
-          R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
-          R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-        run: python3 scripts/pr_test.py upload-iso --iso "$ISO"
-
   # Post or update a PR comment with bootc switch instructions once pr-test
   # passes for this commit.
   pr-comment:
