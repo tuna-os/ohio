@@ -21,6 +21,8 @@
 #   (files/dconf/15-tuna-agents).
 # - Tuna's quarter (corner) tiling, on in Ohio though off in Tuna
 #   (files/dconf/16-tuna-tiling).
+# - Tuna's editable Quick Settings, on in Ohio though off in Tuna
+#   (files/dconf/17-tuna-quick-settings).
 kind: manual
 
 sources:
@@ -52,4 +54,5 @@ config:
   - install -Dm644 dconf/14-tuna-bazaar "%{install-root}%{sysconfdir}/dconf/db/distro.d/14-tuna-bazaar"
   - install -Dm644 dconf/15-tuna-agents "%{install-root}%{sysconfdir}/dconf/db/distro.d/15-tuna-agents"
   - install -Dm644 dconf/16-tuna-tiling "%{install-root}%{sysconfdir}/dconf/db/distro.d/16-tuna-tiling"
+  - install -Dm644 dconf/17-tuna-quick-settings "%{install-root}%{sysconfdir}/dconf/db/distro.d/17-tuna-quick-settings"
   - install -Dm644 tuna-extensions/zz3-tuna-extensions.gschema.override "%{install-root}%{datadir}/glib-2.0/schemas/zz3-tuna-extensions.gschema.override"

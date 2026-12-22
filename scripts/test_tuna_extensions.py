@@ -21,6 +21,7 @@ DOCK = ROOT / "files/dconf/09-tuna-dock"
 BLUR = ROOT / "files/dconf/10-tuna-blur"
 CLIPBOARD = ROOT / "files/dconf/11-tuna-clipboard"
 SHAKE = ROOT / "files/dconf/12-tuna-shake-to-find"
+QUICK_SETTINGS = ROOT / "files/dconf/17-tuna-quick-settings"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
@@ -124,6 +125,8 @@ class TunaExtensionPorts(unittest.TestCase):
         self.assertIn("/libexec/tuna-extensions/", element)
         self.assertIn("%{datadir}/tuna/extensions/", element)
         self.assertIn("glib-compile-schemas --strict %{datadir}/tuna/extensions/schemas", element)
+        # The manifests name their listing pictures.
+        self.assertIn("cp -a share/tuna/extensions/screenshots/.", element)
 
 
 class TunaDock(unittest.TestCase):
@@ -236,6 +239,48 @@ class TunaShakeToFindTests(unittest.TestCase):
             '"%{install-root}%{sysconfdir}/dconf/db/distro.d/12-tuna-shake-to-find"',
             DEFAULTS.read_text(),
         )
+
+
+class TunaQuickSettingsTests(unittest.TestCase):
+    """Editable Quick Settings: off in Tuna Desktop, on in Ohio (owner
+    decision, tuna-desktop#1645)."""
+
+    def test_only_editing_is_set(self) -> None:
+        # layout and hidden stay unset: users start from the standard grid.
+        self.assertEqual(
+            keyfile_sections(QUICK_SETTINGS),
+            {"org/tuna/shell/quick-settings": {"editable": "true"}},
+        )
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            'dconf/17-tuna-quick-settings "%{install-root}%{sysconfdir}/dconf/db/distro.d/17-tuna-quick-settings"',
+            DEFAULTS.read_text(),
+        )
+
+    def test_the_pinned_tuna_desktop_has_the_editor_and_its_accessibility_fix(self) -> None:
+        # tuna-desktop#2186 added the editor; #2273 (f174a0dc) let assistive
+        # technology press its check boxes. `bst source track` counts 2042
+        # commits from v1.0.0-beta.4 to f174a0dc (`git describe` counts
+        # differently). A pin moved back past it must not ship this default.
+        element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+        match = re.search(r"^  ref: (v\S+)-(\d+)-g[0-9a-f]{40}$", element, re.M)
+        self.assertIsNotNone(match, "the pin is a git describe of main")
+        tag, commits = match.groups()
+        # The count restarts at each tag, and every later tag has the fix.
+        if tag == "v1.0.0-beta.4":
+            self.assertGreaterEqual(int(commits), 2042)
+
+    def test_editing_is_not_locked(self) -> None:
+        # A dconf lock is a key's or directory's path in a file under a
+        # database's locks/ directory. Any element, or a file or patch it
+        # ships, could add one.
+        locked = re.compile(r"/org/tuna/shell/quick-settings/|\bdconf/db/[\w.%{}-]+/locks\b")
+        for tree in ("elements", "files", "include", "patches"):
+            for path in sorted((ROOT / tree).rglob("*")):
+                if path.is_file() and not path.is_symlink():
+                    found = locked.search(path.read_text(errors="ignore"))
+                    self.assertIsNone(found, path.relative_to(ROOT))
 
 
 if __name__ == "__main__":

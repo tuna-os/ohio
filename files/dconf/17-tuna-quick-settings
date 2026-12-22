@@ -1,0 +1,8 @@
+# Tuna Desktop's editable Quick Settings (tuna-desktop#1645).
+#
+# Off in Tuna Desktop. Ohio turns it on (owner decision): Quick Settings
+# shows its Edit button. `layout` and `hidden` stay unset, so users start from
+# the standard grid. This is a default, not a lock; users turn it off with
+# `gsettings set org.tuna.shell.quick-settings editable false`.
+[org/tuna/shell/quick-settings]
+editable=true
