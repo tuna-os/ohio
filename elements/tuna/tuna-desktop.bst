@@ -20,7 +20,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-1315-g29ba6248cc19f4cc3aa97e73db6e7ac03a1f20f3
+  ref: v1.0.0-beta.4-2355-g8439a84683f4b65029fc5c3810895be463f077c1
 - kind: patch_queue
   path: patches/tuna-desktop
 - kind: cargo2
@@ -108,8 +108,8 @@ sources:
     sha: 76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb
   - kind: registry
     name: arrayvec
-    version: 0.7.8
-    sha: d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56
+    version: 0.7.9
+    sha: 47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d
   - kind: registry
     name: as-raw-xcb-connection
     version: 1.0.1
@@ -280,8 +280,8 @@ sources:
     sha: 6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c
   - kind: registry
     name: byteorder
-    version: 1.5.0
-    sha: 1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b
+    version: 1.5.1
+    sha: 34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816
   - kind: registry
     name: byteorder-lite
     version: 0.1.0
@@ -968,8 +968,8 @@ sources:
     sha: 6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f
   - kind: registry
     name: hpke
-    version: 0.14.1
-    sha: a5324110b02044183df000f0bd7d2d7e61f1000631508627e77f63983b6fdffb
+    version: 0.15.3
+    sha: 3b4701beb608543585b5bfe6bb8e8b3cad9ed9164146917f438d40bd02878b38
   - kind: registry
     name: html5ever
     version: 0.39.0
@@ -1332,12 +1332,12 @@ sources:
     sha: 414b5e4c34009f2bc3fe35dd018f25755ca38858096574841c7332f99e2c7e77
   - kind: registry
     name: matrix-sdk-common
-    version: 0.20.0
-    sha: e63a6bd9d8e582bd0e7e4805de56293e095bde4de832b1252eb93e05ee93eb52
+    version: 0.21.0
+    sha: c115a4fed5b3942b16f54588c5d377e1cf7ab87f65e6504b962d512f30968ebb
   - kind: registry
     name: matrix-sdk-crypto
-    version: 0.20.0
-    sha: bd0e813e43b1fae639f7907702a3f65a963e2deac86b31ba56351469af91ba31
+    version: 0.21.0
+    sha: a15e651f32c7b4d45350eae2a6cb8c0f60100c3712f48f7b68c1934c5081e433
   - kind: registry
     name: maybe-rayon
     version: 0.1.1
@@ -2396,8 +2396,8 @@ sources:
     sha: 0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a
   - kind: registry
     name: vodozemac
-    version: 0.11.2
-    sha: cafdb6875115a436251b280d741286a9cec7fc4daab0588ea26481dd8e2bab2f
+    version: 0.12.0
+    sha: 141746cd3ef502533da3937f1cab5290e88f3c7331d195da8f222ccf5e2dc6ce
   - kind: registry
     name: walkdir
     version: 2.5.0
@@ -2692,12 +2692,12 @@ sources:
     sha: ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71
   - kind: registry
     name: zbus
-    version: 6.6.0
-    sha: 1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe
+    version: 6.7.0
+    sha: 2a8c461d636f331358562cc0c05910b6d63ab7303b60924a0700519c8897b12e
   - kind: registry
     name: zbus_macros
-    version: 6.6.0
-    sha: f6101224e3a5ff01f23f19510837e30aae926060869781b79f7b230203420c26
+    version: 6.8.0
+    sha: 1dfa059ddc1df07102fa4990cce0fa04b784ed11da0633e4ef77b0fdf088b9e8
   - kind: registry
     name: zbus_utils
     version: 6.2.0

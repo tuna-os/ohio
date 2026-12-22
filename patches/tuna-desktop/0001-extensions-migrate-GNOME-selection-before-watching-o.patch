@@ -30,14 +30,14 @@ Upstream-Status: Pending [tuna-os/ohio#183]
 Exit: Drop when tuna-os/tuna-desktop ships this fix.
 Signed-off-by: James Reilly <jreilly1821@gmail.com>
 ---
- crates/shell-gtk/src/extensions/mod.rs | 209 +++++++++++++++++++++----
- 1 file changed, 177 insertions(+), 32 deletions(-)
+ crates/shell-gtk/src/extensions/mod.rs | 201 ++++++++++++++++++++++++++++-----
+ 1 file changed, 170 insertions(+), 31 deletions(-)
 
 diff --git a/crates/shell-gtk/src/extensions/mod.rs b/crates/shell-gtk/src/extensions/mod.rs
-index 72a941d2f..200977d56 100644
+index 6d486bf36..da593f769 100644
 --- a/crates/shell-gtk/src/extensions/mod.rs
 +++ b/crates/shell-gtk/src/extensions/mod.rs
-@@ -368,14 +368,6 @@ impl Host {
+@@ -426,14 +426,6 @@ impl Host {
                  theme.add_search_path(dir.join(ICONS_SUBDIR));
              }
          }
@@ -52,7 +52,7 @@ index 72a941d2f..200977d56 100644
          // Before the first scan: a restarted shell holds back what its
          // predecessor was showing when it crashed (#1900).
          let recovery =
-@@ -388,10 +380,6 @@ impl Host {
+@@ -446,10 +438,6 @@ impl Host {
          }
          self.registry.borrow_mut().recover(&recovery);
          *self.breadcrumb.borrow_mut() = crash_guard::Breadcrumb::open(self.guard_dir.as_deref());
@@ -63,7 +63,7 @@ index 72a941d2f..200977d56 100644
          let weak = Rc::downgrade(self);
          glib::timeout_add_seconds_local(HEARTBEAT_SECONDS as u32, move || {
              let Some(host) = weak.upgrade() else {
-@@ -400,6 +388,31 @@ impl Host {
+@@ -458,6 +446,31 @@ impl Host {
              host.heartbeat();
              glib::ControlFlow::Continue
          });
@@ -95,7 +95,7 @@ index 72a941d2f..200977d56 100644
      }
  
      fn read_settings(&self) -> Settings {
-@@ -568,28 +581,15 @@ impl Host {
+@@ -626,28 +639,15 @@ impl Host {
      /// GNOME's list the same way. With GNOME's schema installed that is
      /// its `user_value`; without it, `dconf read` compared with
      /// `dconf read -d` (the system default).
@@ -127,7 +127,7 @@ index 72a941d2f..200977d56 100644
          if let Some(shell) = crate::settings("org.gnome.shell") {
              let has_key = shell
                  .settings_schema()
-@@ -598,7 +598,12 @@ impl Host {
+@@ -656,7 +656,12 @@ impl Host {
                  .then(|| shell.user_value("enabled-extensions"))
                  .flatten()
                  .and_then(|value| value.get::<Vec<String>>());
@@ -141,7 +141,7 @@ index 72a941d2f..200977d56 100644
              return;
          }
          let Ok(process) = gio::Subprocess::newv(
-@@ -612,7 +617,12 @@ impl Host {
+@@ -670,7 +675,12 @@ impl Host {
              ],
              gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
          ) else {
@@ -155,12 +155,12 @@ index 72a941d2f..200977d56 100644
              return;
          };
          process.communicate_utf8_async(None, gio::Cancellable::NONE, move |result| {
-@@ -621,7 +631,13 @@ impl Host {
+@@ -679,7 +689,13 @@ impl Host {
                  _ => String::new(),
              };
              let (read, default) = out.split_once("#\n").unwrap_or((out.as_str(), ""));
--            apply(registry::user_gnome_list(read, default));
-+            let user = registry::user_gnome_list(read, default);
+-            apply(user_gnome_list(read, default));
++            let user = user_gnome_list(read, default);
 +            apply_gnome_migration(
 +                &settings,
 +                || discovery::discover(&discovery::default_dirs()),
@@ -170,8 +170,8 @@ index 72a941d2f..200977d56 100644
          });
      }
  
-@@ -1703,9 +1719,46 @@ fn spawn_writer(mut socket: UnixStream, rx: mpsc::Receiver<Vec<u8>>) {
-     }
+@@ -2054,11 +2070,40 @@ fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
+         .get::<Vec<String>>()
  }
  
 +fn should_reload_on_key(key: &str) -> bool {
@@ -204,23 +204,16 @@ index 72a941d2f..200977d56 100644
 +
  #[cfg(test)]
  mod tests {
--    use super::insert_after;
-+    use std::cell::RefCell;
-+    use std::path::{Path, PathBuf};
-+    use std::rc::Rc;
-+
-+    use gio::prelude::*;
-+    use tuna_extension::discovery::{Found, Installed, Origin};
-+    use tuna_extension::Manifest;
-+
-+    use super::{apply_gnome_migration, insert_after, should_reload_on_key};
-+    use crate::test_settings::{dispatch_until, SettingsFixture};
+     use super::*;
+     use std::cell::Cell;
  
-     /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
-     /// item at `position` in the box: 0 first, past the end last.
-@@ -1719,4 +1772,96 @@ mod tests {
-         assert_eq!(insert_after(0, 3), None);
-         assert_eq!(insert_after(8, 2), Some(1));
++    use crate::test_settings::{dispatch_until, SettingsFixture};
+     use tuna_extension::discovery::{Found, Installed, Origin};
+     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
+     use tuna_extension::protocol::Request;
+@@ -2619,4 +2664,98 @@ mod tests {
+         );
+         assert_eq!(user_gnome_list("not a variant", ""), None);
      }
 +
 +    fn extensions_fixture() -> (SettingsFixture, gio::Settings) {
@@ -288,7 +281,9 @@ index 72a941d2f..200977d56 100644
 +
 +        let gnome = vec!["caffeine@patapon.info".to_string()];
 +        apply_gnome_migration(&settings, make_found, Some(&gnome));
-+        dispatch_until(&glib::MainContext::default(), || !reloads.borrow().is_empty());
++        dispatch_until(&glib::MainContext::default(), || {
++            !reloads.borrow().is_empty()
++        });
 +        assert!(settings.boolean("gnome-migrated"));
 +        assert!(settings.strv("enabled-extensions").is_empty());
 +        assert_eq!(*reloads.borrow(), vec![Vec::<String>::new()]);
