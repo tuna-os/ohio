@@ -180,6 +180,9 @@ The boot test gives the guest no network. It passes when the display manager
 has started and is still running ten seconds later, fails at once on
 emergency mode, and reports units that failed during boot as warnings.
 
+> **Dakota upstream only — not Ohio's pipeline.** Ohio keeps Dakota's
+> `build.yml` disabled, without the ISO upload. Ohio publishes no ISO.
+
 A pull request labelled `build` that changes the ISO build gets ISOs built
 from the `:pr-N` images that run pushed (`dakota` and `dakota-nvidia`), in
 the `pr-test` job. Each is booted in QEMU, uploaded as `<image>-pr-N.iso`
