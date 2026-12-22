@@ -449,6 +449,8 @@ jobs:
           PLAIN_S: ${{ steps.plain_test.outputs.duration }}
           SPEECH: ${{ steps.speech.outcome }}
           VALENT: ${{ steps.valent.outcome }}
+          SYSTEM_PROOF: ${{ steps.system_proof.outcome }}
+          PASSWORD_LOGIN_PROOF: ${{ steps.password_login_proof.outcome }}
         run: |
           ICON=$( [ "$RESULT" = "success" ] && echo "✅" || echo "❌" )
           {
@@ -461,6 +463,8 @@ jobs:
             echo "| Plain test time | ${PLAIN_S}s |"
             echo "| Speech proof | ${SPEECH} |"
             echo "| Valent proof | ${VALENT} |"
+            echo "| System proof | ${SYSTEM_PROOF} |"
+            echo "| Password login proof | ${PASSWORD_LOGIN_PROOF} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect serial logs

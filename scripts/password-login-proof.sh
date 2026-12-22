@@ -38,9 +38,10 @@ WORK=$(mktemp -d)
 say() { echo "$*" | tee -a "$LOG"; }
 die() { say "FAIL: $*"; exit 1; }
 
-# On every way out: diagnostics after a failure, the log, and the verdict.
+# On every way out: diagnostics after a failure, the log, and the verdict,
+# which is also a one-line GitHub annotation naming the failed checks.
 finish() {
-    local status=$?
+    local status=$? fails
     trap - EXIT
     set +e
     if [ "$status" != 0 ]; then
@@ -54,9 +55,16 @@ finish() {
     echo "── $LOG"
     cat "$LOG"
     if [ "$status" != 0 ]; then
+        # The diagnostics in the log are prefixed with "|", so they never match.
+        fails=$(awk 'sub(/^ *FAIL:/, "FAIL:") { sub(/\r$/, ""); out = out sep $0; sep = "; " } END { print out }' "$LOG")
+        fails=${fails:0:600}
+        fails=${fails:-no FAIL line, see the log}
+        # GitHub decodes %XX in annotations.
+        echo "::error::password login proof failed: ${fails//%/%25}"
         echo "OHIO_PASSWORD_LOGIN_PROOF_FAIL" >&2
         exit 1
     fi
+    echo "::notice::password login proof passed: Plymouth released, boot targets reached, Power Profiles answered"
     echo "OHIO_PASSWORD_LOGIN_PROOF_PASS"
 }
 trap finish EXIT

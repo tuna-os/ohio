@@ -475,6 +475,11 @@ echo "${fails} failure(s)"
 GUEST
 cat "$LOG"
 if [ "$status" != 0 ]; then
+    # Name the failed checks in a one-line GitHub annotation, which decodes %XX.
+    fails=$(awk 'sub(/^ *FAIL:/, "FAIL:") { sub(/\r$/, ""); out = out sep $0; sep = "; " } END { print out }' "$LOG")
+    fails=${fails:0:600}
+    fails=${fails:-no FAIL line, see the log}
+    echo "::error::system proof failed: ${fails//%/%25}"
     echo "OHIO_SYSTEM_PROOF_FAIL" >&2
     exit 1
 fi

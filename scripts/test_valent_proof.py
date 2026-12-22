@@ -19,6 +19,8 @@ case "$*" in
     "test -f /usr/share/flatpak/preinstall.d/org.tunaos.valent.preinstall")
         [ "${FAKE_PREINSTALL_EXISTS:-1}" = 1 ] && exit 0
         exit 1 ;;
+    "test -f /usr/share/nautilus-python/extensions/valent-nautilus.py")
+        [ "${FAKE_NAUTILUS_EXISTS:-1}" = 1 ] ;;
     "test -f "*) exit 0 ;;
     "flatpak info org.tunaos.valent")
         [ "${FAKE_INSTALLED:-0}" = 1 ] && exit 0
@@ -50,9 +52,27 @@ case "$*" in
             echo "guest script missing org.tunaos.valent.desktop" >&2
             exit 95
         }
+        # Run the guest script itself, against the gsettings and gdbus stubs.
+        [ -z "${FAKE_GUEST:-}" ] || exec bash -c "$script"
         echo "Valent proof: installed, extension running, service up, device model answering"
         exit 0 ;;
     *) echo "unexpected guest command: $*" >&2; exit 99 ;;
+esac
+'''
+
+# FAKE_GUEST names the guest check that fails, or "ok".
+FAKE_GSETTINGS = r'''#!/usr/bin/bash
+[ "$FAKE_GUEST" = disabled ] || echo "['org.tuna.extensions.Valent']"
+'''
+FAKE_GDBUS = r'''#!/usr/bin/bash
+case "$*" in
+    *Extensions.List*)
+        state=running; [ "$FAKE_GUEST" = not-running ] && state=failed
+        echo "('[{\"id\":\"org.tuna.extensions.Valent\",\"state\":\"$state\"}]',)" ;;
+    *Application.Activate*) [ "$FAKE_GUEST" != activate ] ;;
+    *NameHasOwner*) [ "$FAKE_GUEST" = not-started ] && echo "(false,)" || echo "(true,)" ;;
+    *GetManagedObjects*) [ "$FAKE_GUEST" != no-model ] ;;
+    *) exit 99 ;;
 esac
 '''
 
@@ -64,7 +84,8 @@ class ValentProof(unittest.TestCase):
                   preinstall_exists="1", installed="0", extra_env=None):
         with tempfile.TemporaryDirectory() as d:
             bindir = pathlib.Path(d)
-            for name, body in (("sshpass", FAKE_SSHPASS), ("sleep", "#!/usr/bin/bash\nexit 0\n")):
+            for name, body in (("sshpass", FAKE_SSHPASS), ("sleep", "#!/usr/bin/bash\nexit 0\n"),
+                               ("gsettings", FAKE_GSETTINGS), ("gdbus", FAKE_GDBUS)):
                 p = bindir / name
                 p.write_text(body)
                 p.chmod(0o755)
@@ -106,7 +127,31 @@ class ValentProof(unittest.TestCase):
     def test_missing_preinstall_required_fails(self):
         r = self.run_proof(preinstall_exists="0")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("Valent's preinstall declaration is missing", r.stdout)
+        self.assertIn("::error::Valent's preinstall declaration is missing", r.stdout)
+
+    def test_missing_nautilus_extension_fails(self):
+        r = self.run_proof(extra_env={"FAKE_NAUTILUS_EXISTS": "0"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('::error::Files "Send to Device" (valent-nautilus.py) is missing', r.stdout)
+
+    def test_guest_failures_are_annotated(self):
+        for fake, message in (
+                ("disabled", "Valent's extension is not enabled by default"),
+                ("not-running", "the shell is not running Valent's extension: "),
+                ("activate", "Valent's Activate call failed"),
+                ("not-started", "Valent did not start"),
+                ("no-model", "Valent's device model did not answer")):
+            with self.subTest(fake):
+                r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": fake})
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                errors = [line for line in r.stdout.splitlines() if line.startswith("::error::")]
+                self.assertEqual(len(errors), 1, r.stdout)
+                self.assertTrue(errors[0].startswith("::error::" + message), errors[0])
+
+    def test_guest_passes(self):
+        r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "ok"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("::error::", r.stdout)
 
     def test_missing_preinstall_optional_skips_for_pr(self):
         r = self.run_proof(preinstall_exists="0", extra_env={"OHIO_VALENT_PROOF": "optional"})
