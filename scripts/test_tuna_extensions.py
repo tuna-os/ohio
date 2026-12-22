@@ -21,6 +21,7 @@ DOCK = ROOT / "files/dconf/09-tuna-dock"
 BLUR = ROOT / "files/dconf/10-tuna-blur"
 CLIPBOARD = ROOT / "files/dconf/11-tuna-clipboard"
 SHAKE = ROOT / "files/dconf/12-tuna-shake-to-find"
+QUICK_SETTINGS = ROOT / "files/dconf/17-tuna-quick-settings"
 
 # Dakota's default GNOME Shell extension uuid -> where Ohio gets it.
 PORTS = {
@@ -236,6 +237,31 @@ class TunaShakeToFindTests(unittest.TestCase):
             '"%{install-root}%{sysconfdir}/dconf/db/distro.d/12-tuna-shake-to-find"',
             DEFAULTS.read_text(),
         )
+
+
+class TunaQuickSettingsTests(unittest.TestCase):
+    """Editable Quick Settings: off in Tuna Desktop, on in Ohio (owner
+    decision, tuna-desktop#1645)."""
+
+    def test_only_editing_is_set(self) -> None:
+        # layout and hidden stay unset: users start from the standard grid.
+        self.assertEqual(
+            keyfile_sections(QUICK_SETTINGS),
+            {"org/tuna/shell/quick-settings": {"editable": "true"}},
+        )
+
+    def test_the_keyfile_is_installed_into_the_distro_database(self) -> None:
+        self.assertIn(
+            'dconf/17-tuna-quick-settings "%{install-root}%{sysconfdir}/dconf/db/distro.d/17-tuna-quick-settings"',
+            DEFAULTS.read_text(),
+        )
+
+    def test_editing_is_not_locked(self) -> None:
+        # dconf reads locks from distro.d/locks; each line is a key's path.
+        self.assertNotIn("distro.d/locks", DEFAULTS.read_text())
+        for path in (ROOT / "files").rglob("*"):
+            if path.is_file():
+                self.assertNotIn("/org/tuna/shell/quick-settings/", path.read_text(errors="ignore"), path)
 
 
 if __name__ == "__main__":
