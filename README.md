@@ -50,12 +50,12 @@ Switching an NVIDIA machine to the base `ghcr.io/tuna-os/ohio` image removes the
 
 **How Ohio ships:** there is no `.iso` file to download. The published medium is the installer image `ghcr.io/tuna-os/ohio-installer:ohio-tuna-<date>` on GHCR, cosign-signed. The browser builder and Escape Hatch stream it and write the ISO or the stick. The Live ISO is built, signed, and boot-tested in CI.
 
-**Why Ohio is not listed yet:** the builder catalog covers tunaOS's own images only. Ohio is a sibling image, and the catalog has no path for siblings yet. Closing that gap is what lets the builder and Escape Hatch offer Ohio the way they offer the other images.
+**Why the builder does not list Ohio yet:** Ohio is published, but the builder catalog covers tunaOS's own images only. Ohio is a sibling image, and the catalog has no path for siblings yet. Closing that gap is what lets the builder list Ohio and Escape Hatch write it to a USB stick, as they do for the other images.
 
-Ohio is also listed on [tunaos.org/download](https://tunaos.org/download#ohio).
+[tunaos.org](https://tunaos.org/download#ohio) recommends Ohio for the Tuna desktop, as an alpha.
 
 > [!WARNING]
-> **Pre-alpha.** Use a VM or a machine you can reinstall. Remaining parity work is tracked in [#6](https://github.com/tuna-os/ohio/issues/6).
+> **Alpha.** Use a VM or a machine you can reinstall. Remaining parity work is tracked in [#6](https://github.com/tuna-os/ohio/issues/6); it does not block the tunaos.org listing.
 
 ## What is different from Dakota
 
@@ -90,7 +90,7 @@ Remaining parity work is tracked in [#6](https://github.com/tuna-os/ohio/issues/
 
 ## Try it
 
-Ohio is pre-alpha: use a VM or a machine you can reinstall. Download routes are in [Get Ohio](#get-ohio) above.
+Ohio is alpha: use a VM or a machine you can reinstall. Download routes are in [Get Ohio](#get-ohio) above.
 
 **Verify the image signature.** CI signs each digest twice with cosign: once with no key, and once with Ohio's key, [`files/tuna/signing/tuna-os.pub`](files/tuna/signing/tuna-os.pub). An installed Ohio takes an update only when it has the key signature. Both checks need cosign 3.0 or later; cosign 2.x does not find the keyless signature and reports `no matching signatures`.
 
