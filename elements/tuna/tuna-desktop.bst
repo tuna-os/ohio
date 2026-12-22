@@ -2923,6 +2923,11 @@ config:
       install -d "%{install-root}%{datadir}/tuna/extensions/icons"
       cp -a share/tuna/extensions/icons/. "%{install-root}%{datadir}/tuna/extensions/icons/"
     fi
+    # The listing pictures the manifests name.
+    if [ -d share/tuna/extensions/screenshots ]; then
+      install -d "%{install-root}%{datadir}/tuna/extensions/screenshots"
+      cp -a share/tuna/extensions/screenshots/. "%{install-root}%{datadir}/tuna/extensions/screenshots/"
+    fi
 
 public:
   bst:

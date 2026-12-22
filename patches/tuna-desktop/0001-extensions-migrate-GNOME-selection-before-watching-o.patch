@@ -30,11 +30,11 @@ Upstream-Status: Pending [tuna-os/ohio#183]
 Exit: Drop when tuna-os/tuna-desktop ships this fix.
 Signed-off-by: James Reilly <jreilly1821@gmail.com>
 ---
- crates/shell-gtk/src/extensions/mod.rs | 201 ++++++++++++++++++++++++++++-----
- 1 file changed, 170 insertions(+), 31 deletions(-)
+ crates/shell-gtk/src/extensions/mod.rs | 202 +++++++++++++++++++++----
+ 1 file changed, 171 insertions(+), 31 deletions(-)
 
 diff --git a/crates/shell-gtk/src/extensions/mod.rs b/crates/shell-gtk/src/extensions/mod.rs
-index 6d486bf36..da593f769 100644
+index 6d486bf36..97241a4ff 100644
 --- a/crates/shell-gtk/src/extensions/mod.rs
 +++ b/crates/shell-gtk/src/extensions/mod.rs
 @@ -426,14 +426,6 @@ impl Host {
@@ -170,7 +170,7 @@ index 6d486bf36..da593f769 100644
          });
      }
  
-@@ -2054,11 +2070,40 @@ fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
+@@ -2054,6 +2070,34 @@ fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
          .get::<Vec<String>>()
  }
  
@@ -205,13 +205,16 @@ index 6d486bf36..da593f769 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-     use std::cell::Cell;
+@@ -2064,6 +2108,8 @@ mod tests {
+     use tuna_extension::protocol::Request;
+     use tuna_extension::Manifest;
  
 +    use crate::test_settings::{dispatch_until, SettingsFixture};
-     use tuna_extension::discovery::{Found, Installed, Origin};
-     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
-     use tuna_extension::protocol::Request;
-@@ -2619,4 +2664,98 @@ mod tests {
++
+     /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
+     /// item at `position` in the box: 0 first, past the end last.
+     #[test]
+@@ -2619,4 +2665,98 @@ mod tests {
          );
          assert_eq!(user_gnome_list("not a variant", ""), None);
      }
