@@ -1,0 +1,9 @@
+# Tuna Desktop's quarter tiling (tuna-desktop#1644, tuna-desktop#2191).
+#
+# Off in Tuna Desktop. Ohio turns it on (owner decision): dragging a window
+# to a corner of the screen tiles it to that quarter. The optional
+# quarter-tiling shortcuts stay unbound, as in Tuna. This is a default, not a
+# lock; users turn it off with
+# `gsettings set org.tuna.shell.wm corner-tiling false`.
+[org/tuna/shell/wm]
+corner-tiling=true
