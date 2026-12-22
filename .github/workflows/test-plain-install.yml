@@ -33,6 +33,7 @@ on:
       - 'scripts/prepare-payload.sh'
       - 'scripts/embed-oci-payload.sh'
       - 'scripts/system-proof.sh'
+      - 'scripts/password-login-proof.sh'
       - 'scripts/initramfs-list.py'
       - 'scripts/pam-auth-check.py'
       - '.github/workflows/test-plain-install.yml'
@@ -61,6 +62,10 @@ on:
         default: false
       userdb_proof:
         description: 'Also run the advisory userdb-only user proof (AccountsService, nss-systemd)'
+        type: boolean
+        default: false
+      password_login_proof:
+        description: 'Also run the password login proof (GDM without automatic login)'
         type: boolean
         default: false
   schedule:
@@ -356,6 +361,26 @@ jobs:
         with:
           name: plain-e2e-userdb-proof-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: output/userdb-proof.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Password login proof (GDM without automatic login)
+        # The normal login path (#152): turns automatic login off, reboots,
+        # signs in at the greeter through the QEMU monitor, then requires
+        # Plymouth released, both boot targets reached and Power Profiles
+        # answering (scripts/password-login-proof.sh). It reboots the VM, so
+        # it stays after every other proof. !cancelled() runs it even when an
+        # unrelated proof failed.
+        id: password_login_proof
+        if: ${{ !cancelled() && steps.plain_test.outcome == 'success' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.password_login_proof)) }}
+        run: just output_dir=output plain-password-login-proof "$TARGET"
+
+      - name: Upload password login proof
+        if: always() && steps.password_login_proof.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-password-login-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
+          path: output/password-login/
           if-no-files-found: ignore
           retention-days: 14
 
