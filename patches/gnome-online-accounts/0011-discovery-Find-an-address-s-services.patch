@@ -1,4 +1,4 @@
-From d016297a74ac3ac91d146dea24d71b553ed260f7 Mon Sep 17 00:00:00 2001
+From 7feb903823cf804643e00b868670f9e86fdcf003 Mon Sep 17 00:00:00 2001
 From: hive-lite <hive-lite@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:57:54 +0000
 Subject: [PATCH] discovery: Find an address's services
@@ -30,21 +30,21 @@ Exit: drop it when GOA has its own discovery from an address.
 
 Assisted-by: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/goabackend/goadiscovery.c   | 1233 ++++++++++++++++++++++++++
+ src/goabackend/goadiscovery.c   | 1237 +++++++++++++++++++++++
  src/goabackend/goadiscovery.h   |  118 +++
  src/goabackend/meson.build      |   12 +
- src/goabackend/test-discovery.c | 1466 +++++++++++++++++++++++++++++++
- 4 files changed, 2829 insertions(+)
+ src/goabackend/test-discovery.c | 1627 +++++++++++++++++++++++++++++++
+ 4 files changed, 2994 insertions(+)
  create mode 100644 src/goabackend/goadiscovery.c
  create mode 100644 src/goabackend/goadiscovery.h
  create mode 100644 src/goabackend/test-discovery.c
 
 diff --git a/src/goabackend/goadiscovery.c b/src/goabackend/goadiscovery.c
 new file mode 100644
-index 0000000..5ead426
+index 0000000..a1a479c
 --- /dev/null
 +++ b/src/goabackend/goadiscovery.c
-@@ -0,0 +1,1233 @@
+@@ -0,0 +1,1237 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -58,7 +58,7 @@ index 0000000..5ead426
 + * - https only, and no redirect followed to another host;
 + * - every host is under the address's domain, or named by a document on
 + *   that domain. DNS is not such a document, so an SRV target must be under
-+ *   the domain. So must every URL in the Tuna document.
++ *   the domain.
 + *
 + * Thunderbird's ISPDB is not asked: it is not on the address's domain.
 + */
@@ -215,14 +215,12 @@ index 0000000..5ead426
 +             && g_str_has_suffix (host, domain));
 +}
 +
-+/* Checks a URL from a document. With a @domain the host must be under it;
-+ * without one, being named by a document on the domain is enough. Returns
-+ * the normalized host, or NULL with an error. The caller keeps the URL as
-+ * the document spells it: an issuer is compared byte for byte.
++/* Checks a URL from a document. Returns the normalized host, or NULL with an
++ * error. The caller keeps the URL as the document spells it: an issuer is
++ * compared byte for byte.
 + */
 +static char *
 +check_url (const char  *url,
-+           const char  *domain,
 +           GError     **error)
 +{
 +  g_autoptr(GUri) uri = NULL;
@@ -242,19 +240,8 @@ index 0000000..5ead426
 +    host = normalize_host (g_uri_get_host (uri));
 +
 +  if (host == NULL)
-+    {
-+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
-+                   _("“%s” is not a secure (https) address"), url != NULL ? url : "");
-+      return NULL;
-+    }
-+
-+  if (domain != NULL && !host_is_under (host, domain))
-+    {
-+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
-+                   _("%s is not part of %s"), host, domain);
-+      return NULL;
-+    }
-+
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                 _("“%s” is not a secure (https) address"), url != NULL ? url : "");
 +  return g_steal_pointer (&host);
 +}
 +
@@ -262,7 +249,7 @@ index 0000000..5ead426
 +url_is_safe (const char  *url,
 +             GError     **error)
 +{
-+  g_autofree char *host = check_url (url, NULL, error);
++  g_autofree char *host = check_url (url, error);
 +
 +  return host != NULL;
 +}
@@ -270,8 +257,24 @@ index 0000000..5ead426
 +/* ---------------------------------------------------------------------------------------------------- */
 +/* Fetching */
 +
-+/* GETs an https URL. An answer that means "nothing is published here" is
-+ * G_IO_ERROR_NOT_FOUND.
++/* Whether @next has the scheme, host and port of @uri, which is https. A
++ * Location such as "https:opaque" parses, but has no host. The ports are
++ * the effective ones: SOUP_HTTP_URI_FLAGS turns a missing one into 443.
++ */
++static gboolean
++is_same_origin (GUri *next,
++                GUri *uri)
++{
++  return g_str_equal (g_uri_get_scheme (next), "https")
++         && g_uri_get_userinfo (next) == NULL
++         && g_uri_get_host (next) != NULL
++         && g_ascii_strcasecmp (g_uri_get_host (next), g_uri_get_host (uri)) == 0
++         && g_uri_get_port (next) == g_uri_get_port (uri);
++}
++
++/* GETs an https URL. A server that says the document is not there (404 or
++ * 410) gives G_IO_ERROR_NOT_FOUND, and a host that does not exist
++ * G_RESOLVER_ERROR_NOT_FOUND. Any other status is a failure.
 + */
 +static GBytes *
 +fetch (SoupSession   *session,
@@ -299,10 +302,7 @@ index 0000000..5ead426
 +      stream = soup_session_send (session, msg, cancellable, &local_error);
 +      if (stream == NULL)
 +        {
-+          if (g_error_matches (local_error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND))
-+            g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, local_error->message);
-+          else
-+            g_propagate_error (error, g_steal_pointer (&local_error));
++          g_propagate_error (error, g_steal_pointer (&local_error));
 +          return NULL;
 +        }
 +
@@ -314,11 +314,7 @@ index 0000000..5ead426
 +
 +          if (location != NULL)
 +            next = g_uri_parse_relative (uri, location, SOUP_HTTP_URI_FLAGS, NULL);
-+          if (next == NULL
-+              || !g_str_equal (g_uri_get_scheme (next), "https")
-+              || g_uri_get_userinfo (next) != NULL
-+              || g_ascii_strcasecmp (g_uri_get_host (next), g_uri_get_host (uri)) != 0
-+              || g_uri_get_port (next) != g_uri_get_port (uri))
++          if (next == NULL || !is_same_origin (next, uri))
 +            {
 +              g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
 +                           _("%s redirects to another host"), url);
@@ -333,7 +329,8 @@ index 0000000..5ead426
 +      if (status != SOUP_STATUS_OK)
 +        {
 +          g_set_error (error, G_IO_ERROR,
-+                       SOUP_STATUS_IS_CLIENT_ERROR (status) ? G_IO_ERROR_NOT_FOUND : G_IO_ERROR_FAILED,
++                       status == SOUP_STATUS_NOT_FOUND || status == SOUP_STATUS_GONE
++                         ? G_IO_ERROR_NOT_FOUND : G_IO_ERROR_FAILED,
 +                       "%s: HTTP %u", url, status);
 +          return NULL;
 +        }
@@ -453,7 +450,7 @@ index 0000000..5ead426
 +    return NULL;
 +
 +  matrix->homeserver_url = g_strdup (get_string (get_object (document, "m.homeserver"), "base_url"));
-+  homeserver_host = check_url (matrix->homeserver_url, NULL, error);
++  homeserver_host = check_url (matrix->homeserver_url, error);
 +  if (homeserver_host == NULL)
 +    return NULL;
 +  len = strlen (matrix->homeserver_url);
@@ -466,6 +463,12 @@ index 0000000..5ead426
 +      g_autoptr(GError) local_error = NULL;
 +
 +      metadata = fetch_json (session, url, cancellable, &local_error);
++      if (g_error_matches (local_error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND))
++        {
++          /* The domain does publish a homeserver, but a wrong one. */
++          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_HOST_NOT_FOUND, local_error->message);
++          return NULL;
++        }
 +      if (metadata == NULL && !g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
 +        {
 +          g_propagate_error (error, g_steal_pointer (&local_error));
@@ -480,14 +483,17 @@ index 0000000..5ead426
 +      return NULL;
 +    }
 +
-+  /* The metadata may be on a host that only the .well-known names, so it
-+   * cannot vouch for a third one.
++  /* Under the domain, the metadata is a document on it, and may name any
++   * issuer. On a host that only the .well-known names, it cannot vouch for a
++   * third one.
 +   */
 +  matrix->issuer = g_strdup (get_string (metadata, "issuer"));
-+  issuer_host = check_url (matrix->issuer, NULL, error);
++  issuer_host = check_url (matrix->issuer, error);
 +  if (issuer_host == NULL)
 +    return NULL;
-+  if (!g_str_equal (issuer_host, homeserver_host) && !host_is_under (issuer_host, domain))
++  if (!host_is_under (homeserver_host, domain)
++      && !g_str_equal (issuer_host, homeserver_host)
++      && !host_is_under (issuer_host, domain))
 +    {
 +      g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
 +                   _("%s is not part of %s"), issuer_host, domain);
@@ -502,7 +508,7 @@ index 0000000..5ead426
 +/* Mail, calendar and contacts: what the three sources share */
 +
 +/* Remembers the first failure of a service. That a domain publishes nothing
-+ * is not one.
++ * (it has no such document, or no such host) is not one.
 + */
 +static void
 +note_error (GoaDiscovery        *discovery,
@@ -510,7 +516,8 @@ index 0000000..5ead426
 +            const GError        *error)
 +{
 +  if (error != NULL && discovery->errors[service] == NULL
-+      && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
++      && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
++      && !g_error_matches (error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND))
 +    discovery->errors[service] = g_error_copy (error);
 +}
 +
@@ -1171,8 +1178,9 @@ index 0000000..5ead426
 +  discover_srv (discovery, resolver, cancellable);
 +}
 +
-+/* The Tuna accounts document, version 1. Whatever is wrong with it only
-+ * means that no Nextcloud was found.
++/* The Tuna accounts document, version 1. It is on the domain, so it may name
++ * a host elsewhere. Whatever is wrong with it only means that no Nextcloud
++ * was found.
 + */
 +static void
 +discover_nextcloud (GoaDiscovery *discovery,
@@ -1182,8 +1190,6 @@ index 0000000..5ead426
 +  g_autofree char *document_url = g_strdup_printf ("https://%s/.well-known/tunaos/accounts", discovery->domain);
 +  g_autoptr(GError) error = NULL;
 +  g_autoptr(JsonObject) document = fetch_json (session, document_url, cancellable, &error);
-+  g_autofree char *issuer_host = NULL;
-+  g_autofree char *nextcloud_host = NULL;
 +  JsonNode *version;
 +  const char *issuer;
 +  const char *url;
@@ -1204,13 +1210,11 @@ index 0000000..5ead426
 +    }
 +
 +  issuer = get_string (document, "issuer");
-+  issuer_host = check_url (issuer, discovery->domain, NULL);
-+  if (issuer_host != NULL)
++  if (url_is_safe (issuer, NULL))
 +    discovery->issuer_hint = g_strdup (issuer);
 +
 +  url = get_string (get_object (get_object (document, "services"), "nextcloud"), "url");
-+  nextcloud_host = check_url (url, discovery->domain, &error);
-+  if (nextcloud_host != NULL)
++  if (url_is_safe (url, &error))
 +    discovery->nextcloud_url = g_strdup (url);
 +  else
 +    g_debug ("%s names no usable Nextcloud: %s", document_url, error->message);
@@ -1434,10 +1438,10 @@ index 4da2160..d33e1f2 100644
    version: goa_version,
 diff --git a/src/goabackend/test-discovery.c b/src/goabackend/test-discovery.c
 new file mode 100644
-index 0000000..0150538
+index 0000000..48d7873
 --- /dev/null
 +++ b/src/goabackend/test-discovery.c
-@@ -0,0 +1,1466 @@
+@@ -0,0 +1,1627 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -1756,7 +1760,8 @@ index 0000000..0150538
 +{
 +  Fixture *f = user_data;
 +  const char *host = soup_message_headers_get_one (soup_server_message_get_request_headers (msg), "Host");
-+  g_autofree char *key = g_strconcat (host, path, NULL);
++  g_autofree char *lower_host = g_ascii_strdown (host, -1);
++  g_autofree char *key = g_strconcat (lower_host, path, NULL);
 +  Answer *answer;
 +
 +  g_mutex_lock (&f->lock);
@@ -2096,6 +2101,45 @@ index 0000000..0150538
 +  assert_no_errors (discovery);
 +}
 +
++/* Only 404 and 410 say that nothing is published. A server that refuses to
++ * answer, or cannot, has failed, and each service it might have named says so.
++ */
++static void
++test_http_errors (Fixture       *f,
++                  gconstpointer  data)
++{
++  const char *documents[] = { MATRIX_CLIENT, PACC, AUTOCONFIG, AUTOCONFIG_WK, TUNA };
++  struct { guint status; gboolean absent; } cases[] = {
++    { 404, TRUE }, { 410, TRUE },
++    { 400, FALSE }, { 401, FALSE }, { 403, FALSE }, { 429, FALSE }, { 500, FALSE }, { 503, FALSE }
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    for (gsize j = 0; j < G_N_ELEMENTS (documents); j++)
++      {
++        g_autoptr(GoaDiscovery) discovery = NULL;
++        gboolean matrix = g_str_equal (documents[j], MATRIX_CLIENT);
++        gboolean nextcloud = g_str_equal (documents[j], TUNA);
++
++        g_test_message ("%u for %s", cases[i].status, documents[j]);
++        for (gsize k = 0; k < G_N_ELEMENTS (documents); k++)
++          answer (f, documents[k], k == j ? cases[i].status : 404, JSON, "{}");
++        discovery = discover (f, "alice@example.org");
++
++        g_assert_null (discovery->nextcloud_url);
++        for (gsize service = 0; service < GOA_DISCOVERY_N_SERVICES; service++)
++          {
++            /* A Nextcloud that is not found is never an error. */
++            gboolean affected = !nextcloud && matrix == (service == GOA_DISCOVERY_SERVICE_MATRIX);
++
++            if (affected && !cases[i].absent)
++              g_assert_error (discovery->errors[service], G_IO_ERROR, G_IO_ERROR_FAILED);
++            else
++              g_assert_no_error (discovery->errors[service]);
++          }
++      }
++}
++
 +/* A host that does not exist is as good as a 404. */
 +static void
 +test_no_such_hosts (Fixture       *f,
@@ -2197,6 +2241,44 @@ index 0000000..0150538
 +  }
 +}
 +
++/* A homeserver that refuses to answer, or does not exist, is a failure, not
++ * one without OAuth 2.0 sign-in.
++ */
++static void
++test_matrix_failed_metadata (Fixture       *f,
++                             gconstpointer  data)
++{
++  const guint statuses[] = { 400, 401, 403, 405, 429 };
++  const char *missing[] = { "matrix.example.org", NULL };
++  g_autoptr(GResolver) saved = g_resolver_get_default ();
++
++  answer (f, MATRIX_CLIENT, 200, JSON, matrix_client);
++  answer (f, "matrix.example.org" AUTH_UNSTABLE, 200, JSON, auth_metadata);
++  for (gsize i = 0; i < G_N_ELEMENTS (statuses); i++)
++    {
++      g_autoptr(GoaDiscovery) discovery = NULL;
++
++      answer (f, "matrix.example.org" AUTH_METADATA, statuses[i], JSON, "{}");
++      discovery = discover (f, "alice@example.org");
++      g_assert_null (discovery->matrix);
++      g_assert_error (discovery->errors[GOA_DISCOVERY_SERVICE_MATRIX], G_IO_ERROR, G_IO_ERROR_FAILED);
++    }
++  g_assert_false (was_asked (f, "matrix.example.org" AUTH_UNSTABLE));
++
++  /* Past the fake proxy, the fake resolver knows no host. */
++  g_simple_proxy_resolver_set_ignore_hosts (G_SIMPLE_PROXY_RESOLVER (soup_session_get_proxy_resolver (f->session)),
++                                            (char **) missing);
++  soup_session_abort (f->session);
++  g_resolver_set_default (G_RESOLVER (f->resolver));
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_null (discovery->matrix);
++    g_assert_error (discovery->errors[GOA_DISCOVERY_SERVICE_MATRIX], G_IO_ERROR, G_IO_ERROR_HOST_NOT_FOUND);
++  }
++  g_resolver_set_default (saved);
++}
++
 +/* The .well-known may name a host elsewhere, but only that one. */
 +static void
 +test_matrix_hosted (Fixture       *f,
@@ -2210,12 +2292,47 @@ index 0000000..0150538
 +    g_assert_cmpstr (discovery->matrix->issuer, ==, "https://matrix.hosted.net/auth");
 +  }
 +
++  /* back under the domain */
++  answer (f, "matrix.hosted.net" AUTH_METADATA, 200, JSON, auth_metadata);
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_cmpstr (discovery->matrix->issuer, ==, "https://auth.example.org/");
++  }
++
 +  answer (f, "matrix.hosted.net" AUTH_METADATA, 200, JSON, "{\"issuer\": \"https://evil.net/\"}");
 +  {
 +    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
 +
 +    g_assert_null (discovery->matrix);
 +    assert_refused (discovery, MATRIX);
++  }
++
++  /* "Under the domain" is not a matter of how the name looks. */
++  answer (f, "matrix.hosted.net" AUTH_METADATA, 200, JSON, "{\"issuer\": \"https://notexample.org/\"}");
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_null (discovery->matrix);
++    assert_refused (discovery, MATRIX);
++  }
++
++  answer (f, "matrix.hosted.net" AUTH_METADATA, 200, JSON, "{\"issuer\": \"https://example.org.evil.net/\"}");
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_null (discovery->matrix);
++    assert_refused (discovery, MATRIX);
++  }
++
++  /* The metadata of a homeserver under the domain is a document on it. */
++  publish_matrix (f);
++  answer (f, "matrix.example.org" AUTH_METADATA, 200, JSON, "{\"issuer\": \"https://login.hosted.net/\"}");
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    assert_no_errors (discovery);
++    g_assert_cmpstr (discovery->matrix->issuer, ==, "https://login.hosted.net/");
 +  }
 +}
 +
@@ -2232,8 +2349,8 @@ index 0000000..0150538
 +    "\"\"", "7", "null", "{}"
 +  };
 +  const char *issuers[] = {
-+    "{\"issuer\": \"http://auth.example.org/\"}", "{\"issuer\": \"https://notexample.org/\"}",
-+    "{\"issuer\": \"https://example.org.evil.net/\"}", "{\"issuer\": []}", "{}"
++    "{\"issuer\": \"http://auth.example.org/\"}", "{\"issuer\": \"https://127.0.0.1/\"}",
++    "{\"issuer\": \"https://u@auth.example.org/\"}", "{\"issuer\": []}", "{}"
 +  };
 +  const char *bodies[] = { "", "[]", "<html>", "{\"m.homeserver\": " };
 +
@@ -2277,20 +2394,43 @@ index 0000000..0150538
 +test_redirects (Fixture       *f,
 +                gconstpointer  data)
 +{
++  const char *followed[] = {
++    "/client", "client2", "https://example.org/client", "https://example.org:443/client",
++    "//example.org:443/client", "HTTPS://EXAMPLE.org/client"
++  };
 +  const char *refused[] = {
 +    "https://www.example.org/client", "https://evil.net/client", "http://example.org/client",
 +    "//evil.net/client", "https://example.org:8443/client", "https://u@example.org/client", "file:///etc/passwd",
-+    "http://example.org:443/client", "https://[", NULL /* no Location */
++    "http://example.org:443/client", "https://[",
++    /* no host */
++    "https:opaque", "https:", "https:/client", "https:///client", "https://:443/client", "mailto:alice@example.org",
++    NULL /* no Location */
 +  };
 +
 +  publish_matrix (f);
 +  answer (f, "example.org/client", 200, JSON, matrix_client);
++  answer (f, "example.org/.well-known/matrix/client2", 200, JSON, matrix_client);
 +  answer (f, "www.example.org/client", 200, JSON, matrix_client);
 +
-+  answer (f, MATRIX_CLIENT, 302, "/client", NULL);
++  for (gsize i = 0; i < G_N_ELEMENTS (followed); i++)
++    {
++      g_autoptr(GoaDiscovery) discovery = NULL;
++
++      g_test_message ("%s", followed[i]);
++      answer (f, MATRIX_CLIENT, 302, followed[i], NULL);
++      discovery = discover (f, "alice@example.org");
++      assert_no_errors (discovery);
++      g_assert_nonnull (discovery->matrix);
++    }
++
++  /* the port spelled out before the redirect, not after it */
++  answer (f, MATRIX_CLIENT, 200, JSON, "{\"m.homeserver\": {\"base_url\": \"https://matrix.example.org:443\"}}");
++  answer (f, "matrix.example.org" AUTH_METADATA, 302, "https://matrix.example.org/metadata", NULL);
++  answer (f, "matrix.example.org/metadata", 200, JSON, auth_metadata);
 +  {
 +    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
 +
++    assert_no_errors (discovery);
 +    g_assert_nonnull (discovery->matrix);
 +  }
 +
@@ -2298,6 +2438,7 @@ index 0000000..0150538
 +    {
 +      g_autoptr(GoaDiscovery) discovery = NULL;
 +
++      g_test_message ("%s", refused[i] != NULL ? refused[i] : "no Location");
 +      answer (f, MATRIX_CLIENT, 301, refused[i], NULL);
 +      discovery = discover (f, "alice@example.org");
 +      g_assert_null (discovery->matrix);
@@ -2736,7 +2877,11 @@ index 0000000..0150538
 +    "{\"version\": 1}", "{\"version\": 1, \"services\": []}", "{\"version\": 1, \"services\": {\"nextcloud\": 1}}",
 +    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": 1}}}",
 +    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": \"http://cloud.example.org/\"}}}",
-+    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": \"https://cloud.hosted.net/\"}}}",
++    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": \"https://192.168.1.1/\"}}}",
++    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": \"https://localhost/\"}}}",
++    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": \"https://nas/\"}}}",
++    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": \"https://cloud.example.org@evil.net/\"}}}",
++    "{\"version\": 1, \"services\": {\"nextcloud\": {\"url\": \"https:opaque\"}}}",
 +  };
 +
 +  for (gsize i = 0; i < G_N_ELEMENTS (documents); i++)
@@ -2758,6 +2903,23 @@ index 0000000..0150538
 +  }
 +}
 +
++/* The Tuna document is on the domain, so it may name a host elsewhere. */
++static void
++test_nextcloud_hosted (Fixture       *f,
++                       gconstpointer  data)
++{
++  g_autoptr(GoaDiscovery) discovery = NULL;
++
++  answer (f, TUNA, 200, JSON,
++          "{\"version\": 1, \"issuer\": \"https://login.hosted.net/\","
++          "\"services\": {\"nextcloud\": {\"url\": \"https://cloud.hosted.net/nc\"}}}");
++  discovery = discover (f, "alice@example.org");
++
++  assert_no_errors (discovery);
++  g_assert_cmpstr (discovery->nextcloud_url, ==, "https://cloud.hosted.net/nc");
++  g_assert_cmpstr (discovery->issuer_hint, ==, "https://login.hosted.net/");
++}
++
 +static void
 +test_issuer_is_a_hint (Fixture       *f,
 +                       gconstpointer  data)
@@ -2777,7 +2939,7 @@ index 0000000..0150538
 +  }
 +
 +  answer (f, TUNA, 200, JSON,
-+          "{\"version\": 1, \"issuer\": \"https://evil.net/\","
++          "{\"version\": 1, \"issuer\": \"http://mail.example.org/\","
 +          "\"services\": {\"nextcloud\": {\"url\": \"https://cloud.example.org/\"}}}");
 +  {
 +    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
@@ -2877,10 +3039,12 @@ index 0000000..0150538
 +
 +  ADD ("address", test_address);
 +  ADD ("nothing-published", test_nothing_published);
++  ADD ("http-errors", test_http_errors);
 +  ADD ("no-such-hosts", test_no_such_hosts);
 +  ADD ("everything", test_everything);
 +  ADD ("matrix/unstable-path", test_matrix_unstable_path);
 +  ADD ("matrix/no-metadata", test_matrix_no_metadata);
++  ADD ("matrix/failed-metadata", test_matrix_failed_metadata);
 +  ADD ("matrix/hosted", test_matrix_hosted);
 +  ADD ("matrix/refusals", test_matrix_refusals);
 +  ADD ("redirects", test_redirects);
@@ -2897,6 +3061,7 @@ index 0000000..0150538
 +  ADD ("srv/path-refusals", test_srv_path_refusals);
 +  ADD ("sources-fill-gaps", test_sources_fill_gaps);
 +  ADD ("nextcloud/not-found", test_nextcloud_not_found);
++  ADD ("nextcloud/hosted", test_nextcloud_hosted);
 +  ADD ("nextcloud/issuer-is-a-hint", test_issuer_is_a_hint);
 +  ADD ("failures-are-separate", test_failures_are_separate);
 +  ADD ("bad-certificate", test_bad_certificate);
