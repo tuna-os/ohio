@@ -216,6 +216,10 @@ PINNED = {
                               "Blueshell build is wired into Ohio any more",
     "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "
                     "(patches/gtk); rebase the patches and move the release with each junction bump",
+    # Not in any image; see the element's header.
+    "tuna/gvfs-google-drive.bst": "the gvfs release gnome-build-meta's sdk-deps/gvfs.bst builds, "
+                                  "plus a patch queue (patches/gvfs): rebase the patch and move it "
+                                  "with each junction bump",
     "tuna/gnome-shell-schemas.bst": "the gnome-shell release gnome-build-meta's "
                                     "core/gnome-shell.bst builds: move it with each junction bump",
     "tuna/bazaar.bst": "its banner is the albacore wallpaper pinned by commit and checksum from "

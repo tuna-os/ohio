@@ -144,7 +144,7 @@ validate:
     python3 -m unittest scripts.test_adcli_build
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_gtk_override scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_incus_packaging
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_gtk_override scripts.test_gvfs_google_drive scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_incus_packaging
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_initramfs_list scripts.test_gdm_custom_migrate
     python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
@@ -162,6 +162,7 @@ validate:
     python3 -m unittest scripts.test_nvidia_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
+    just bst show --deps all tuna/gvfs-google-drive.bst
 
 # Usage: just release [--apply] [sha=<full-40-character-SHA>]
 # Dispatches tuna-os/ohio's promote-stable.yml on testing. Without --apply it
@@ -608,6 +609,11 @@ boot-vm $base_dir=base_dir:
 [group('test')]
 test-ownership-buildstream:
     DAKOTA_OWNERSHIP_REAL_BST=1 python3 -m unittest scripts.test_ownership_buildstream -v
+
+# Build gvfs with the unshipped Google Drive backend and run its mock-server tests.
+[group('test')]
+test-gvfs-google-drive:
+    scripts/gvfs-google-drive-test.sh
 
 # Real non-root/sudo export in a disposable container; never changes host sudo.
 [group('test')]

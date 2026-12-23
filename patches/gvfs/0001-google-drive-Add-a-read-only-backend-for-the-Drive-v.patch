@@ -1,0 +1,2995 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Wed, 23 Dec 2026 12:00:00 +0000
+Subject: [PATCH] google-drive: Add a read-only backend for the Drive v3 REST
+ API
+
+The google backend needs libgdata, which depends on the end-of-life
+libsoup 2, so its option is deprecated and off by default.
+
+Add a new backend for the same google-drive:// URIs, which GNOME Online
+Accounts publishes for Google accounts when it is built with
+google_files. It is structured like the onedrive backend, with a small
+REST client on libsoup 3 and json-glib in place of msgraph. It is behind
+its own google_drive option, off by default.
+
+It can mount an account, list folders, query files and read them:
+
+ * Paths are made of Drive IDs and titles are display names, as in the
+   google backend, because a folder can hold several files with one name.
+ * Listings follow nextPageToken to the end, or fail as a whole.
+ * Google Docs, Sheets and Slides files are shown as shortcuts to their
+   web page. Reading one fails with G_IO_ERROR_NOT_SUPPORTED.
+ * Every request asks GOA for the access token; none is kept or logged.
+   After a 401 response GOA checks the credentials, once per request.
+ * Rate limits (429, or 403 with a rate limit reason) and server errors
+   are retried up to four times, after Retry-After or with exponential
+   backoff. A rate limit that lasts fails with G_IO_ERROR_BUSY.
+ * The number of connections is not limited: an open file holds one, so
+   with libsoup's default of two per host, two open files would block
+   every other request.
+
+Writing, renaming, trash, shared drives and thumbnails are left for
+later.
+
+The test runs gvfsd and the backend on a private session bus against a
+mock Drive server and a mock GOA. The API address can only be changed in
+the daemon that is built for the test, which is not installed.
+
+Upstream-Status: Pending [to be posted by a person, tuna-os/tuna-desktop#1976]
+Exit: Drop when the gvfs release in gnome-build-meta's sdk-deps/gvfs.bst has a Google Drive backend that does not need libgdata.
+---
+ daemon/google-drive.mount.in    |    4 +
+ daemon/gvfsbackendgoogledrive.c |  838 +++++++++++++++++++++++
+ daemon/gvfsbackendgoogledrive.h |   34 +
+ daemon/gvfsgoogledriveclient.c  |  672 +++++++++++++++++++
+ daemon/gvfsgoogledriveclient.h  |   99 +++
+ daemon/meson.build              |   36 +-
+ meson.build                     |   13 +
+ meson_options.txt               |    1 +
+ po/POTFILES.in                  |    2 +
+ test/unit/google-drive.c        | 1101 +++++++++++++++++++++++++++++++
+ test/unit/meson.build           |   25 +-
+ 11 files changed, 2823 insertions(+), 2 deletions(-)
+ create mode 100644 daemon/google-drive.mount.in
+ create mode 100644 daemon/gvfsbackendgoogledrive.c
+ create mode 100644 daemon/gvfsbackendgoogledrive.h
+ create mode 100644 daemon/gvfsgoogledriveclient.c
+ create mode 100644 daemon/gvfsgoogledriveclient.h
+ create mode 100644 test/unit/google-drive.c
+
+diff --git a/daemon/google-drive.mount.in b/daemon/google-drive.mount.in
+new file mode 100644
+index 0000000..f7bba2f
+--- /dev/null
++++ b/daemon/google-drive.mount.in
+@@ -0,0 +1,4 @@
++[Mount]
++Type=google-drive
++Exec=@libexecdir@/gvfsd-google-drive
++AutoMount=false
+diff --git a/daemon/gvfsbackendgoogledrive.c b/daemon/gvfsbackendgoogledrive.c
+new file mode 100644
+index 0000000..5b2f31f
+--- /dev/null
++++ b/daemon/gvfsbackendgoogledrive.c
+@@ -0,0 +1,838 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/* gvfs - extensions for gio
++ *
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General
++ * Public License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++/* Google Drive over the Drive v3 REST API (gvfsgoogledriveclient.c), read-only.
++ *
++ * A folder can hold several files with one name, so the names in a path are
++ * Drive IDs and the titles are display names:
++ *
++ *   /                          the account
++ *   /<ID of My Drive>/<ID>/…   the user's files
++ *   /GVfsSharedWithMe/<ID>/…   files that others shared with the user
++ */
++
++#include <config.h>
++
++#include <string.h>
++
++#include <glib/gi18n.h>
++#include <gio/gio.h>
++
++#include "gvfsbackendgoogledrive.h"
++#include "gvfsgoogledriveclient.h"
++#include "gvfsjobcloseread.h"
++#include "gvfsjobenumerate.h"
++#include "gvfsjobopenforread.h"
++#include "gvfsjobqueryfsinfo.h"
++#include "gvfsjobqueryinfo.h"
++#include "gvfsjobqueryinforead.h"
++#include "gvfsjobread.h"
++#include "gvfsjobseekread.h"
++
++#define GOA_API_IS_SUBJECT_TO_CHANGE
++#include <goa/goa.h>
++
++#define ROOT_ID "GVfsRoot"
++#define SHARED_WITH_ME_ID "GVfsSharedWithMe"
++#define CACHE_TIMEOUT 60 /* s */
++
++struct _GVfsBackendGoogleDrive
++{
++  GVfsBackend parent;
++
++  GoaClient *goa_client;
++  GoaObject *goa_object;
++  char *account_identity;
++  GoogleDriveClient *client;
++
++  /* Special folders; set by mount and constant afterwards */
++  GoogleDriveFile *root;
++  GoogleDriveFile *home;
++  GoogleDriveFile *shared_with_me_dir;
++
++  /* The mutex guards the caches only and is never held during a request. */
++  GMutex mutex;
++  GHashTable *files;            /* ID -> GoogleDriveFile */
++  GHashTable *listings;         /* folder ID -> Listing */
++};
++
++G_DEFINE_TYPE (GVfsBackendGoogleDrive, g_vfs_backend_google_drive, G_VFS_TYPE_BACKEND)
++
++typedef struct
++{
++  gint64 fetched;               /* monotonic time */
++  GPtrArray *files;             /* immutable */
++} Listing;
++
++typedef struct
++{
++  GoogleDriveFile *file;
++  GInputStream *stream;         /* NULL when a seek needs a new request */
++  goffset offset;
++} ReadHandle;
++
++static void
++listing_free (Listing *listing)
++{
++  g_ptr_array_unref (listing->files);
++  g_free (listing);
++}
++
++static void
++read_handle_free (ReadHandle *handle)
++{
++  google_drive_file_unref (handle->file);
++  g_clear_object (&handle->stream);
++  g_free (handle);
++}
++
++static gboolean
++is_fresh (gint64 fetched)
++{
++  return g_get_monotonic_time () - fetched < CACHE_TIMEOUT * G_USEC_PER_SEC;
++}
++
++/* Asks GOA for a token each time, so that GOA stays the only one to keep it. */
++static char *
++get_access_token (gboolean       rejected,
++                  gpointer       user_data,
++                  GCancellable  *cancellable,
++                  GError       **error)
++{
++  GVfsBackendGoogleDrive *self = user_data;
++  g_autoptr (GoaAccount) account = goa_object_get_account (self->goa_object);
++  g_autoptr (GoaOAuth2Based) oauth2 = goa_object_get_oauth2_based (self->goa_object);
++  g_autoptr (GError) local_error = NULL;
++  char *token = NULL;
++
++  if (account == NULL || oauth2 == NULL)
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                           _("The online account is not available"));
++      return NULL;
++    }
++
++  /* GOA checks the credentials with Google and refreshes a rejected token. */
++  if (rejected &&
++      !goa_account_call_ensure_credentials_sync (account, NULL, cancellable, &local_error))
++    goto failed;
++
++  if (!goa_oauth2_based_call_get_access_token_sync (oauth2, &token, NULL, cancellable, &local_error))
++    goto failed;
++
++  return token;
++
++failed:
++  if (g_error_matches (local_error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED))
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                           _("Google Drive refused the account’s credentials. Sign in again in Online Accounts."));
++    }
++  else
++    {
++      g_dbus_error_strip_remote_error (local_error);
++      if (local_error->domain == G_IO_ERROR)
++        g_propagate_error (error, g_steal_pointer (&local_error));
++      else
++        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, local_error->message);
++    }
++
++  return NULL;
++}
++
++static GPtrArray *
++list_folder (GVfsBackendGoogleDrive  *self,
++             GoogleDriveFile         *folder,
++             GCancellable            *cancellable,
++             GError                 **error)
++{
++  GPtrArray *files = NULL;
++  Listing *listing;
++
++  g_mutex_lock (&self->mutex);
++  listing = g_hash_table_lookup (self->listings, folder->id);
++  if (listing != NULL && is_fresh (listing->fetched))
++    files = g_ptr_array_ref (listing->files);
++  g_mutex_unlock (&self->mutex);
++
++  if (files != NULL)
++    return files;
++
++  if (folder == self->root)
++    {
++      files = g_ptr_array_new_with_free_func ((GDestroyNotify) google_drive_file_unref);
++      g_ptr_array_add (files, google_drive_file_ref (self->home));
++      g_ptr_array_add (files, google_drive_file_ref (self->shared_with_me_dir));
++      return files;
++    }
++
++  if (folder == self->shared_with_me_dir)
++    files = google_drive_client_list_shared_with_me (self->client, cancellable, error);
++  else
++    files = google_drive_client_list_children (self->client, folder->id, cancellable, error);
++  if (files == NULL)
++    return NULL;
++
++  listing = g_new0 (Listing, 1);
++  listing->fetched = g_get_monotonic_time ();
++  listing->files = g_ptr_array_ref (files);
++
++  g_mutex_lock (&self->mutex);
++  for (guint i = 0; i < files->len; i++)
++    {
++      GoogleDriveFile *file = g_ptr_array_index (files, i);
++
++      g_hash_table_replace (self->files, file->id, google_drive_file_ref (file));
++    }
++  g_hash_table_replace (self->listings, g_strdup (folder->id), listing);
++  g_mutex_unlock (&self->mutex);
++
++  return files;
++}
++
++/* Finds @id in @folder without a request. Returns FALSE if that is not known. */
++static gboolean
++lookup_child (GVfsBackendGoogleDrive  *self,
++              GoogleDriveFile         *folder,
++              const char              *id,
++              GoogleDriveFile        **out_file)
++{
++  Listing *listing;
++  gboolean known = FALSE;
++
++  *out_file = NULL;
++
++  g_mutex_lock (&self->mutex);
++  listing = g_hash_table_lookup (self->listings, folder->id);
++  if (listing != NULL && is_fresh (listing->fetched))
++    {
++      known = TRUE;
++      for (guint i = 0; i < listing->files->len; i++)
++        {
++          GoogleDriveFile *file = g_ptr_array_index (listing->files, i);
++
++          if (g_str_equal (file->id, id))
++            {
++              *out_file = google_drive_file_ref (file);
++              break;
++            }
++        }
++    }
++  else
++    {
++      GoogleDriveFile *file = g_hash_table_lookup (self->files, id);
++
++      if (file != NULL && is_fresh (file->fetched))
++        {
++          known = TRUE;
++          *out_file = google_drive_file_ref (file);
++        }
++    }
++  g_mutex_unlock (&self->mutex);
++
++  return known;
++}
++
++static gboolean
++is_child_of (GVfsBackendGoogleDrive *self,
++             GoogleDriveFile        *file,
++             GoogleDriveFile        *folder)
++{
++  if (folder == self->shared_with_me_dir)
++    return file->shared_with_me;
++
++  return file->parents != NULL &&
++         g_strv_contains ((const char * const *) file->parents, folder->id);
++}
++
++static GoogleDriveFile *
++resolve_child (GVfsBackendGoogleDrive  *self,
++               GoogleDriveFile         *folder,
++               const char              *id,
++               GCancellable            *cancellable,
++               GError                 **error)
++{
++  g_autoptr (GoogleDriveFile) file = NULL;
++
++  if (folder == self->root)
++    {
++      if (g_str_equal (id, self->home->id))
++        return google_drive_file_ref (self->home);
++      if (g_str_equal (id, SHARED_WITH_ME_ID))
++        return google_drive_file_ref (self->shared_with_me_dir);
++    }
++  else if (!google_drive_file_is_folder (folder))
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY,
++                           _("The file is not a directory"));
++      return NULL;
++    }
++  else if (!lookup_child (self, folder, id, &file))
++    {
++      file = google_drive_client_get (self->client, id, cancellable, error);
++      if (file == NULL)
++        return NULL;
++
++      /* Drive takes aliases such as "root" for an ID; paths do not. */
++      if (!g_str_equal (file->id, id))
++        {
++          g_clear_pointer (&file, google_drive_file_unref);
++        }
++      else
++        {
++          g_mutex_lock (&self->mutex);
++          g_hash_table_replace (self->files, file->id, google_drive_file_ref (file));
++          g_mutex_unlock (&self->mutex);
++        }
++    }
++
++  if (file == NULL || file->trashed || !is_child_of (self, file, folder))
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
++                           _("No such file or directory"));
++      return NULL;
++    }
++
++  return g_steal_pointer (&file);
++}
++
++static GoogleDriveFile *
++resolve (GVfsBackendGoogleDrive  *self,
++         const char              *filename,
++         GCancellable            *cancellable,
++         GError                 **error)
++{
++  g_autoptr (GoogleDriveFile) file = google_drive_file_ref (self->root);
++  g_auto (GStrv) ids = g_strsplit (filename, "/", -1);
++
++  for (guint i = 0; ids[i] != NULL; i++)
++    {
++      GoogleDriveFile *child;
++
++      if (ids[i][0] == '\0')
++        continue;
++
++      child = resolve_child (self, file, ids[i], cancellable, error);
++      if (child == NULL)
++        return NULL;
++
++      google_drive_file_unref (file);
++      file = child;
++    }
++
++  return g_steal_pointer (&file);
++}
++
++static void
++build_file_info (GVfsBackendGoogleDrive *self,
++                 GoogleDriveFile        *file,
++                 GFileInfo              *info)
++{
++  g_autofree char *content_type = NULL;
++  g_autoptr (GIcon) icon = NULL;
++  g_autoptr (GIcon) symbolic_icon = NULL;
++  gboolean is_folder = google_drive_file_is_folder (file);
++  gboolean is_native = google_drive_file_is_native (file);
++  gboolean uncertain = FALSE;
++  GFileType file_type;
++
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_READ,
++                                     is_folder || (file->can_download && !is_native));
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE, is_folder);
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE, FALSE);
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_RENAME, FALSE);
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH, FALSE);
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_DELETE, FALSE);
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_STANDARD_IS_VOLATILE, FALSE);
++  g_file_info_set_is_symlink (info, FALSE);
++
++  if (is_folder)
++    {
++      content_type = g_strdup ("inode/directory");
++      file_type = G_FILE_TYPE_DIRECTORY;
++    }
++  else if (is_native)
++    {
++      content_type = g_content_type_from_mime_type (file->mime_type);
++      file_type = G_FILE_TYPE_REGULAR;
++
++      /* Lets file managers open the document in the browser. */
++      if (file->web_link != NULL && g_str_has_prefix (file->web_link, "https://"))
++        {
++          file_type = G_FILE_TYPE_SHORTCUT;
++          g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_STANDARD_TARGET_URI, file->web_link);
++        }
++    }
++  else
++    {
++      file_type = G_FILE_TYPE_REGULAR;
++
++      if (file->mime_type != NULL && !g_str_equal (file->mime_type, "application/octet-stream"))
++        content_type = g_content_type_from_mime_type (file->mime_type);
++      if (content_type == NULL)
++        content_type = g_content_type_guess (file->name, NULL, 0, &uncertain);
++
++      if (file->size >= 0)
++        g_file_info_set_size (info, file->size);
++    }
++
++  g_file_info_set_file_type (info, file_type);
++
++  if (!uncertain)
++    g_file_info_set_content_type (info, content_type);
++  g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE, content_type);
++
++  if (file == self->home)
++    {
++      icon = g_themed_icon_new_with_default_fallbacks ("user-home");
++      symbolic_icon = g_themed_icon_new_with_default_fallbacks ("user-home-symbolic");
++    }
++  else if (file == self->shared_with_me_dir)
++    {
++      icon = g_themed_icon_new_with_default_fallbacks ("folder-publicshare");
++      symbolic_icon = g_themed_icon_new_with_default_fallbacks ("folder-publicshare-symbolic");
++    }
++  else
++    {
++      icon = g_content_type_get_icon (content_type);
++      symbolic_icon = g_content_type_get_symbolic_icon (content_type);
++    }
++  g_file_info_set_icon (info, icon);
++  g_file_info_set_symbolic_icon (info, symbolic_icon);
++
++  g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_ID_FILE, file->id);
++  g_file_info_set_name (info, file == self->root ? "/" : file->id);
++  g_file_info_set_display_name (info, file->name);
++  g_file_info_set_edit_name (info, file->name);
++
++  if (file == self->root || file == self->home || file == self->shared_with_me_dir)
++    return;
++
++  {
++    /* The name for a copy elsewhere: the title, which can hold slashes. */
++    g_autofree char *copy_name = g_strdelimit (g_strdup (file->name), "/", '-');
++
++    if (copy_name[0] == '\0' || g_str_equal (copy_name, ".") || g_str_equal (copy_name, ".."))
++      {
++        g_free (copy_name);
++        copy_name = g_strdup (file->id);
++      }
++    g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_STANDARD_COPY_NAME, copy_name);
++  }
++
++  if (file->created > 0)
++    g_file_info_set_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_CREATED, file->created);
++  if (file->modified > 0)
++    g_file_info_set_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED, file->modified);
++  if (file->viewed > 0)
++    g_file_info_set_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_ACCESS, file->viewed);
++  if (file->owner_name != NULL)
++    g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_OWNER_USER_REAL, file->owner_name);
++  if (file->owner_email != NULL)
++    g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_OWNER_USER, file->owner_email);
++  if (file->head_revision_id != NULL)
++    g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_ETAG_VALUE, file->head_revision_id);
++}
++
++static void
++g_vfs_backend_google_drive_mount (GVfsBackend  *_self,
++                                  GVfsJobMount *job,
++                                  GMountSpec   *spec,
++                                  GMountSource *source,
++                                  gboolean      is_automount)
++{
++  GVfsBackendGoogleDrive *self = G_VFS_BACKEND_GOOGLE_DRIVE (_self);
++  GCancellable *cancellable = G_VFS_JOB (job)->cancellable;
++  g_autolist (GoaObject) accounts = NULL;
++  g_autoptr (GError) error = NULL;
++  const char *api_url = GOOGLE_DRIVE_API_URL;
++  const char *host = g_mount_spec_get (spec, "host");
++  const char *user = g_mount_spec_get (spec, "user");
++  GMountSpec *real_mount_spec;
++
++  g_debug ("+ mount\n");
++
++  if (host == NULL || user == NULL)
++    {
++      g_vfs_job_failed_literal (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, _("Invalid mount spec"));
++      goto out;
++    }
++
++  self->goa_client = goa_client_new_sync (cancellable, &error);
++  if (self->goa_client == NULL)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      goto out;
++    }
++
++  self->account_identity = g_strconcat (user, "@", host, NULL);
++
++  accounts = goa_client_get_accounts (self->goa_client);
++  for (GList *l = accounts; l != NULL; l = l->next)
++    {
++      g_autoptr (GoaAccount) account = goa_object_get_account (GOA_OBJECT (l->data));
++
++      if (g_strcmp0 (goa_account_get_provider_type (account), "google") == 0 &&
++          g_strcmp0 (goa_account_get_identity (account), self->account_identity) == 0)
++        {
++          self->goa_object = g_object_ref (GOA_OBJECT (l->data));
++          break;
++        }
++    }
++
++  if (self->goa_object == NULL)
++    {
++      g_vfs_job_failed_literal (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, _("Invalid mount spec"));
++      goto out;
++    }
++
++#ifdef GOOGLE_DRIVE_TEST_API
++  /* Only in the test's own build of this daemon, which is not installed: an
++   * override in the real one would let its environment collect tokens. */
++  api_url = g_getenv ("GOOGLE_DRIVE_TEST_API_URL");
++  g_assert (api_url != NULL);
++#endif
++  self->client = google_drive_client_new (api_url, get_access_token, self);
++
++  self->home = google_drive_client_get (self->client, "root", cancellable, &error);
++  if (self->home == NULL)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      goto out;
++    }
++
++  self->root = google_drive_file_new_virtual (ROOT_ID, self->account_identity);
++  /* Translators: This is the "Shared with me" folder on https://drive.google.com. */
++  self->shared_with_me_dir = google_drive_file_new_virtual (SHARED_WITH_ME_ID, _("Shared with me"));
++
++  g_vfs_backend_set_default_location (_self, self->home->id);
++
++  real_mount_spec = g_mount_spec_new ("google-drive");
++  g_mount_spec_set (real_mount_spec, "host", host);
++  g_mount_spec_set (real_mount_spec, "user", user);
++  g_vfs_backend_set_mount_spec (_self, real_mount_spec);
++  g_mount_spec_unref (real_mount_spec);
++
++  g_vfs_backend_set_display_name (_self, self->account_identity);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++
++out:
++  g_debug ("- mount\n");
++}
++
++static gboolean
++g_vfs_backend_google_drive_try_query_fs_info (GVfsBackend           *_self,
++                                              GVfsJobQueryFsInfo    *job,
++                                              const char            *filename,
++                                              GFileInfo             *info,
++                                              GFileAttributeMatcher *matcher)
++{
++  g_file_info_set_attribute_string (info, G_FILE_ATTRIBUTE_FILESYSTEM_TYPE, "google-drive");
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_FILESYSTEM_REMOTE, TRUE);
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_FILESYSTEM_READONLY, TRUE);
++  g_file_info_set_attribute_uint32 (info, G_FILE_ATTRIBUTE_FILESYSTEM_USE_PREVIEW,
++                                    G_FILESYSTEM_PREVIEW_TYPE_IF_ALWAYS);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++
++  return TRUE;
++}
++
++static void
++g_vfs_backend_google_drive_query_info (GVfsBackend           *_self,
++                                       GVfsJobQueryInfo      *job,
++                                       const char            *filename,
++                                       GFileQueryInfoFlags    flags,
++                                       GFileInfo             *info,
++                                       GFileAttributeMatcher *matcher)
++{
++  GVfsBackendGoogleDrive *self = G_VFS_BACKEND_GOOGLE_DRIVE (_self);
++  g_autoptr (GoogleDriveFile) file = NULL;
++  g_autoptr (GError) error = NULL;
++
++  g_debug ("+ query_info: %s\n", filename);
++
++  file = resolve (self, filename, G_VFS_JOB (job)->cancellable, &error);
++  if (file == NULL)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      goto out;
++    }
++
++  build_file_info (self, file, info);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++
++out:
++  g_debug ("- query_info\n");
++}
++
++static void
++g_vfs_backend_google_drive_enumerate (GVfsBackend           *_self,
++                                      GVfsJobEnumerate      *job,
++                                      const char            *filename,
++                                      GFileAttributeMatcher *matcher,
++                                      GFileQueryInfoFlags    flags)
++{
++  GVfsBackendGoogleDrive *self = G_VFS_BACKEND_GOOGLE_DRIVE (_self);
++  GCancellable *cancellable = G_VFS_JOB (job)->cancellable;
++  g_autoptr (GoogleDriveFile) folder = NULL;
++  g_autoptr (GPtrArray) files = NULL;
++  g_autoptr (GError) error = NULL;
++
++  g_debug ("+ enumerate: %s\n", filename);
++
++  folder = resolve (self, filename, cancellable, &error);
++  if (folder == NULL)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      goto out;
++    }
++
++  if (!google_drive_file_is_folder (folder))
++    {
++      g_vfs_job_failed_literal (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY, _("The file is not a directory"));
++      goto out;
++    }
++
++  files = list_folder (self, folder, cancellable, &error);
++  if (files == NULL)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      goto out;
++    }
++
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++
++  for (guint i = 0; i < files->len; i++)
++    {
++      g_autoptr (GFileInfo) info = g_file_info_new ();
++
++      build_file_info (self, g_ptr_array_index (files, i), info);
++      g_vfs_job_enumerate_add_info (job, info);
++    }
++
++  g_vfs_job_enumerate_done (job);
++
++out:
++  g_debug ("- enumerate\n");
++}
++
++static void
++g_vfs_backend_google_drive_open_for_read (GVfsBackend        *_self,
++                                          GVfsJobOpenForRead *job,
++                                          const char         *filename)
++{
++  GVfsBackendGoogleDrive *self = G_VFS_BACKEND_GOOGLE_DRIVE (_self);
++  GCancellable *cancellable = G_VFS_JOB (job)->cancellable;
++  g_autoptr (GoogleDriveFile) file = NULL;
++  g_autoptr (GError) error = NULL;
++  GInputStream *stream;
++  ReadHandle *handle;
++
++  g_debug ("+ open_for_read: %s\n", filename);
++
++  file = resolve (self, filename, cancellable, &error);
++  if (file == NULL)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      goto out;
++    }
++
++  if (google_drive_file_is_folder (file))
++    {
++      g_vfs_job_failed_literal (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_IS_DIRECTORY, _("Can’t open directory"));
++      goto out;
++    }
++
++  if (google_drive_file_is_native (file))
++    {
++      g_vfs_job_failed_literal (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                                _("Reading Google Docs, Sheets and Slides files is not supported. Open the file in a web browser."));
++      goto out;
++    }
++
++  stream = google_drive_client_download (self->client, file->id, 0, cancellable, &error);
++  if (stream == NULL)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      goto out;
++    }
++
++  handle = g_new0 (ReadHandle, 1);
++  handle->file = g_steal_pointer (&file);
++  handle->stream = stream;
++
++  g_vfs_job_open_for_read_set_handle (job, handle);
++  g_vfs_job_open_for_read_set_can_seek (job, TRUE);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++
++out:
++  g_debug ("- open_for_read\n");
++}
++
++static void
++g_vfs_backend_google_drive_read (GVfsBackend       *_self,
++                                 GVfsJobRead       *job,
++                                 GVfsBackendHandle  _handle,
++                                 char              *buffer,
++                                 gsize              bytes_requested)
++{
++  GVfsBackendGoogleDrive *self = G_VFS_BACKEND_GOOGLE_DRIVE (_self);
++  GCancellable *cancellable = G_VFS_JOB (job)->cancellable;
++  ReadHandle *handle = _handle;
++  g_autoptr (GError) error = NULL;
++  gssize nread;
++
++  if (handle->stream == NULL)
++    {
++      handle->stream = google_drive_client_download (self->client, handle->file->id, handle->offset,
++                                                     cancellable, &error);
++      if (handle->stream == NULL)
++        {
++          g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++          return;
++        }
++    }
++
++  nread = g_input_stream_read (handle->stream, buffer, bytes_requested, cancellable, &error);
++  if (nread < 0)
++    {
++      g_vfs_job_failed_from_error (G_VFS_JOB (job), error);
++      return;
++    }
++
++  handle->offset += nread;
++  g_vfs_job_read_set_size (job, nread);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++}
++
++/* Only notes the offset; the next read asks Drive for the rest from there. */
++static void
++g_vfs_backend_google_drive_seek_on_read (GVfsBackend       *_self,
++                                         GVfsJobSeekRead   *job,
++                                         GVfsBackendHandle  _handle,
++                                         goffset            offset,
++                                         GSeekType          type)
++{
++  ReadHandle *handle = _handle;
++  goffset base = 0;
++
++  if (type == G_SEEK_CUR)
++    {
++      base = handle->offset;
++    }
++  else if (type == G_SEEK_END)
++    {
++      if (handle->file->size < 0)
++        {
++          g_vfs_job_failed_literal (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, _("Unsupported seek type"));
++          return;
++        }
++      base = handle->file->size;
++    }
++
++  if (offset < -base || offset > G_MAXINT64 - base)
++    {
++      g_vfs_job_failed_literal (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, _("Invalid seek request"));
++      return;
++    }
++
++  if (base + offset != handle->offset)
++    {
++      handle->offset = base + offset;
++      g_clear_object (&handle->stream);
++    }
++
++  g_vfs_job_seek_read_set_offset (job, handle->offset);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++}
++
++static gboolean
++g_vfs_backend_google_drive_try_query_info_on_read (GVfsBackend           *_self,
++                                                   GVfsJobQueryInfoRead  *job,
++                                                   GVfsBackendHandle      _handle,
++                                                   GFileInfo             *info,
++                                                   GFileAttributeMatcher *matcher)
++{
++  ReadHandle *handle = _handle;
++
++  build_file_info (G_VFS_BACKEND_GOOGLE_DRIVE (_self), handle->file, info);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++
++  return TRUE;
++}
++
++static void
++g_vfs_backend_google_drive_close_read (GVfsBackend       *_self,
++                                       GVfsJobCloseRead  *job,
++                                       GVfsBackendHandle  handle)
++{
++  read_handle_free (handle);
++  g_vfs_job_succeeded (G_VFS_JOB (job));
++}
++
++static void
++g_vfs_backend_google_drive_finalize (GObject *_self)
++{
++  GVfsBackendGoogleDrive *self = G_VFS_BACKEND_GOOGLE_DRIVE (_self);
++
++  g_clear_pointer (&self->client, google_drive_client_free);
++  g_clear_pointer (&self->root, google_drive_file_unref);
++  g_clear_pointer (&self->home, google_drive_file_unref);
++  g_clear_pointer (&self->shared_with_me_dir, google_drive_file_unref);
++  g_clear_object (&self->goa_object);
++  g_clear_object (&self->goa_client);
++  g_hash_table_unref (self->files);
++  g_hash_table_unref (self->listings);
++  g_free (self->account_identity);
++  g_mutex_clear (&self->mutex);
++
++  G_OBJECT_CLASS (g_vfs_backend_google_drive_parent_class)->finalize (_self);
++}
++
++static void
++g_vfs_backend_google_drive_class_init (GVfsBackendGoogleDriveClass *klass)
++{
++  GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
++  GVfsBackendClass *backend_class = G_VFS_BACKEND_CLASS (klass);
++
++  gobject_class->finalize = g_vfs_backend_google_drive_finalize;
++
++  backend_class->mount = g_vfs_backend_google_drive_mount;
++  backend_class->try_query_fs_info = g_vfs_backend_google_drive_try_query_fs_info;
++  backend_class->query_info = g_vfs_backend_google_drive_query_info;
++  backend_class->enumerate = g_vfs_backend_google_drive_enumerate;
++  backend_class->open_for_read = g_vfs_backend_google_drive_open_for_read;
++  backend_class->read = g_vfs_backend_google_drive_read;
++  backend_class->seek_on_read = g_vfs_backend_google_drive_seek_on_read;
++  backend_class->try_query_info_on_read = g_vfs_backend_google_drive_try_query_info_on_read;
++  backend_class->close_read = g_vfs_backend_google_drive_close_read;
++}
++
++static void
++g_vfs_backend_google_drive_init (GVfsBackendGoogleDrive *self)
++{
++  g_mutex_init (&self->mutex);
++  /* The keys belong to the values. */
++  self->files = g_hash_table_new_full (g_str_hash, g_str_equal, NULL,
++                                       (GDestroyNotify) google_drive_file_unref);
++  self->listings = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
++                                          (GDestroyNotify) listing_free);
++}
+diff --git a/daemon/gvfsbackendgoogledrive.h b/daemon/gvfsbackendgoogledrive.h
+new file mode 100644
+index 0000000..ee593f9
+--- /dev/null
++++ b/daemon/gvfsbackendgoogledrive.h
+@@ -0,0 +1,34 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/* gvfs - extensions for gio
++ *
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General
++ * Public License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#ifndef __G_VFS_BACKEND_GOOGLE_DRIVE_H__
++#define __G_VFS_BACKEND_GOOGLE_DRIVE_H__
++
++#include <gvfsbackend.h>
++
++G_BEGIN_DECLS
++
++#define G_VFS_TYPE_BACKEND_GOOGLE_DRIVE (g_vfs_backend_google_drive_get_type ())
++G_DECLARE_FINAL_TYPE (GVfsBackendGoogleDrive, g_vfs_backend_google_drive, G_VFS, BACKEND_GOOGLE_DRIVE, GVfsBackend)
++
++G_END_DECLS
++
++#endif /* __G_VFS_BACKEND_GOOGLE_DRIVE_H__ */
+diff --git a/daemon/gvfsgoogledriveclient.c b/daemon/gvfsgoogledriveclient.c
+new file mode 100644
+index 0000000..4cba0e0
+--- /dev/null
++++ b/daemon/gvfsgoogledriveclient.c
+@@ -0,0 +1,672 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/* gvfs - extensions for gio
++ *
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General
++ * Public License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++/* A small client for the parts of the Google Drive v3 REST API that the
++ * backend needs. https://developers.google.com/workspace/drive/api/reference/rest/v3
++ *
++ * Every call is synchronous and may be made from any thread. Access tokens
++ * come from the token function for each request and are never kept or logged.
++ */
++
++#include <config.h>
++
++#include <string.h>
++
++#include <glib/gi18n.h>
++#include <json-glib/json-glib.h>
++#include <libsoup/soup.h>
++
++#include "gvfsgoogledriveclient.h"
++
++#define MIME_TYPE_FOLDER "application/vnd.google-apps.folder"
++#define MIME_TYPE_NATIVE_PREFIX "application/vnd.google-apps."
++
++#define FILE_FIELDS \
++  "id,name,mimeType,webViewLink,headRevisionId,size,createdTime,modifiedTime," \
++  "viewedByMeTime,parents,trashed,sharedWithMeTime," \
++  "owners(displayName,emailAddress),capabilities(canDownload)"
++
++#define STATUS_TOO_MANY_REQUESTS 429 /* not in SoupStatus */
++
++#define PAGE_SIZE "1000"
++#define REQUEST_TIMEOUT 60 /* s */
++#define MAX_RETRIES 4
++#define MAX_RETRY_DELAY 30 /* s */
++
++struct _GoogleDriveClient
++{
++  SoupSession *session;
++  char *api_url;
++  GoogleDriveTokenFunc token_func;
++  gpointer user_data;
++};
++
++static const char *
++get_string (JsonObject *object,
++            const char *member)
++{
++  JsonNode *node = json_object_get_member (object, member);
++
++  if (node == NULL || !JSON_NODE_HOLDS_VALUE (node) ||
++      json_node_get_value_type (node) != G_TYPE_STRING)
++    return NULL;
++
++  return json_node_get_string (node);
++}
++
++static gboolean
++get_boolean (JsonObject *object,
++             const char *member,
++             gboolean    fallback)
++{
++  JsonNode *node = json_object_get_member (object, member);
++
++  if (node == NULL || !JSON_NODE_HOLDS_VALUE (node) ||
++      json_node_get_value_type (node) != G_TYPE_BOOLEAN)
++    return fallback;
++
++  return json_node_get_boolean (node);
++}
++
++static JsonObject *
++get_object (JsonObject *object,
++            const char *member)
++{
++  JsonNode *node = json_object_get_member (object, member);
++
++  return node != NULL && JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
++}
++
++static JsonArray *
++get_array (JsonObject *object,
++           const char *member)
++{
++  JsonNode *node = json_object_get_member (object, member);
++
++  return node != NULL && JSON_NODE_HOLDS_ARRAY (node) ? json_node_get_array (node) : NULL;
++}
++
++static JsonObject *
++get_element_object (JsonArray *array,
++                    guint      index)
++{
++  JsonNode *node = json_array_get_element (array, index);
++
++  return JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
++}
++
++static gint64
++get_time (JsonObject *object,
++          const char *member)
++{
++  const char *text = get_string (object, member);
++  g_autoptr (GDateTime) time = NULL;
++
++  if (text == NULL)
++    return 0;
++
++  time = g_date_time_new_from_iso8601 (text, NULL);
++  return time != NULL ? MAX (g_date_time_to_unix (time), 0) : 0;
++}
++
++static GoogleDriveFile *
++file_alloc (const char *id,
++            const char *name,
++            const char *mime_type)
++{
++  GoogleDriveFile *file = g_new0 (GoogleDriveFile, 1);
++
++  g_atomic_ref_count_init (&file->ref_count);
++  file->fetched = g_get_monotonic_time ();
++  file->id = g_strdup (id);
++  file->name = g_strdup (name);
++  file->mime_type = g_strdup (mime_type);
++  file->size = -1;
++  file->can_download = TRUE;
++
++  return file;
++}
++
++GoogleDriveFile *
++google_drive_file_new_virtual (const char *id,
++                               const char *name)
++{
++  return file_alloc (id, name, MIME_TYPE_FOLDER);
++}
++
++GoogleDriveFile *
++google_drive_file_ref (GoogleDriveFile *file)
++{
++  g_atomic_ref_count_inc (&file->ref_count);
++  return file;
++}
++
++void
++google_drive_file_unref (GoogleDriveFile *file)
++{
++  if (!g_atomic_ref_count_dec (&file->ref_count))
++    return;
++
++  g_free (file->id);
++  g_free (file->name);
++  g_free (file->mime_type);
++  g_free (file->web_link);
++  g_free (file->head_revision_id);
++  g_free (file->owner_name);
++  g_free (file->owner_email);
++  g_strfreev (file->parents);
++  g_free (file);
++}
++
++gboolean
++google_drive_file_is_folder (const GoogleDriveFile *file)
++{
++  return g_strcmp0 (file->mime_type, MIME_TYPE_FOLDER) == 0;
++}
++
++/* Docs, Sheets, Slides, shortcuts and the like have no content to download. */
++gboolean
++google_drive_file_is_native (const GoogleDriveFile *file)
++{
++  return !google_drive_file_is_folder (file) &&
++         file->mime_type != NULL &&
++         g_str_has_prefix (file->mime_type, MIME_TYPE_NATIVE_PREFIX);
++}
++
++static GoogleDriveFile *
++file_new_from_json (JsonObject *object)
++{
++  GoogleDriveFile *file;
++  const char *id = get_string (object, "id");
++  const char *name = get_string (object, "name");
++  const char *size = get_string (object, "size");
++  JsonObject *capabilities;
++  JsonArray *array;
++
++  /* The ID becomes a file name. */
++  if (id == NULL || id[0] == '\0' || strchr (id, '/') != NULL ||
++      g_str_equal (id, ".") || g_str_equal (id, ".."))
++    return NULL;
++
++  file = file_alloc (id, name != NULL ? name : id, get_string (object, "mimeType"));
++  file->web_link = g_strdup (get_string (object, "webViewLink"));
++  file->head_revision_id = g_strdup (get_string (object, "headRevisionId"));
++  file->created = get_time (object, "createdTime");
++  file->modified = get_time (object, "modifiedTime");
++  file->viewed = get_time (object, "viewedByMeTime");
++  file->trashed = get_boolean (object, "trashed", FALSE);
++  file->shared_with_me = get_string (object, "sharedWithMeTime") != NULL;
++
++  /* int64 values are strings in Google's JSON. */
++  if (size != NULL)
++    g_ascii_string_to_signed (size, 10, 0, G_MAXINT64, &file->size, NULL);
++
++  array = get_array (object, "parents");
++  if (array != NULL)
++    {
++      g_autoptr (GStrvBuilder) builder = g_strv_builder_new ();
++
++      for (guint i = 0; i < json_array_get_length (array); i++)
++        {
++          JsonNode *node = json_array_get_element (array, i);
++
++          if (JSON_NODE_HOLDS_VALUE (node) && json_node_get_value_type (node) == G_TYPE_STRING)
++            g_strv_builder_add (builder, json_node_get_string (node));
++        }
++      file->parents = g_strv_builder_end (builder);
++    }
++
++  array = get_array (object, "owners");
++  if (array != NULL && json_array_get_length (array) > 0)
++    {
++      JsonObject *owner = get_element_object (array, 0);
++
++      if (owner != NULL)
++        {
++          file->owner_name = g_strdup (get_string (owner, "displayName"));
++          file->owner_email = g_strdup (get_string (owner, "emailAddress"));
++        }
++    }
++
++  capabilities = get_object (object, "capabilities");
++  if (capabilities != NULL)
++    file->can_download = get_boolean (capabilities, "canDownload", TRUE);
++
++  return file;
++}
++
++GoogleDriveClient *
++google_drive_client_new (const char           *api_url,
++                         GoogleDriveTokenFunc  token_func,
++                         gpointer              user_data)
++{
++  GoogleDriveClient *client = g_new0 (GoogleDriveClient, 1);
++
++  /* An open download keeps its connection until it is read to the end or
++   * closed, and a request over the limit waits for a free one with no timeout.
++   * With any limit, enough open files would block the whole mount. The job
++   * threads already limit how many requests are made at once. */
++  client->session = soup_session_new_with_options ("user-agent", "gvfs/" VERSION,
++                                                   "timeout", REQUEST_TIMEOUT,
++                                                   "max-conns", G_MAXINT,
++                                                   "max-conns-per-host", G_MAXINT,
++                                                   NULL);
++  client->api_url = g_strdup (api_url);
++  client->token_func = token_func;
++  client->user_data = user_data;
++
++  return client;
++}
++
++void
++google_drive_client_free (GoogleDriveClient *client)
++{
++  soup_session_abort (client->session);
++  g_object_unref (client->session);
++  g_free (client->api_url);
++  g_free (client);
++}
++
++static gboolean
++wait_seconds (guint          seconds,
++              GCancellable  *cancellable,
++              GError       **error)
++{
++  GPollFD fd;
++
++  if (seconds > 0)
++    {
++      if (g_cancellable_make_pollfd (cancellable, &fd))
++        {
++          g_poll (&fd, 1, seconds * 1000);
++          g_cancellable_release_fd (cancellable);
++        }
++      else
++        {
++          g_usleep (seconds * G_USEC_PER_SEC);
++        }
++    }
++
++  return !g_cancellable_set_error_if_cancelled (cancellable, error);
++}
++
++/* The first "reason" and the message of an error response. */
++static void
++parse_error_body (GInputStream  *body,
++                  GCancellable  *cancellable,
++                  char         **out_reason,
++                  char         **out_message)
++{
++  g_autoptr (JsonParser) parser = json_parser_new ();
++  JsonNode *root;
++  JsonObject *object;
++  JsonArray *errors;
++
++  if (!json_parser_load_from_stream (parser, body, cancellable, NULL))
++    return;
++
++  root = json_parser_get_root (parser);
++  if (root == NULL || !JSON_NODE_HOLDS_OBJECT (root))
++    return;
++
++  object = get_object (json_node_get_object (root), "error");
++  if (object == NULL)
++    return;
++
++  *out_message = g_strdup (get_string (object, "message"));
++
++  errors = get_array (object, "errors");
++  if (errors != NULL && json_array_get_length (errors) > 0)
++    {
++      JsonObject *first = get_element_object (errors, 0);
++
++      if (first != NULL)
++        *out_reason = g_strdup (get_string (first, "reason"));
++    }
++}
++
++static gboolean
++is_rate_limited (guint       status,
++                 const char *reason)
++{
++  /* Drive also reports its rate limits as 403. */
++  return status == STATUS_TOO_MANY_REQUESTS ||
++         (status == SOUP_STATUS_FORBIDDEN &&
++          (g_strcmp0 (reason, "rateLimitExceeded") == 0 ||
++           g_strcmp0 (reason, "userRateLimitExceeded") == 0));
++}
++
++static void
++set_error_from_status (GError     **error,
++                       guint        status,
++                       gboolean     rate_limited,
++                       const char  *message)
++{
++  if (rate_limited)
++    g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_BUSY,
++                         _("Google Drive is receiving too many requests. Try again later."));
++  else if (status == SOUP_STATUS_NOT_FOUND)
++    g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
++                         _("No such file or directory"));
++  else if (status == SOUP_STATUS_UNAUTHORIZED)
++    g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                         _("Google Drive refused the account’s credentials. Sign in again in Online Accounts."));
++  else if (status == SOUP_STATUS_FORBIDDEN)
++    g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                         message != NULL ? message : _("Permission denied"));
++  else
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 /* Translators: %u is an HTTP status code and %s the server’s message. */
++                 _("Google Drive answered with error %u: %s"),
++                 status, message != NULL ? message : soup_status_get_phrase (status));
++}
++
++/* Sends a GET request and returns the body of a successful response. An
++ * expired token is replaced once; rate limits and server errors are retried
++ * with exponential backoff, or after the delay the server asks for. */
++static GInputStream *
++send_request (GoogleDriveClient  *client,
++              const char         *url,
++              gboolean            is_download,
++              goffset             offset,
++              GCancellable       *cancellable,
++              GError            **error)
++{
++  gboolean token_rejected = FALSE;      /* by the last response */
++  gboolean token_replaced = FALSE;      /* by this call, which it does once */
++  guint retries = 0;
++
++  while (TRUE)
++    {
++      g_autoptr (SoupMessage) msg = NULL;
++      g_autoptr (GInputStream) body = NULL;
++      g_autofree char *token = NULL;
++      g_autofree char *authorization = NULL;
++      g_autofree char *reason = NULL;
++      g_autofree char *message = NULL;
++      gboolean rate_limited;
++      guint status;
++
++      token = client->token_func (token_rejected, client->user_data, cancellable, error);
++      if (token == NULL)
++        return NULL;
++      token_rejected = FALSE;
++
++      msg = soup_message_new (SOUP_METHOD_GET, url);
++      if (msg == NULL)
++        {
++          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, _("Invalid URI"));
++          return NULL;
++        }
++
++      /* The API does not redirect; never take the token elsewhere. */
++      soup_message_add_flags (msg, SOUP_MESSAGE_NO_REDIRECT);
++      /* HTTP/2 connections are bound to one thread, but a download is read by
++       * whichever job thread is free. */
++      soup_message_set_force_http1 (msg, TRUE);
++
++      authorization = g_strconcat ("Bearer ", token, NULL);
++      soup_message_headers_replace (soup_message_get_request_headers (msg),
++                                    "Authorization", authorization);
++
++      if (is_download)
++        {
++          /* Offsets are into the stored bytes. */
++          soup_message_disable_feature (msg, SOUP_TYPE_CONTENT_DECODER);
++          if (offset > 0)
++            soup_message_headers_set_range (soup_message_get_request_headers (msg), offset, -1);
++        }
++
++      body = soup_session_send (client->session, msg, cancellable, error);
++      if (body == NULL)
++        return NULL;
++
++      status = soup_message_get_status (msg);
++      g_debug ("  GET %s: %u\n", g_uri_get_path (soup_message_get_uri (msg)), status);
++
++      if (is_download && offset > 0)
++        {
++          if (status == SOUP_STATUS_PARTIAL_CONTENT)
++            {
++              goffset start, end, total;
++
++              if (soup_message_headers_get_content_range (soup_message_get_response_headers (msg),
++                                                          &start, &end, &total) &&
++                  start == offset)
++                return g_steal_pointer (&body);
++            }
++          /* Nothing is left to read after the end of the file. */
++          if (status == SOUP_STATUS_REQUESTED_RANGE_NOT_SATISFIABLE)
++            return g_memory_input_stream_new ();
++          if (SOUP_STATUS_IS_SUCCESSFUL (status))
++            {
++              g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                                   _("Seek not supported on stream"));
++              return NULL;
++            }
++        }
++      else if (status == SOUP_STATUS_OK)
++        {
++          return g_steal_pointer (&body);
++        }
++
++      parse_error_body (body, cancellable, &reason, &message);
++      g_input_stream_close (body, NULL, NULL);
++
++      if (status == SOUP_STATUS_UNAUTHORIZED && !token_replaced)
++        {
++          token_rejected = TRUE;
++          token_replaced = TRUE;
++          continue;
++        }
++
++      rate_limited = is_rate_limited (status, reason);
++      if ((rate_limited || SOUP_STATUS_IS_SERVER_ERROR (status)) && retries < MAX_RETRIES)
++        {
++          const char *retry_after;
++          guint64 delay;
++
++          retry_after = soup_message_headers_get_one (soup_message_get_response_headers (msg),
++                                                      "Retry-After");
++          if (retry_after == NULL ||
++              !g_ascii_string_to_unsigned (retry_after, 10, 0, G_MAXUINT64, &delay, NULL))
++            delay = (1 << retries) + g_random_int_range (0, 2);
++
++          if (delay <= MAX_RETRY_DELAY)
++            {
++              retries++;
++              if (!wait_seconds (delay, cancellable, error))
++                return NULL;
++              continue;
++            }
++        }
++
++      set_error_from_status (error, status, rate_limited, message);
++      return NULL;
++    }
++}
++
++static JsonNode *
++get_json (GoogleDriveClient  *client,
++          const char         *url,
++          GCancellable       *cancellable,
++          GError            **error)
++{
++  g_autoptr (GInputStream) body = NULL;
++  g_autoptr (JsonParser) parser = NULL;
++  JsonNode *root;
++
++  body = send_request (client, url, FALSE, 0, cancellable, error);
++  if (body == NULL)
++    return NULL;
++
++  parser = json_parser_new ();
++  if (!json_parser_load_from_stream (parser, body, cancellable, error))
++    return NULL;
++
++  root = json_parser_get_root (parser);
++  if (root == NULL || !JSON_NODE_HOLDS_OBJECT (root))
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                           _("Invalid reply received"));
++      return NULL;
++    }
++
++  return json_parser_steal_root (parser);
++}
++
++GoogleDriveFile *
++google_drive_client_get (GoogleDriveClient  *client,
++                         const char         *id,
++                         GCancellable       *cancellable,
++                         GError            **error)
++{
++  g_autofree char *escaped_id = g_uri_escape_string (id, NULL, FALSE);
++  g_autofree char *url = NULL;
++  g_autoptr (JsonNode) root = NULL;
++  GoogleDriveFile *file;
++
++  url = g_strconcat (client->api_url, "/files/", escaped_id,
++                     "?supportsAllDrives=true&fields=" FILE_FIELDS, NULL);
++
++  root = get_json (client, url, cancellable, error);
++  if (root == NULL)
++    return NULL;
++
++  file = file_new_from_json (json_node_get_object (root));
++  if (file == NULL)
++    g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                         _("Invalid reply received"));
++
++  return file;
++}
++
++/* Returns every match, or an error: a part of a folder would look like the
++ * other files are gone. */
++static GPtrArray *
++list_files (GoogleDriveClient  *client,
++            const char         *query,
++            GCancellable       *cancellable,
++            GError            **error)
++{
++  g_autoptr (GPtrArray) files = NULL;
++  g_autoptr (GHashTable) seen = NULL;
++  g_autofree char *escaped_query = g_uri_escape_string (query, NULL, FALSE);
++  g_autofree char *page_token = NULL;
++
++  files = g_ptr_array_new_with_free_func ((GDestroyNotify) google_drive_file_unref);
++  seen = g_hash_table_new (g_str_hash, g_str_equal);
++
++  do
++    {
++      g_autoptr (GString) url = NULL;
++      g_autoptr (JsonNode) root = NULL;
++      const char *next;
++      JsonArray *array;
++
++      url = g_string_new (client->api_url);
++      g_string_append (url, "/files?pageSize=" PAGE_SIZE
++                            "&supportsAllDrives=true&includeItemsFromAllDrives=true"
++                            "&fields=nextPageToken,files(" FILE_FIELDS ")&q=");
++      g_string_append (url, escaped_query);
++      if (page_token != NULL)
++        {
++          g_string_append (url, "&pageToken=");
++          g_string_append_uri_escaped (url, page_token, NULL, FALSE);
++        }
++
++      root = get_json (client, url->str, cancellable, error);
++      if (root == NULL)
++        return NULL;
++
++      next = get_string (json_node_get_object (root), "nextPageToken");
++      if (next != NULL && g_strcmp0 (next, page_token) == 0)
++        {
++          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                               _("Invalid reply received"));
++          return NULL;
++        }
++      g_free (page_token);
++      page_token = g_strdup (next);
++
++      array = get_array (json_node_get_object (root), "files");
++      for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
++        {
++          JsonObject *object = get_element_object (array, i);
++          GoogleDriveFile *file = object != NULL ? file_new_from_json (object) : NULL;
++
++          if (file == NULL)
++            continue;
++
++          /* A change between two pages can repeat a file. */
++          if (g_hash_table_add (seen, file->id))
++            g_ptr_array_add (files, file);
++          else
++            google_drive_file_unref (file);
++        }
++    }
++  while (page_token != NULL);
++
++  return g_steal_pointer (&files);
++}
++
++GPtrArray *
++google_drive_client_list_children (GoogleDriveClient  *client,
++                                   const char         *folder_id,
++                                   GCancellable       *cancellable,
++                                   GError            **error)
++{
++  g_autoptr (GString) query = g_string_new ("'");
++
++  for (const char *c = folder_id; *c != '\0'; c++)
++    {
++      if (*c == '\'' || *c == '\\')
++        g_string_append_c (query, '\\');
++      g_string_append_c (query, *c);
++    }
++  g_string_append (query, "' in parents and trashed = false");
++
++  return list_files (client, query->str, cancellable, error);
++}
++
++GPtrArray *
++google_drive_client_list_shared_with_me (GoogleDriveClient  *client,
++                                         GCancellable       *cancellable,
++                                         GError            **error)
++{
++  return list_files (client, "sharedWithMe = true and trashed = false", cancellable, error);
++}
++
++GInputStream *
++google_drive_client_download (GoogleDriveClient  *client,
++                              const char         *id,
++                              goffset             offset,
++                              GCancellable       *cancellable,
++                              GError            **error)
++{
++  g_autofree char *escaped_id = g_uri_escape_string (id, NULL, FALSE);
++  g_autofree char *url = NULL;
++
++  url = g_strconcat (client->api_url, "/files/", escaped_id,
++                     "?alt=media&supportsAllDrives=true", NULL);
++
++  return send_request (client, url, TRUE, offset, cancellable, error);
++}
+diff --git a/daemon/gvfsgoogledriveclient.h b/daemon/gvfsgoogledriveclient.h
+new file mode 100644
+index 0000000..ca2de80
+--- /dev/null
++++ b/daemon/gvfsgoogledriveclient.h
+@@ -0,0 +1,99 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/* gvfs - extensions for gio
++ *
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General
++ * Public License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#ifndef __G_VFS_GOOGLE_DRIVE_CLIENT_H__
++#define __G_VFS_GOOGLE_DRIVE_CLIENT_H__
++
++#include <gio/gio.h>
++
++G_BEGIN_DECLS
++
++#define GOOGLE_DRIVE_API_URL "https://www.googleapis.com/drive/v3"
++
++typedef struct _GoogleDriveClient GoogleDriveClient;
++
++/* The parts of a Drive v3 File resource that the backend uses. Immutable once
++ * created, so it can be shared between job threads. */
++typedef struct
++{
++  gatomicrefcount ref_count;
++  gint64 fetched;               /* monotonic time */
++
++  char *id;
++  char *name;
++  char *mime_type;
++  char *web_link;
++  char *head_revision_id;
++  char *owner_name;
++  char *owner_email;
++  GStrv parents;
++  gint64 size;                  /* -1 if Drive gave none */
++  gint64 created;               /* seconds since the epoch, or 0 */
++  gint64 modified;
++  gint64 viewed;
++  gboolean trashed;
++  gboolean shared_with_me;
++  gboolean can_download;
++} GoogleDriveFile;
++
++/* Returns a new access token. With @rejected, the server has just refused the
++ * last one. Called from job threads. */
++typedef char *(* GoogleDriveTokenFunc) (gboolean       rejected,
++                                        gpointer       user_data,
++                                        GCancellable  *cancellable,
++                                        GError       **error);
++
++GoogleDriveFile   *google_drive_file_new_virtual (const char *id,
++                                                  const char *name);
++GoogleDriveFile   *google_drive_file_ref         (GoogleDriveFile *file);
++void               google_drive_file_unref       (GoogleDriveFile *file);
++gboolean           google_drive_file_is_folder   (const GoogleDriveFile *file);
++gboolean           google_drive_file_is_native   (const GoogleDriveFile *file);
++
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoogleDriveFile, google_drive_file_unref)
++
++GoogleDriveClient *google_drive_client_new       (const char           *api_url,
++                                                  GoogleDriveTokenFunc  token_func,
++                                                  gpointer              user_data);
++void               google_drive_client_free      (GoogleDriveClient *client);
++
++GoogleDriveFile   *google_drive_client_get       (GoogleDriveClient  *client,
++                                                  const char         *id,
++                                                  GCancellable       *cancellable,
++                                                  GError            **error);
++GPtrArray         *google_drive_client_list_children
++                                                 (GoogleDriveClient  *client,
++                                                  const char         *folder_id,
++                                                  GCancellable       *cancellable,
++                                                  GError            **error);
++GPtrArray         *google_drive_client_list_shared_with_me
++                                                 (GoogleDriveClient  *client,
++                                                  GCancellable       *cancellable,
++                                                  GError            **error);
++GInputStream      *google_drive_client_download  (GoogleDriveClient  *client,
++                                                  const char         *id,
++                                                  goffset             offset,
++                                                  GCancellable       *cancellable,
++                                                  GError            **error);
++
++G_END_DECLS
++
++#endif /* __G_VFS_GOOGLE_DRIVE_CLIENT_H__ */
+diff --git a/daemon/meson.build b/daemon/meson.build
+index b3416b2..ba1bc32 100644
+--- a/daemon/meson.build
++++ b/daemon/meson.build
+@@ -139,7 +139,7 @@ sources = files(
+   'mount.c',
+ )
+ 
+-executable(
++gvfsd = executable(
+   'gvfsd',
+   sources,
+   include_directories: top_inc,
+@@ -386,6 +386,29 @@ if enable_google
+   mounts += ['google']
+ endif
+ 
++if enable_google_drive
++  google_drive_sources = files(
++    'gvfsbackendgoogledrive.c',
++    'gvfsgoogledriveclient.c',
++  )
++
++  google_drive_deps = [
++    goa_dep,
++    json_glib_dep,
++    libsoup_dep,
++  ]
++
++  google_drive_cflags = [
++    '-DBACKEND_HEADER=gvfsbackendgoogledrive.h',
++    '-DDEFAULT_BACKEND_TYPE=google-drive',
++    '-DBACKEND_TYPES="google-drive", G_VFS_TYPE_BACKEND_GOOGLE_DRIVE,',
++    '-DMAX_JOB_THREADS=10',
++  ]
++
++  programs += {'gvfsd-google-drive': {'sources': google_drive_sources, 'dependencies': google_drive_deps, 'c_args': google_drive_cflags}}
++  mounts += ['google-drive']
++endif
++
+ if enable_onedrive
+   sources = files(
+     'gvfsbackendonedrive.c',
+@@ -594,6 +617,17 @@ foreach program, options: programs
+   )
+ endforeach
+ 
++if enable_google_drive and enable_unit_tests
++  # The backend with an API address the test can set. Not installed.
++  gvfsd_google_drive_test = executable(
++    'gvfsd-google-drive-test',
++    daemon_main_sources + google_drive_sources,
++    include_directories: top_inc,
++    dependencies: [libgvfsdaemon_dep] + google_drive_deps,
++    c_args: google_drive_cflags + ['-DGOOGLE_DRIVE_TEST_API'],
++  )
++endif
++
+ foreach mount: mounts
+   configure_file(
+     input: mount + '.mount.in',
+diff --git a/meson.build b/meson.build
+index e5bfb4e..489cba5 100644
+--- a/meson.build
++++ b/meson.build
+@@ -434,6 +434,18 @@ if enable_google
+   libgdata_dep = dependency('libgdata', version: '>= 0.18.0')
+ endif
+ 
++# *** Check if we should build with Google Drive backend ***
++enable_google_drive = get_option('google_drive')
++if enable_google_drive
++  assert(enable_goa, 'Google Drive backend requested but GOA is required')
++  assert(enable_http, 'Google Drive backend requested but HTTP is required')
++  assert(not enable_google, 'The google and google_drive options both provide google-drive://')
++
++  json_glib_dep = dependency('json-glib-1.0', version: '>= 1.6')
++  # soup_message_set_force_http1()
++  assert(libsoup_dep.version().version_compare('>= 3.4.0'), 'Google Drive backend requires libsoup >= 3.4.0')
++endif
++
+ # *** Check if we should build with OneDrive backend ***
+ enable_onedrive = get_option('onedrive')
+ if enable_onedrive
+@@ -525,6 +537,7 @@ summary({
+   'dnssd': enable_dnssd,
+   'goa': enable_goa,
+   'google': enable_google,
++  'google_drive': enable_google_drive,
+   'gphoto2': enable_gphoto2,
+   'http': enable_http,
+   'mtp': enable_mtp,
+diff --git a/meson_options.txt b/meson_options.txt
+index 60ca493..3a78c37 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -11,6 +11,7 @@ option('cdda', type: 'boolean', value: true, description: 'build with cdda backe
+ option('dnssd', type: 'boolean', value: true, description: 'build with dnssd backend')
+ option('goa', type: 'boolean', value: true, description: 'build with goa volume monitor')
+ option('google', type: 'boolean', value: false, description: 'build with google backend', deprecated: true)
++option('google_drive', type: 'boolean', value: false, description: 'build with Google Drive backend (Drive v3 REST API, read-only)')
+ option('gphoto2', type: 'boolean', value: true, description: 'build with gphoto2 backend and volume monitor')
+ option('http', type: 'boolean', value: true, description: 'build with http/dav backends')
+ option('mtp', type: 'boolean', value: true, description: 'build with mtp backend and volume monitor')
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index b080c15..404885f 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -29,6 +29,8 @@ daemon/gvfsbackenddav.c
+ daemon/gvfsbackenddnssd.c
+ daemon/gvfsbackendftp.c
+ daemon/gvfsbackendgoogle.c
++daemon/gvfsbackendgoogledrive.c
++daemon/gvfsgoogledriveclient.c
+ daemon/gvfsbackendgphoto2.c
+ daemon/gvfsbackendhttp.c
+ daemon/gvfsbackendlocaltest.c
+diff --git a/test/unit/google-drive.c b/test/unit/google-drive.c
+new file mode 100644
+index 0000000..0c00560
+--- /dev/null
++++ b/test/unit/google-drive.c
+@@ -0,0 +1,1101 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/* gvfs - extensions for gio
++ *
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General
++ * Public License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++/* Runs the Google Drive backend through GIO against a mock Drive server and a
++ * mock GNOME Online Accounts, on a private session bus. It needs neither
++ * network access nor a Google account.
++ *
++ *   google-drive GVFSD GVFSD-GOOGLE-DRIVE-TEST
++ */
++
++#include <config.h>
++
++#include <string.h>
++
++#include <gio/gio.h>
++#include <glib/gstdio.h>
++#include <libsoup/soup.h>
++
++#define GOA_API_IS_SUBJECT_TO_CHANGE
++#include <goa/goa.h>
++
++#define MOUNT_URI "google-drive://jane.doe%40example.com@example.org/"
++#define MOUNT_IDENTITY "jane.doe@example.com@example.org"
++#define FIRST_TOKEN "first-secret-token"
++#define SECOND_TOKEN "second-secret-token"
++#define BIG_SIZE (300 * 1000)
++
++#define FOLDER_TYPE "application/vnd.google-apps.folder"
++#define DOCUMENT_TYPE "application/vnd.google-apps.document"
++#define SPREADSHEET_TYPE "application/vnd.google-apps.spreadsheet"
++#define PRESENTATION_TYPE "application/vnd.google-apps.presentation"
++
++typedef struct
++{
++  const char *id;
++  const char *name;
++  const char *type;
++  const char *parent;
++  const char *content;
++} MockFile;
++
++static const MockFile mock_files[] = {
++  { "home", "My Drive", FOLDER_TYPE, NULL, NULL },
++  { "paged", "Paged", FOLDER_TYPE, "home", NULL },
++  { "p1", "one", "text/plain", "paged", "1" },
++  { "p2", "two", "text/plain", "paged", "2" },
++  { "p3", "three", "text/plain", "paged", "3" },
++  { "p4", "four", "text/plain", "paged", "4" },
++  { "p5", "five", "text/plain", "paged", "5" },
++  { "twins", "Twins", FOLDER_TYPE, "home", NULL },
++  { "twin-a", "Report.txt", "text/plain", "twins", "first report" },
++  { "twin-b", "Report.txt", "text/plain", "twins", "second report" },
++  { "slash", "in/out.txt", "text/plain", "twins", "slash" },
++  { "office", "Office", FOLDER_TYPE, "home", NULL },
++  { "doc", "Letter", DOCUMENT_TYPE, "office", NULL },
++  { "sheet", "Budget", SPREADSHEET_TYPE, "office", NULL },
++  { "slides", "Talk", PRESENTATION_TYPE, "office", NULL },
++  { "expired", "Expired", FOLDER_TYPE, "home", NULL },
++  { "expired-busy", "Expired while busy", FOLDER_TYPE, "home", NULL },
++  { "revoked", "Revoked", FOLDER_TYPE, "home", NULL },
++  { "limited", "Limited", FOLDER_TYPE, "home", NULL },
++  { "limited-403", "Limited with 403", FOLDER_TYPE, "home", NULL },
++  { "limited-long", "Limited for long", FOLDER_TYPE, "home", NULL },
++  { "limited-page", "Limited on page two", FOLDER_TYPE, "home", NULL },
++  { "l1", "one", "text/plain", "limited-page", "1" },
++  { "l2", "two", "text/plain", "limited-page", "2" },
++  { "l3", "three", "text/plain", "limited-page", "3" },
++  { "forbidden", "Forbidden", FOLDER_TYPE, "home", NULL },
++  { "unavailable", "Unavailable", FOLDER_TYPE, "home", NULL },
++  { "idle", "Idle", FOLDER_TYPE, "home", NULL },
++  { "big", "big.bin", "application/x-test", "home", NULL },
++  { "trashed", "Trashed", "text/plain", "home", "gone" },
++  { "shared", "From a friend.txt", "text/plain", NULL, "shared" },
++};
++
++/* The mocks run in their own thread; the lock guards this. */
++static struct
++{
++  GMutex mutex;
++  char *goa_token;              /* what GOA hands out */
++  const char *goa_refreshed;    /* what EnsureCredentials replaces it with */
++  const char *valid_token;      /* what Drive accepts */
++  guint n_ensure;
++  guint n_requests;             /* to Drive, since the last reset */
++  guint n_skip;                 /* requests to serve before the failures */
++  guint n_fail;                 /* requests to fail then */
++  guint fail_status;
++  const char *fail_reason;
++  const char *fail_retry_after;
++} mock;
++
++static struct
++{
++  GMainContext *context;
++  GMainLoop *loop;
++  GThread *thread;
++  GMutex mutex;
++  GCond cond;
++  char *api_url;
++} server;
++
++static char *big_content;
++
++static void
++mock_reset (void)
++{
++  g_mutex_lock (&mock.mutex);
++  g_free (mock.goa_token);
++  mock.goa_token = g_strdup (FIRST_TOKEN);
++  mock.goa_refreshed = NULL;
++  mock.valid_token = FIRST_TOKEN;
++  mock.n_ensure = 0;
++  mock.n_requests = 0;
++  mock.n_skip = 0;
++  mock.n_fail = 0;
++  g_mutex_unlock (&mock.mutex);
++}
++
++static void
++mock_fail (guint       n_skip,
++           guint       n_fail,
++           guint       status,
++           const char *reason,
++           const char *retry_after)
++{
++  g_mutex_lock (&mock.mutex);
++  mock.n_requests = 0;
++  mock.n_skip = n_skip;
++  mock.n_fail = n_fail;
++  mock.fail_status = status;
++  mock.fail_reason = reason;
++  mock.fail_retry_after = retry_after;
++  g_mutex_unlock (&mock.mutex);
++}
++
++static guint
++mock_get (guint *counter)
++{
++  guint value;
++
++  g_mutex_lock (&mock.mutex);
++  value = *counter;
++  g_mutex_unlock (&mock.mutex);
++
++  return value;
++}
++
++/* ---- Google Drive ---- */
++
++static const MockFile *
++find_mock_file (const char *id)
++{
++  if (g_str_equal (id, "root"))
++    id = "home";
++
++  for (guint i = 0; i < G_N_ELEMENTS (mock_files); i++)
++    if (g_str_equal (mock_files[i].id, id))
++      return &mock_files[i];
++
++  return NULL;
++}
++
++static gsize
++get_content (const MockFile  *file,
++             const char     **content)
++{
++  *content = g_str_equal (file->id, "big") ? big_content : file->content;
++  if (*content == NULL)
++    return 0;
++  return g_str_equal (file->id, "big") ? BIG_SIZE : strlen (*content);
++}
++
++static void
++append_file (GString        *json,
++             const MockFile *file)
++{
++  const char *content;
++  gsize size = get_content (file, &content);
++
++  g_string_append_printf (json,
++                          "{\"id\":\"%s\",\"name\":\"%s\",\"mimeType\":\"%s\",\"trashed\":%s,"
++                          "\"createdTime\":\"2026-01-02T03:04:05.678Z\","
++                          "\"modifiedTime\":\"2026-02-03T04:05:06.789Z\","
++                          "\"webViewLink\":\"https://docs.google.com/%s\","
++                          "\"owners\":[{\"displayName\":\"Jane\",\"emailAddress\":\"jane@example.org\"}]",
++                          file->id, file->name, file->type,
++                          g_str_equal (file->id, "trashed") ? "true" : "false", file->id);
++  if (content != NULL)
++    g_string_append_printf (json, ",\"size\":\"%" G_GSIZE_FORMAT "\"", size);
++  if (file->parent != NULL)
++    g_string_append_printf (json, ",\"parents\":[\"%s\"]", file->parent);
++  if (g_str_equal (file->id, "shared"))
++    g_string_append (json, ",\"sharedWithMeTime\":\"2026-02-03T04:05:06.789Z\"");
++  g_string_append_c (json, '}');
++}
++
++static void
++respond_json (SoupServerMessage *msg,
++              guint              status,
++              GString           *json)
++{
++  soup_server_message_set_status (msg, status, NULL);
++  soup_server_message_set_response (msg, "application/json", SOUP_MEMORY_COPY, json->str, json->len);
++}
++
++static void
++respond_error (SoupServerMessage *msg,
++               guint              status,
++               const char        *reason)
++{
++  g_autoptr (GString) json = g_string_new (NULL);
++
++  g_string_printf (json, "{\"error\":{\"code\":%u,\"message\":\"Mock says %s\",\"errors\":[{\"reason\":\"%s\"}]}}",
++                   status, reason, reason);
++  respond_json (msg, status, json);
++}
++
++/* Two files a page. The page token has characters that need escaping. */
++static void
++respond_list (SoupServerMessage *msg,
++              GHashTable        *query)
++{
++  g_autoptr (GString) json = g_string_new ("{\"files\":[");
++  const char *q = g_hash_table_lookup (query, "q");
++  const char *page_token = g_hash_table_lookup (query, "pageToken");
++  guint first = 0;
++  guint n = 0;
++
++  g_assert_nonnull (q);
++  if (page_token != NULL)
++    {
++      g_assert_true (g_str_has_prefix (page_token, "a+b/&="));
++      first = atoi (page_token + strlen ("a+b/&="));
++    }
++
++  for (guint i = 0; i < G_N_ELEMENTS (mock_files); i++)
++    {
++      const MockFile *file = &mock_files[i];
++      g_autofree char *in_parent = NULL;
++
++      if (g_str_equal (file->id, "trashed"))
++        continue;
++
++      if (g_str_equal (file->id, "shared"))
++        in_parent = g_strdup ("sharedWithMe = true and trashed = false");
++      else
++        in_parent = g_strdup_printf ("'%s' in parents and trashed = false", file->parent);
++      if (!g_str_equal (q, in_parent))
++        continue;
++
++      if (n == first + 2)
++        {
++          g_string_append_printf (json, "],\"nextPageToken\":\"a+b/&=%u\"}", n);
++          respond_json (msg, 200, json);
++          return;
++        }
++      if (n >= first)
++        {
++          if (n > first)
++            g_string_append_c (json, ',');
++          append_file (json, file);
++        }
++      n++;
++    }
++
++  g_string_append (json, "]}");
++  respond_json (msg, 200, json);
++}
++
++static void
++drive_handler (SoupServer        *soup_server,
++               SoupServerMessage *msg,
++               const char        *path,
++               GHashTable        *query,
++               gpointer           user_data)
++{
++  g_autofree char *expected = NULL;
++  const char *authorization;
++  const char *id;
++  const MockFile *file;
++
++  g_mutex_lock (&mock.mutex);
++  mock.n_requests++;
++  if (mock.n_skip > 0)
++    {
++      mock.n_skip--;
++    }
++  else if (mock.n_fail > 0)
++    {
++      mock.n_fail--;
++      if (mock.fail_retry_after != NULL)
++        soup_message_headers_replace (soup_server_message_get_response_headers (msg),
++                                      "Retry-After", mock.fail_retry_after);
++      respond_error (msg, mock.fail_status, mock.fail_reason);
++      g_mutex_unlock (&mock.mutex);
++      return;
++    }
++  expected = g_strconcat ("Bearer ", mock.valid_token, NULL);
++  g_mutex_unlock (&mock.mutex);
++
++  authorization = soup_message_headers_get_one (soup_server_message_get_request_headers (msg), "Authorization");
++  if (g_strcmp0 (authorization, expected) != 0)
++    {
++      respond_error (msg, 401, "authError");
++      return;
++    }
++
++  g_assert_cmpstr (soup_server_message_get_method (msg), ==, "GET");
++  g_assert_true (g_str_has_prefix (path, "/drive/v3/files"));
++  g_assert_nonnull (query);
++
++  if (g_str_equal (path, "/drive/v3/files"))
++    {
++      respond_list (msg, query);
++      return;
++    }
++
++  id = path + strlen ("/drive/v3/files/");
++  file = find_mock_file (id);
++  if (file == NULL)
++    {
++      respond_error (msg, 404, "notFound");
++    }
++  else if (g_strcmp0 (g_hash_table_lookup (query, "alt"), "media") == 0)
++    {
++      const char *content;
++      gsize size = get_content (file, &content);
++
++      /* What Drive does for a Google Docs file. */
++      if (content == NULL)
++        {
++          respond_error (msg, 403, "fileNotDownloadable");
++          return;
++        }
++
++      /* SoupServer turns this into a 206 if the request has a range. */
++      soup_server_message_set_status (msg, 200, NULL);
++      soup_server_message_set_response (msg, file->type, SOUP_MEMORY_COPY, content, size);
++    }
++  else
++    {
++      g_autoptr (GString) json = g_string_new (NULL);
++
++      append_file (json, file);
++      respond_json (msg, 200, json);
++    }
++}
++
++/* ---- GNOME Online Accounts ---- */
++
++static gboolean
++handle_get_access_token (GoaOAuth2Based        *oauth2,
++                         GDBusMethodInvocation *invocation,
++                         gpointer               user_data)
++{
++  g_mutex_lock (&mock.mutex);
++  goa_oauth2_based_complete_get_access_token (oauth2, invocation, mock.goa_token, 3600);
++  g_mutex_unlock (&mock.mutex);
++
++  return TRUE;
++}
++
++static gboolean
++handle_ensure_credentials (GoaAccount            *account,
++                           GDBusMethodInvocation *invocation,
++                           gpointer               user_data)
++{
++  g_mutex_lock (&mock.mutex);
++  mock.n_ensure++;
++  if (mock.goa_refreshed != NULL)
++    {
++      g_free (mock.goa_token);
++      mock.goa_token = g_strdup (mock.goa_refreshed);
++    }
++  g_mutex_unlock (&mock.mutex);
++
++  goa_account_complete_ensure_credentials (account, invocation, 3600);
++
++  return TRUE;
++}
++
++static GDBusObjectManagerServer *
++export_accounts (GDBusConnection *connection)
++{
++  GDBusObjectManagerServer *manager = g_dbus_object_manager_server_new ("/org/gnome/OnlineAccounts");
++  g_autoptr (GoaObjectSkeleton) object = goa_object_skeleton_new ("/org/gnome/OnlineAccounts/Accounts/account_1");
++  g_autoptr (GoaAccount) account = goa_account_skeleton_new ();
++  g_autoptr (GoaOAuth2Based) oauth2 = goa_oauth2_based_skeleton_new ();
++
++  goa_account_set_id (account, "account_1");
++  goa_account_set_provider_type (account, "google");
++  goa_account_set_identity (account, MOUNT_IDENTITY);
++  g_signal_connect (account, "handle-ensure-credentials", G_CALLBACK (handle_ensure_credentials), NULL);
++  g_signal_connect (oauth2, "handle-get-access-token", G_CALLBACK (handle_get_access_token), NULL);
++
++  goa_object_skeleton_set_account (object, account);
++  goa_object_skeleton_set_oauth2_based (object, oauth2);
++  g_dbus_object_manager_server_export (manager, G_DBUS_OBJECT_SKELETON (object));
++  g_dbus_object_manager_server_set_connection (manager, connection);
++
++  return manager;
++}
++
++static gpointer
++server_thread (gpointer data)
++{
++  const char *bus_address = data;
++  g_autoptr (SoupServer) soup_server = NULL;
++  g_autoptr (GDBusConnection) connection = NULL;
++  g_autoptr (GDBusObjectManagerServer) manager = NULL;
++  g_autoptr (GVariant) reply = NULL;
++  g_autoptr (GError) error = NULL;
++  GSList *uris;
++
++  g_main_context_push_thread_default (server.context);
++
++  soup_server = soup_server_new (NULL, NULL);
++  soup_server_add_handler (soup_server, NULL, drive_handler, NULL, NULL);
++  soup_server_listen_local (soup_server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error);
++  g_assert_no_error (error);
++
++  connection = g_dbus_connection_new_for_address_sync (bus_address,
++                                                       G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
++                                                       G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
++                                                       NULL, NULL, &error);
++  g_assert_no_error (error);
++  manager = export_accounts (connection);
++  reply = g_dbus_connection_call_sync (connection, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++                                       "org.freedesktop.DBus", "RequestName",
++                                       g_variant_new ("(su)", "org.gnome.OnlineAccounts", 0),
++                                       NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
++  g_assert_no_error (error);
++
++  uris = soup_server_get_uris (soup_server);
++  g_mutex_lock (&server.mutex);
++  server.api_url = g_strdup_printf ("http://127.0.0.1:%d/drive/v3", g_uri_get_port (uris->data));
++  g_cond_signal (&server.cond);
++  g_mutex_unlock (&server.mutex);
++  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
++
++  g_main_loop_run (server.loop);
++
++  g_main_context_pop_thread_default (server.context);
++
++  return NULL;
++}
++
++/* ---- Tests ---- */
++
++static GFile *
++drive_file (const char *path)
++{
++  g_autofree char *uri = g_strconcat (MOUNT_URI, path, NULL);
++
++  return g_file_new_for_uri (uri);
++}
++
++/* "ID=display name" of each child, sorted. */
++static char *
++list_folder (const char  *path,
++             GError     **error)
++{
++  g_autoptr (GFile) folder = drive_file (path);
++  g_autoptr (GFileEnumerator) enumerator = NULL;
++  g_autoptr (GPtrArray) names = g_ptr_array_new_with_free_func (g_free);
++  GFileInfo *info;
++
++  enumerator = g_file_enumerate_children (folder, "standard::*", G_FILE_QUERY_INFO_NONE, NULL, error);
++  if (enumerator == NULL)
++    return NULL;
++
++  while ((info = g_file_enumerator_next_file (enumerator, NULL, error)) != NULL)
++    {
++      g_ptr_array_add (names, g_strdup_printf ("%s=%s", g_file_info_get_name (info),
++                                               g_file_info_get_display_name (info)));
++      g_object_unref (info);
++    }
++
++  g_ptr_array_sort_values (names, (GCompareFunc) g_strcmp0);
++  g_ptr_array_add (names, NULL);
++
++  return g_strjoinv (", ", (char **) names->pdata);
++}
++
++static void
++assert_folder (const char *path,
++               const char *expected)
++{
++  g_autoptr (GError) error = NULL;
++  g_autofree char *names = list_folder (path, &error);
++
++  g_assert_no_error (error);
++  g_assert_cmpstr (names, ==, expected);
++}
++
++static void
++assert_folder_error (const char *path,
++                     GIOErrorEnum code)
++{
++  g_autoptr (GError) error = NULL;
++  g_autofree char *names = list_folder (path, &error);
++
++  g_assert_error (error, G_IO_ERROR, code);
++  g_assert_null (names);
++}
++
++static void
++assert_content (const char *path,
++                const char *expected)
++{
++  g_autoptr (GFile) file = drive_file (path);
++  g_autoptr (GError) error = NULL;
++  g_autofree char *content = NULL;
++
++  g_file_load_contents (file, NULL, &content, NULL, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (content, ==, expected);
++}
++
++static void
++assert_query_error (const char   *path,
++                    GIOErrorEnum  code)
++{
++  g_autoptr (GFile) file = drive_file (path);
++  g_autoptr (GFileInfo) info = NULL;
++  g_autoptr (GError) error = NULL;
++
++  info = g_file_query_info (file, "standard::*", G_FILE_QUERY_INFO_NONE, NULL, &error);
++  g_assert_error (error, G_IO_ERROR, code);
++}
++
++static void
++test_mount (void)
++{
++  g_autoptr (GFile) root = drive_file ("");
++  g_autoptr (GFile) location = NULL;
++  g_autoptr (GFile) home = drive_file ("home");
++  g_autoptr (GMount) mount = NULL;
++  g_autoptr (GFileInfo) info = NULL;
++  g_autoptr (GError) error = NULL;
++
++  mock_reset ();
++
++  mount = g_file_find_enclosing_mount (root, NULL, &error);
++  g_assert_no_error (error);
++  location = g_mount_get_default_location (mount);
++  g_assert_true (g_file_equal (location, home));
++
++  info = g_file_query_filesystem_info (root, "filesystem::*", NULL, &error);
++  g_assert_no_error (error);
++  g_assert_true (g_file_info_get_attribute_boolean (info, "filesystem::readonly"));
++
++  assert_folder ("", "GVfsSharedWithMe=Shared with me, home=My Drive");
++}
++
++static void
++test_info (void)
++{
++  g_autoptr (GFile) file = drive_file ("home/twins/twin-a");
++  g_autoptr (GFileInfo) info = NULL;
++  g_autoptr (GError) error = NULL;
++
++  mock_reset ();
++
++  info = g_file_query_info (file, "*", G_FILE_QUERY_INFO_NONE, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpint (g_file_info_get_file_type (info), ==, G_FILE_TYPE_REGULAR);
++  g_assert_cmpstr (g_file_info_get_name (info), ==, "twin-a");
++  g_assert_cmpstr (g_file_info_get_display_name (info), ==, "Report.txt");
++  g_assert_cmpstr (g_file_info_get_content_type (info), ==, "text/plain");
++  g_assert_cmpint (g_file_info_get_size (info), ==, strlen ("first report"));
++  g_assert_cmpuint (g_file_info_get_attribute_uint64 (info, "time::created"), ==, 1767323045);
++  g_assert_cmpuint (g_file_info_get_attribute_uint64 (info, "time::modified"), ==, 1770091506);
++  g_assert_cmpstr (g_file_info_get_attribute_string (info, "owner::user"), ==, "jane@example.org");
++  g_assert_true (g_file_info_get_attribute_boolean (info, "access::can-read"));
++  g_assert_false (g_file_info_get_attribute_boolean (info, "access::can-write"));
++  g_assert_false (g_file_info_get_attribute_boolean (info, "access::can-delete"));
++}
++
++static void
++test_paging (void)
++{
++  mock_reset ();
++  /* Look up the folder first, so that only its pages are counted. */
++  assert_query_error ("home/paged/nothing", G_IO_ERROR_NOT_FOUND);
++  mock_reset ();
++
++  assert_folder ("home/paged", "p1=one, p2=two, p3=three, p4=four, p5=five");
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 3);
++
++  /* From the cache */
++  assert_folder ("home/paged", "p1=one, p2=two, p3=three, p4=four, p5=five");
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 3);
++}
++
++static void
++test_duplicate_names (void)
++{
++  g_autoptr (GFile) file = drive_file ("home/twins/slash");
++  g_autoptr (GFileInfo) info = NULL;
++  g_autoptr (GError) error = NULL;
++
++  mock_reset ();
++
++  assert_folder ("home/twins", "slash=in/out.txt, twin-a=Report.txt, twin-b=Report.txt");
++  assert_content ("home/twins/twin-a", "first report");
++  assert_content ("home/twins/twin-b", "second report");
++
++  info = g_file_query_info (file, "standard::copy-name", G_FILE_QUERY_INFO_NONE, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (g_file_info_get_attribute_string (info, "standard::copy-name"), ==, "in-out.txt");
++}
++
++static void
++test_not_found (void)
++{
++  mock_reset ();
++
++  assert_query_error ("home/nothing", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("nothing", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("home/trashed", G_IO_ERROR_NOT_FOUND);
++  /* An ID that exists in another folder, and Drive's alias for My Drive */
++  assert_query_error ("home/twin-a", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("home/root", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("home/big/twin-a", G_IO_ERROR_NOT_DIRECTORY);
++  assert_folder_error ("home/big", G_IO_ERROR_NOT_DIRECTORY);
++}
++
++static void
++test_shared_with_me (void)
++{
++  mock_reset ();
++
++  assert_content ("GVfsSharedWithMe/shared", "shared");
++  assert_folder ("GVfsSharedWithMe", "shared=From a friend.txt");
++  assert_query_error ("GVfsSharedWithMe/twin-a", G_IO_ERROR_NOT_FOUND);
++}
++
++static void
++test_expired_token (void)
++{
++  mock_reset ();
++
++  /* Drive stops taking the token; GOA has a new one after a check. */
++  g_mutex_lock (&mock.mutex);
++  mock.valid_token = SECOND_TOKEN;
++  mock.goa_refreshed = SECOND_TOKEN;
++  g_mutex_unlock (&mock.mutex);
++
++  assert_folder ("home/expired", "");
++  g_assert_cmpuint (mock_get (&mock.n_ensure), ==, 1);
++}
++
++/* The new token is good, so the retries after it do not make GOA check again. */
++static void
++test_expired_token_and_errors (void)
++{
++  const struct { guint status; const char *reason; } errors[] = {
++    { 429, "rateLimitExceeded" },
++    { 503, "backendError" },
++  };
++
++  for (guint i = 0; i < G_N_ELEMENTS (errors); i++)
++    {
++      /* A missing file, because its lookup is not cached */
++      mock_reset ();
++      assert_query_error ("home/expired-busy/nothing", G_IO_ERROR_NOT_FOUND);
++      mock_reset ();
++
++      g_mutex_lock (&mock.mutex);
++      mock.valid_token = SECOND_TOKEN;
++      mock.goa_refreshed = SECOND_TOKEN;
++      g_mutex_unlock (&mock.mutex);
++      mock_fail (1, 2, errors[i].status, errors[i].reason, "0");
++
++      assert_query_error ("home/expired-busy/nothing", G_IO_ERROR_NOT_FOUND);
++      g_assert_cmpuint (mock_get (&mock.n_requests), ==, 4);
++      g_assert_cmpuint (mock_get (&mock.n_ensure), ==, 1);
++    }
++}
++
++static void
++test_revoked_token (void)
++{
++  mock_reset ();
++  assert_query_error ("home/revoked/nothing", G_IO_ERROR_NOT_FOUND);
++  mock_reset ();
++
++  g_mutex_lock (&mock.mutex);
++  mock.valid_token = SECOND_TOKEN;
++  g_mutex_unlock (&mock.mutex);
++
++  assert_folder_error ("home/revoked", G_IO_ERROR_PERMISSION_DENIED);
++  g_assert_cmpuint (mock_get (&mock.n_ensure), ==, 1);
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 2);
++}
++
++static void
++test_rate_limit (void)
++{
++  mock_reset ();
++  assert_query_error ("home/limited/nothing", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("home/limited-403/nothing", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("home/limited-long/nothing", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("home/limited-page/nothing", G_IO_ERROR_NOT_FOUND);
++  assert_query_error ("home/forbidden/nothing", G_IO_ERROR_NOT_FOUND);
++
++  /* It gives up in the end, and does not cache the failure. */
++  mock_fail (0, 100, 429, "rateLimitExceeded", "0");
++  assert_folder_error ("home/limited", G_IO_ERROR_BUSY);
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 5);
++
++  mock_fail (0, 2, 429, "rateLimitExceeded", "0");
++  assert_folder ("home/limited", "");
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 3);
++
++  mock_fail (0, 2, 403, "userRateLimitExceeded", "0");
++  assert_folder ("home/limited-403", "");
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 3);
++
++  /* Without a Retry-After header it backs off by itself. */
++  mock_fail (1, 1, 429, "rateLimitExceeded", NULL);
++  assert_folder ("home/limited-page", "l1=one, l2=two, l3=three");
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 3);
++
++  /* Too long to keep the caller waiting */
++  mock_fail (0, 100, 429, "rateLimitExceeded", "3600");
++  assert_folder_error ("home/limited-long", G_IO_ERROR_BUSY);
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 1);
++
++  /* Any other 403 is final. */
++  mock_fail (0, 100, 403, "insufficientFilePermissions", NULL);
++  assert_folder_error ("home/forbidden", G_IO_ERROR_PERMISSION_DENIED);
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 1);
++}
++
++static void
++test_server_error (void)
++{
++  mock_reset ();
++  assert_query_error ("home/unavailable/nothing", G_IO_ERROR_NOT_FOUND);
++
++  /* It gives up in the end, and does not cache the failure. */
++  mock_fail (0, 100, 503, "backendError", "0");
++  assert_folder_error ("home/unavailable", G_IO_ERROR_FAILED);
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 5);
++
++  mock_fail (0, 2, 503, "backendError", "0");
++  assert_folder ("home/unavailable", "");
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 3);
++}
++
++static void
++test_google_docs (void)
++{
++  const char *ids[] = { "doc", "sheet", "slides" };
++
++  mock_reset ();
++  assert_folder ("home/office", "doc=Letter, sheet=Budget, slides=Talk");
++
++  for (guint i = 0; i < G_N_ELEMENTS (ids); i++)
++    {
++      g_autofree char *path = g_strconcat ("home/office/", ids[i], NULL);
++      g_autofree char *link = g_strconcat ("https://docs.google.com/", ids[i], NULL);
++      g_autoptr (GFile) file = drive_file (path);
++      g_autoptr (GFileInfo) info = NULL;
++      g_autoptr (GFileInputStream) stream = NULL;
++      g_autoptr (GError) error = NULL;
++
++      info = g_file_query_info (file, "standard::*,access::*", G_FILE_QUERY_INFO_NONE, NULL, &error);
++      g_assert_no_error (error);
++      g_assert_cmpint (g_file_info_get_file_type (info), ==, G_FILE_TYPE_SHORTCUT);
++      g_assert_cmpstr (g_file_info_get_attribute_string (info, "standard::target-uri"), ==, link);
++      g_assert_false (g_file_info_get_attribute_boolean (info, "access::can-read"));
++
++      stream = g_file_read (file, NULL, &error);
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++      g_assert_nonnull (strstr (error->message, "Google Docs"));
++    }
++}
++
++static void
++test_download (void)
++{
++  g_autoptr (GFile) file = drive_file ("home/big");
++  g_autoptr (GFileInputStream) stream = NULL;
++  g_autoptr (GError) error = NULL;
++  g_autofree char *content = NULL;
++  char buffer[1000];
++  gsize size;
++
++  mock_reset ();
++
++  g_file_load_contents (file, NULL, &content, &size, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpmem (content, size, big_content, BIG_SIZE);
++
++  stream = g_file_read (file, NULL, &error);
++  g_assert_no_error (error);
++
++  g_seekable_seek (G_SEEKABLE (stream), 200 * 1000 + 7, G_SEEK_SET, NULL, &error);
++  g_assert_no_error (error);
++  g_input_stream_read_all (G_INPUT_STREAM (stream), buffer, sizeof buffer, &size, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpmem (buffer, size, big_content + 200 * 1000 + 7, sizeof buffer);
++
++  g_seekable_seek (G_SEEKABLE (stream), -10, G_SEEK_END, NULL, &error);
++  g_assert_no_error (error);
++  g_input_stream_read_all (G_INPUT_STREAM (stream), buffer, sizeof buffer, &size, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpmem (buffer, size, big_content + BIG_SIZE - 10, 10);
++
++  /* Nothing follows the end, and seeking back works from there. */
++  g_seekable_seek (G_SEEKABLE (stream), 0, G_SEEK_END, NULL, &error);
++  g_assert_no_error (error);
++  g_input_stream_read_all (G_INPUT_STREAM (stream), buffer, sizeof buffer, &size, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpuint (size, ==, 0);
++
++  g_seekable_seek (G_SEEKABLE (stream), 0, G_SEEK_SET, NULL, &error);
++  g_assert_no_error (error);
++  g_input_stream_read_all (G_INPUT_STREAM (stream), buffer, sizeof buffer, &size, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpmem (buffer, size, big_content, sizeof buffer);
++}
++
++static gboolean
++cancel_cb (gpointer cancellable)
++{
++  g_cancellable_cancel (cancellable);
++  return G_SOURCE_REMOVE;
++}
++
++/* An open file keeps its connection until it is read to the end or closed.
++ * That must not keep anything else on the mount waiting. */
++static void
++test_many_open_files (void)
++{
++  g_autoptr (GFile) file = drive_file ("home/big");
++  g_autoptr (GFile) idle = drive_file ("home/idle");
++  g_autoptr (GFileInfo) info = NULL;
++  g_autoptr (GCancellable) cancellable = g_cancellable_new ();
++  g_autoptr (GSource) timeout = g_timeout_source_new_seconds (30);
++  g_autoptr (GError) error = NULL;
++  GFileInputStream *streams[30]; /* more than the daemon has job threads */
++  char buffer[1000];
++  gsize size;
++
++  mock_reset ();
++
++  /* Fail instead of waiting for ever. The main thread is blocked, so the
++   * mocks' thread runs the timeout. */
++  g_source_set_callback (timeout, cancel_cb, cancellable, NULL);
++  g_source_attach (timeout, server.context);
++
++  for (guint i = 0; i < G_N_ELEMENTS (streams); i++)
++    {
++      streams[i] = g_file_read (file, cancellable, &error);
++      g_assert_no_error (error);
++    }
++
++  /* Neither the folder nor its listing is cached yet. */
++  info = g_file_query_info (idle, "standard::*", G_FILE_QUERY_INFO_NONE, cancellable, &error);
++  g_assert_no_error (error);
++  assert_folder ("home/idle", "");
++
++  /* A read after a seek needs a new connection. */
++  g_seekable_seek (G_SEEKABLE (streams[0]), 1000, G_SEEK_SET, cancellable, &error);
++  g_assert_no_error (error);
++  g_input_stream_read_all (G_INPUT_STREAM (streams[0]), buffer, sizeof buffer, &size, cancellable, &error);
++  g_assert_no_error (error);
++  g_assert_cmpmem (buffer, size, big_content + 1000, sizeof buffer);
++
++  for (guint i = 0; i < G_N_ELEMENTS (streams); i++)
++    {
++      g_input_stream_close (G_INPUT_STREAM (streams[i]), cancellable, &error);
++      g_assert_no_error (error);
++      g_object_unref (streams[i]);
++    }
++
++  g_source_destroy (timeout);
++}
++
++static void
++test_read_only (void)
++{
++  g_autoptr (GFile) file = drive_file ("home/twins/twin-a");
++  g_autoptr (GFile) folder = drive_file ("home/new");
++  g_autoptr (GFile) renamed = NULL;
++  g_autoptr (GError) error = NULL;
++
++  mock_reset ();
++
++  g_file_replace_contents (file, "x", 1, NULL, FALSE, G_FILE_CREATE_NONE, NULL, NULL, &error);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++  g_clear_error (&error);
++  g_file_make_directory (folder, NULL, &error);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++  g_clear_error (&error);
++  renamed = g_file_set_display_name (file, "x", NULL, &error);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++  g_clear_error (&error);
++  g_file_trash (file, NULL, &error);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++  g_clear_error (&error);
++  g_file_delete (file, NULL, &error);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++}
++
++/* Last: the daemons ran with debug output on. */
++static void
++test_no_token_in_log (gconstpointer log_path)
++{
++  g_autofree char *log = NULL;
++  g_autoptr (GError) error = NULL;
++
++  g_file_get_contents (log_path, &log, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_nonnull (strstr (log, "GET /drive/v3/files"));
++  g_assert_null (strstr (log, FIRST_TOKEN));
++  g_assert_null (strstr (log, SECOND_TOKEN));
++  g_assert_null (strstr (log, "Bearer"));
++}
++
++static void
++remove_dir (const char *path)
++{
++  g_autoptr (GDir) dir = g_dir_open (path, 0, NULL);
++  const char *name;
++
++  while (dir != NULL && (name = g_dir_read_name (dir)) != NULL)
++    {
++      g_autofree char *child = g_build_filename (path, name, NULL);
++
++      if (g_file_test (child, G_FILE_TEST_IS_DIR) && !g_file_test (child, G_FILE_TEST_IS_SYMLINK))
++        remove_dir (child);
++      else
++        g_unlink (child);
++    }
++
++  g_rmdir (path);
++}
++
++static void
++mount_cb (GObject      *source,
++          GAsyncResult *result,
++          gpointer      loop)
++{
++  g_autoptr (GError) error = NULL;
++
++  g_file_mount_enclosing_volume_finish (G_FILE (source), result, &error);
++  g_assert_no_error (error);
++  g_main_loop_quit (loop);
++}
++
++static void
++wait_for_gvfsd (void)
++{
++  g_autoptr (GDBusConnection) bus = NULL;
++  g_autoptr (GError) error = NULL;
++
++  bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
++  g_assert_no_error (error);
++
++  for (guint i = 0; i < 1000; i++)
++    {
++      g_autoptr (GVariant) reply = NULL;
++      gboolean has_owner;
++
++      reply = g_dbus_connection_call_sync (bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++                                           "org.freedesktop.DBus", "NameHasOwner",
++                                           g_variant_new ("(s)", "org.gtk.vfs.Daemon"),
++                                           G_VARIANT_TYPE ("(b)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
++      g_assert_no_error (error);
++      g_variant_get (reply, "(b)", &has_owner);
++      if (has_owner)
++        return;
++      g_usleep (10 * 1000);
++    }
++
++  g_error ("gvfsd did not start");
++}
++
++int
++main (int   argc,
++      char *argv[])
++{
++  g_autofree char *dir = NULL;
++  g_autofree char *log_path = NULL;
++  g_autofree char *mount_path = NULL;
++  g_autofree char *mount_text = NULL;
++  g_autofree char *daemon = NULL;
++  g_autofree char *exec = NULL;
++  GTestDBus *dbus;
++  g_autoptr (GSubprocessLauncher) launcher = NULL;
++  g_autoptr (GSubprocess) gvfsd = NULL;
++  g_autoptr (GMainLoop) loop = NULL;
++  g_autoptr (GFile) root = NULL;
++  g_autoptr (GError) error = NULL;
++  int result;
++
++  /* Keep the user's own files and session out of it. */
++  dir = g_dir_make_tmp ("gvfs-google-drive-XXXXXX", &error);
++  g_assert_no_error (error);
++  g_setenv ("HOME", dir, TRUE);
++  g_setenv ("XDG_CACHE_HOME", dir, TRUE);
++  g_setenv ("XDG_CONFIG_HOME", dir, TRUE);
++  g_setenv ("XDG_DATA_HOME", dir, TRUE);
++  g_setenv ("XDG_RUNTIME_DIR", dir, TRUE);
++  g_setenv ("LC_ALL", "C.UTF-8", TRUE);
++  g_test_init (&argc, &argv, NULL);
++  g_assert_cmpint (argc, ==, 3);
++
++  big_content = g_malloc (BIG_SIZE);
++  for (guint i = 0; i < BIG_SIZE; i++)
++    big_content[i] = (i * 7 + i / 251) & 0xff;
++
++  dbus = g_test_dbus_new (G_TEST_DBUS_NONE);
++  g_test_dbus_up (dbus);
++
++  mock_reset ();
++  server.context = g_main_context_new ();
++  server.loop = g_main_loop_new (server.context, FALSE);
++  server.thread = g_thread_new ("mocks", server_thread, (gpointer) g_test_dbus_get_bus_address (dbus));
++  g_mutex_lock (&server.mutex);
++  while (server.api_url == NULL)
++    g_cond_wait (&server.cond, &server.mutex);
++  g_mutex_unlock (&server.mutex);
++
++  /* A gvfsd that knows this one backend */
++  log_path = g_build_filename (dir, "gvfsd.log", NULL);
++  mount_path = g_build_filename (dir, "google-drive.mount", NULL);
++  daemon = g_canonicalize_filename (argv[2], NULL);
++  exec = g_shell_quote (daemon);
++  mount_text = g_strdup_printf ("[Mount]\nType=google-drive\nExec=%s\nAutoMount=false\n", exec);
++  g_file_set_contents (mount_path, mount_text, -1, &error);
++  g_assert_no_error (error);
++
++  launcher = g_subprocess_launcher_new (G_SUBPROCESS_FLAGS_STDERR_MERGE);
++  g_subprocess_launcher_set_stdout_file_path (launcher, log_path);
++  g_subprocess_launcher_setenv (launcher, "GVFS_MOUNTABLE_DIR", dir, TRUE);
++  g_subprocess_launcher_setenv (launcher, "GVFS_DEBUG", "1", TRUE);
++  g_subprocess_launcher_setenv (launcher, "G_MESSAGES_DEBUG", "all", TRUE);
++  g_subprocess_launcher_setenv (launcher, "GOOGLE_DRIVE_TEST_API_URL", server.api_url, TRUE);
++  gvfsd = g_subprocess_launcher_spawn (launcher, &error, argv[1], "--no-fuse", NULL);
++  g_assert_no_error (error);
++  wait_for_gvfsd ();
++
++  loop = g_main_loop_new (NULL, FALSE);
++  root = drive_file ("");
++  g_file_mount_enclosing_volume (root, G_MOUNT_MOUNT_NONE, NULL, NULL, mount_cb, loop);
++  g_main_loop_run (loop);
++
++  g_test_add_func ("/google-drive/mount", test_mount);
++  g_test_add_func ("/google-drive/info", test_info);
++  g_test_add_func ("/google-drive/not-found", test_not_found);
++  g_test_add_func ("/google-drive/paging", test_paging);
++  g_test_add_func ("/google-drive/duplicate-names", test_duplicate_names);
++  g_test_add_func ("/google-drive/shared-with-me", test_shared_with_me);
++  g_test_add_func ("/google-drive/expired-token", test_expired_token);
++  g_test_add_func ("/google-drive/expired-token-and-errors", test_expired_token_and_errors);
++  g_test_add_func ("/google-drive/revoked-token", test_revoked_token);
++  g_test_add_func ("/google-drive/rate-limit", test_rate_limit);
++  g_test_add_func ("/google-drive/server-error", test_server_error);
++  g_test_add_func ("/google-drive/google-docs", test_google_docs);
++  g_test_add_func ("/google-drive/download", test_download);
++  g_test_add_func ("/google-drive/many-open-files", test_many_open_files);
++  g_test_add_func ("/google-drive/read-only", test_read_only);
++  g_test_add_data_func ("/google-drive/no-token-in-log", log_path, test_no_token_in_log);
++
++  result = g_test_run ();
++
++  g_subprocess_send_signal (gvfsd, SIGTERM);
++  g_main_loop_quit (server.loop);
++  g_thread_join (server.thread);
++  /* The bus is not freed: that waits for its last connection to go away, and
++   * GDaemonVfs keeps one. */
++  g_test_dbus_stop (dbus);
++  g_subprocess_wait (gvfsd, NULL, NULL);
++  remove_dir (dir);
++
++  return result;
++}
+diff --git a/test/unit/meson.build b/test/unit/meson.build
+index 771a047..c27cbdf 100644
+--- a/test/unit/meson.build
++++ b/test/unit/meson.build
+@@ -14,4 +14,27 @@ foreach test: tests
+     include_directories: top_inc,
+     dependencies: deps,
+   )
+-endforeach
+\ No newline at end of file
++endforeach
++
++if enable_google_drive
++  google_drive_test = executable(
++    'google-drive',
++    'google-drive.c',
++    include_directories: top_inc,
++    dependencies: [gio_dep, goa_dep, libsoup_dep],
++  )
++
++  test(
++    'google-drive',
++    google_drive_test,
++    args: [gvfsd, gvfsd_google_drive_test],
++    depends: libgvfsdbus,
++    env: {
++      'GIO_EXTRA_MODULES': meson.project_build_root() / 'client',
++      'GIO_USE_VFS': 'gvfs',
++      'GIO_USE_PROXY_RESOLVER': 'dummy',
++      'GSETTINGS_BACKEND': 'memory',
++    },
++    timeout: 120,
++  )
++endif
