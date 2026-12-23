@@ -1,4 +1,4 @@
-From 2f7b8b78eb053a36706e92b6de929980ba090793 Mon Sep 17 00:00:00 2001
+From d016297a74ac3ac91d146dea24d71b553ed260f7 Mon Sep 17 00:00:00 2001
 From: hive-lite <hive-lite@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:57:54 +0000
 Subject: [PATCH] discovery: Find an address's services
@@ -30,11 +30,11 @@ Exit: drop it when GOA has its own discovery from an address.
 
 Assisted-by: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/goabackend/goadiscovery.c   | 1233 ++++++++++++++++++++++++++++
+ src/goabackend/goadiscovery.c   | 1233 ++++++++++++++++++++++++++
  src/goabackend/goadiscovery.h   |  118 +++
  src/goabackend/meson.build      |   12 +
- src/goabackend/test-discovery.c | 1332 +++++++++++++++++++++++++++++++
- 4 files changed, 2695 insertions(+)
+ src/goabackend/test-discovery.c | 1466 +++++++++++++++++++++++++++++++
+ 4 files changed, 2829 insertions(+)
  create mode 100644 src/goabackend/goadiscovery.c
  create mode 100644 src/goabackend/goadiscovery.h
  create mode 100644 src/goabackend/test-discovery.c
@@ -1434,10 +1434,10 @@ index 4da2160..d33e1f2 100644
    version: goa_version,
 diff --git a/src/goabackend/test-discovery.c b/src/goabackend/test-discovery.c
 new file mode 100644
-index 0000000..4ac20c8
+index 0000000..0150538
 --- /dev/null
 +++ b/src/goabackend/test-discovery.c
-@@ -0,0 +1,1332 @@
+@@ -0,0 +1,1466 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -1767,7 +1767,8 @@ index 0000000..4ac20c8
 +  else if (SOUP_STATUS_IS_REDIRECTION (answer->status))
 +    {
 +      soup_server_message_set_status (msg, answer->status, NULL);
-+      soup_message_headers_replace (soup_server_message_get_response_headers (msg), "Location", answer->content_type);
++      if (answer->content_type != NULL)
++        soup_message_headers_replace (soup_server_message_get_response_headers (msg), "Location", answer->content_type);
 +    }
 +  else
 +    {
@@ -2045,14 +2046,26 @@ index 0000000..4ac20c8
 +    "alice@127.0.0.1", "alice@[::1]", "alice@example.org/x", "alice@evil.net#.example.org",
 +    "alice@a..org", "alice@-a.org", "al ice@example.org", "alice@example.org\n<b@example.org>"
 +  };
++  g_autofree char *label = g_strnfill (64, 'a');
++  g_autofree char *long_label = g_strdup_printf ("alice@%s.org", label);
++  g_autofree char *long_name = g_strdup_printf ("alice@%s.%s.%s.%s.org", label + 1, label + 1, label + 1, label + 1);
++  const char *too_long[] = { long_label, long_name };
 +  g_autoptr(GoaDiscovery) discovery = NULL;
 +  g_autoptr(GoaDiscovery) idn = NULL;
++  g_autoptr(GoaDiscovery) rooted = NULL;
 +
 +  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
 +    {
 +      g_autoptr(GError) error = NULL;
 +
 +      g_assert_null (goa_discover (f->session, G_RESOLVER (f->resolver), invalid[i], NULL, &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++    }
++  for (gsize i = 0; i < G_N_ELEMENTS (too_long); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      g_assert_null (goa_discover (f->session, G_RESOLVER (f->resolver), too_long[i], NULL, &error));
 +      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
 +    }
 +  g_assert_cmpstr (f->requests->str, ==, "");
@@ -2063,6 +2076,9 @@ index 0000000..4ac20c8
 +
 +  idn = discover (f, "alice@bücher.example.org");
 +  g_assert_cmpstr (idn->domain, ==, "xn--bcher-kva.example.org");
++
++  rooted = discover (f, "alice@example.org.");
++  g_assert_cmpstr (rooted->domain, ==, "example.org");
 +}
 +
 +static void
@@ -2155,6 +2171,32 @@ index 0000000..4ac20c8
 +  g_assert_null (discovery->matrix->user_id);
 +}
 +
++/* Only "not there" leads to the unstable path, and without either the
++ * homeserver has no OAuth 2.0 sign-in.
++ */
++static void
++test_matrix_no_metadata (Fixture       *f,
++                         gconstpointer  data)
++{
++  answer (f, MATRIX_CLIENT, 200, JSON, matrix_client);
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_null (discovery->matrix);
++    g_assert_error (discovery->errors[GOA_DISCOVERY_SERVICE_MATRIX], G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++    g_assert_true (was_asked (f, "matrix.example.org" AUTH_UNSTABLE));
++  }
++
++  answer (f, "matrix.example.org" AUTH_METADATA, 500, JSON, "{}");
++  answer (f, "matrix.example.org" AUTH_UNSTABLE, 200, JSON, auth_metadata);
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_null (discovery->matrix);
++    g_assert_error (discovery->errors[GOA_DISCOVERY_SERVICE_MATRIX], G_IO_ERROR, G_IO_ERROR_FAILED);
++  }
++}
++
 +/* The .well-known may name a host elsewhere, but only that one. */
 +static void
 +test_matrix_hosted (Fixture       *f,
@@ -2185,7 +2227,9 @@ index 0000000..4ac20c8
 +    "\"http://matrix.example.org\"", "\"file:///etc/passwd\"", "\"https://127.0.0.1\"", "\"https://127.1\"",
 +    "\"https://[::1]\"", "\"https://localhost\"", "\"https://a.localhost\"", "\"https://router\"",
 +    "\"https://example.org@evil.net\"", "\"https://u:p@matrix.example.org\"",
-+    "\"https://matrix.example.org#x\"", "\"https://matrix.example.org\\\\@evil.net\"", "\"\"", "7", "null", "{}"
++    "\"https://matrix.example.org#x\"", "\"https://matrix.example.org\\\\@evil.net\"",
++    "\"https://matrix.example.org/\\\\x\"", "\"https://matrix.example.org/a b\"", "\"https://matrix.example.org/\\tx\"",
++    "\"\"", "7", "null", "{}"
 +  };
 +  const char *issuers[] = {
 +    "{\"issuer\": \"http://auth.example.org/\"}", "{\"issuer\": \"https://notexample.org/\"}",
@@ -2236,7 +2280,7 @@ index 0000000..4ac20c8
 +  const char *refused[] = {
 +    "https://www.example.org/client", "https://evil.net/client", "http://example.org/client",
 +    "//evil.net/client", "https://example.org:8443/client", "https://u@example.org/client", "file:///etc/passwd",
-+    "http://example.org:443/client"
++    "http://example.org:443/client", "https://[", NULL /* no Location */
 +  };
 +
 +  publish_matrix (f);
@@ -2424,6 +2468,63 @@ index 0000000..4ac20c8
 +  }
 +}
 +
++/* Runs in a process whose GnuTLS has no TLS 1.3. The document, its type and
++ * its digest are all right, so only the TLS version can refuse it.
++ */
++static void
++test_pacc_old_tls_subprocess (Fixture       *f,
++                              gconstpointer  data)
++{
++  g_autoptr(SoupMessage) msg = soup_message_new (SOUP_METHOD_GET, "https://" PACC);
++  g_autoptr(GBytes) bytes = NULL;
++  g_autoptr(GError) error = NULL;
++
++  publish_matrix (f);
++  publish_pacc (f, pacc);
++
++  /* The servers do answer, over TLS 1.2. */
++  bytes = soup_session_send_and_read (f->session, msg, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpuint (soup_message_get_status (msg), ==, SOUP_STATUS_OK);
++  g_assert_cmpint (soup_message_get_tls_protocol_version (msg), ==, G_TLS_PROTOCOL_VERSION_TLS_1_2);
++
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_null (discovery->mail);
++    g_assert_null (discovery->calendar);
++    g_assert_null (discovery->contacts);
++    assert_refused (discovery, MAIL);
++    assert_refused (discovery, CALENDAR);
++    assert_refused (discovery, CONTACTS);
++    /* only PACC asks for TLS 1.3 */
++    g_assert_nonnull (discovery->matrix);
++  }
++
++  answer (f, AUTOCONFIG, 200, XML, autoconfig);
++  {
++    g_autoptr(GoaDiscovery) discovery = discover (f, "alice@example.org");
++
++    g_assert_nonnull (discovery->mail);
++    g_assert_cmpint (discovery->mail->source, ==, GOA_DISCOVERY_SOURCE_AUTOCONFIG);
++    assert_no_errors (discovery);
++  }
++}
++
++/* GIO has no API for the TLS versions of a connection. glib-networking's
++ * GnuTLS backend reads them from the environment, once for the process.
++ */
++static void
++test_pacc_old_tls (void)
++{
++  g_auto(GStrv) envp = g_environ_setenv (g_get_environ (), "G_TLS_GNUTLS_PRIORITY",
++                                         "NORMAL:-VERS-ALL:+VERS-TLS1.2", TRUE);
++
++  g_test_trap_subprocess_with_envp ("/discovery/pacc/old-tls/subprocess", (const char * const *) envp,
++                                    0, G_TEST_SUBPROCESS_DEFAULT);
++  g_test_trap_assert_passed ();
++}
++
 +/* ---------------------------------------------------------------------------------------------------- */
 +/* Autoconfig */
 +
@@ -2477,6 +2578,17 @@ index 0000000..4ac20c8
 +  struct { const char *document; int code; } cases[] = {
 +    /* no TLS */
 +    { XML_CONFIG (XML_IMAP ("imap.example.org", "plain") XML_SMTP ("smtp.example.org"), ""), G_IO_ERROR_PERMISSION_DENIED },
++    { XML_CONFIG ("<incomingServer type=\"imap\"><hostname>imap.example.org</hostname><port>993</port></incomingServer>"
++                  XML_SMTP ("smtp.example.org"), ""), G_IO_ERROR_PERMISSION_DENIED },
++    { XML_CONFIG ("<incomingServer type=\"jmap\"><url>http://jmap.example.org/</url></incomingServer>", ""),
++      G_IO_ERROR_PERMISSION_DENIED },
++    /* no port, or not one */
++    { XML_CONFIG ("<incomingServer type=\"imap\"><hostname>imap.example.org</hostname>"
++                  "<socketType>SSL</socketType></incomingServer>" XML_SMTP ("smtp.example.org"), ""),
++      G_IO_ERROR_INVALID_DATA },
++    { XML_CONFIG ("<incomingServer type=\"imap\"><hostname>imap.example.org</hostname><port>65536</port>"
++                  "<socketType>SSL</socketType></incomingServer>" XML_SMTP ("smtp.example.org"), ""),
++      G_IO_ERROR_INVALID_DATA },
 +    { XML_CONFIG (XML_IMAP ("10.0.0.1", "SSL") XML_SMTP ("smtp.example.org"), ""), G_IO_ERROR_PERMISSION_DENIED },
 +    { XML_CONFIG (XML_IMAP ("imap.example.org", "SSL") XML_SMTP ("smtp.example.org"),
 +                  "<oAuth2><issuer>http://login.example.org</issuer></oAuth2>"), G_IO_ERROR_PERMISSION_DENIED },
@@ -2568,6 +2680,24 @@ index 0000000..4ac20c8
 +  assert_refused (discovery, CALENDAR);
 +  g_assert_cmpstr (discovery->contacts->url, ==, "https://dav.example.org/.well-known/carddav");
 +  g_assert_no_error (discovery->errors[GOA_DISCOVERY_SERVICE_CONTACTS]);
++}
++
++/* The TXT record beside the SRV record gives a path, never another host. */
++static void
++test_srv_path_refusals (Fixture       *f,
++                        gconstpointer  data)
++{
++  g_autoptr(GoaDiscovery) discovery = NULL;
++
++  add_srv (f, "_caldavs._tcp.example.org", "dav.example.org", 443, 0);
++  add_txt (f, "_caldavs._tcp.example.org", "path=.evil.net/", "path=@evil.net/");
++  add_srv (f, "_carddavs._tcp.example.org", "dav.example.org", 0, 0);
++  discovery = discover (f, "alice@example.org");
++
++  g_assert_cmpstr (discovery->calendar->url, ==, "https://dav.example.org/.well-known/caldav");
++  /* no port */
++  g_assert_null (discovery->contacts);
++  assert_refused (discovery, CONTACTS);
 +}
 +
 +/* Each service goes to the first source that has it. */
@@ -2750,17 +2880,21 @@ index 0000000..4ac20c8
 +  ADD ("no-such-hosts", test_no_such_hosts);
 +  ADD ("everything", test_everything);
 +  ADD ("matrix/unstable-path", test_matrix_unstable_path);
++  ADD ("matrix/no-metadata", test_matrix_no_metadata);
 +  ADD ("matrix/hosted", test_matrix_hosted);
 +  ADD ("matrix/refusals", test_matrix_refusals);
 +  ADD ("redirects", test_redirects);
 +  ADD ("pacc/digest", test_pacc_digest);
 +  ADD ("pacc/refusals", test_pacc_refusals);
++  g_test_add_func ("/discovery/pacc/old-tls", test_pacc_old_tls);
++  ADD ("pacc/old-tls/subprocess", test_pacc_old_tls_subprocess);
 +  ADD ("autoconfig/host", test_autoconfig);
 +  ADD ("autoconfig/well-known", test_autoconfig_well_known);
 +  ADD ("autoconfig/refusals", test_autoconfig_refusals);
 +  ADD ("too-large", test_too_large);
 +  ADD ("srv/lookup", test_srv);
 +  ADD ("srv/refusals", test_srv_refusals);
++  ADD ("srv/path-refusals", test_srv_path_refusals);
 +  ADD ("sources-fill-gaps", test_sources_fill_gaps);
 +  ADD ("nextcloud/not-found", test_nextcloud_not_found);
 +  ADD ("nextcloud/issuer-is-a-hint", test_issuer_is_a_hint);
