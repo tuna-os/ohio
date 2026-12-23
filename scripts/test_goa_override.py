@@ -100,6 +100,14 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         build_depends = element.split("\nbuild-depends:\n")[1].split("\ndepends:\n")[0]
         self.assertIn("- gnome-build-meta.bst:sdk/glib-networking.bst\n", build_depends)
 
+    def test_removing_a_nextcloud_account_deletes_its_app_password(self) -> None:
+        # Login Flow v2's app password stayed valid on the server (#358). The
+        # patch carries its own goa-daemon test against a fake server.
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn('+#define APP_PASSWORD_PATH        "/ocs/v2.php/core/apppassword"\n', text)
+        self.assertRegex(text, r"\n\+  provider_class->remove_account += remove_account;\n")
+        self.assertIn("+++ b/src/daemon/test-nextcloud-remove.py\n", text)
+
 
 if __name__ == "__main__":
     unittest.main()

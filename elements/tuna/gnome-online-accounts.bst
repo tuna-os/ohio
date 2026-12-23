@@ -23,7 +23,10 @@
 # - 0009 refreshes a short-lived token near its end rather than on every
 #   GetAccessToken: MAS's tokens last five minutes, as long as the old
 #   refresh margin.
-# - 0010 adds a library that finds the Matrix, mail, calendar, contacts and
+# - 0010 deletes a Nextcloud account's app password on the server when the
+#   account is removed (#358). It needs 0003 and no other patch. Written
+#   here, not in the fork yet: add it to tuna/3.58 before the next export.
+# - 0011 adds a library that finds the Matrix, mail, calendar, contacts and
 #   Nextcloud services of one address (tuna-desktop
 #   docs/design/accounts-sso.md, #1692). Nothing calls it yet. Written here
 #   (#357): add it to the fork before the next export, or that drops it.
@@ -49,7 +52,7 @@ sources:
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
 - gnome-build-meta.bst:sdk/gi-docgen.bst
-# GIO's TLS backend, for the fake https servers of 0010's test.
+# GIO's TLS backend, for the fake https servers of 0011's test.
 - gnome-build-meta.bst:sdk/glib-networking.bst
 - gnome-build-meta.bst:sdk/gobject-introspection.bst
 - gnome-build-meta.bst:sdk/vala.bst
