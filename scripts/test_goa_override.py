@@ -109,8 +109,8 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn("+++ b/src/daemon/test-nextcloud-remove.py\n", text)
 
     def test_the_mail_oauth_protocol_half_is_carried_but_not_shipped(self) -> None:
-        # draft-ietf-mailmaint-oauth-public (#359). Until the provider lands,
-        # the module is compiled into its own test only.
+        # draft-ietf-mailmaint-oauth-public (#359). On its own, the module is
+        # compiled into its test only.
         patch = next(PATCHES.glob("0011-*.patch")).read_text()
         for name in ("goamailoauth.c", "goamailoauth.h", "test-mail-oauth.c"):
             self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
@@ -118,12 +118,37 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertNotRegex(patch, r"(?m)^\+  'goamailoauth\.c',$")
         self.assertIn("# - 0011 ", ELEMENT.read_text())
 
+    def test_the_mail_oauth_provider_is_carried_but_off(self) -> None:
+        # It touches sign-in, and evolution-data-server does not know its
+        # type yet, so turning it on is a decision of its own (#359).
+        patch = next(PATCHES.glob("0013-*.patch")).read_text()
+        self.assertIn("+++ b/src/goabackend/goamailoauthprovider.c\n", patch)
+        self.assertIn("+++ b/src/daemon/test-mail-oauth-daemon.py\n", patch)
+        self.assertRegex(patch, r"(?m)^\+option\('mail_oauth', type: 'boolean', value: false,")
+        self.assertRegex(
+            patch,
+            r"(?m)^\+if enable_mail_oauth\n"
+            r"\+  libgoa_backend_sources \+= files\('goamailoauth\.c', 'goamailoauthprovider\.c'\)\n"
+            r"\+endif$",
+        )
+        element = ELEMENT.read_text()
+        self.assertIn("# - 0013 ", element)
+        self.assertNotIn("-Dmail_oauth", element)
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth$")
+        self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth mail-oauth-daemon$")
+        # The image's options leave the provider out; the test build has it.
+        self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
+        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true$')
+        # Meson calls a skipped daemon test a success; CI has the tools for it.
+        self.assertIn('"result": "SKIP"', script)
         self.assertIn("--fuzz=0", script)
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         self.assertIn("run: scripts/goa-provider-test.sh\n", workflow)
+        job = workflow.split("\n  goa-providers:\n")[1]
+        for package in ("dbus-daemon", "gnome-keyring", "libglib2.0-bin"):
+            self.assertRegex(job, rf"\s{re.escape(package)}\s")
         self.assertIn(
             "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"
             "|scripts/goa-provider-test.sh) goa=true",
