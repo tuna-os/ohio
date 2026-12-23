@@ -1,0 +1,682 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Wed, 23 Dec 2026 02:00:00 +0000
+Subject: [PATCH] system: Offer Tuna Remote on the Remote Desktop page
+
+Add a "Remote Support (Tuna Remote)" row, in its own group, to the
+Desktop Sharing page (tuna-os/ohio#341):
+
+- the group is hidden in the template and shown only while
+  org.tunaos.Remote.desktop resolves through GIO, which covers a host
+  install and an exported Flatpak; GAppInfoMonitor triggers a new lookup;
+- activating the row launches that desktop entry through GIO with the
+  display's launch context. A failure is logged and shown as a toast.
+
+The lookup and launch live in tuna-remote-launcher.c, which needs no
+display; tests/system/test-tuna-remote-launcher.c covers it with a fixture
+desktop entry. The sharing and remote login controls are unchanged.
+
+Settings 51.1 shows the Remote Desktop page only while the Desktop Sharing
+page is visible, that is, when the remote desktop schemas are installed and
+org.gnome.Mutter.RemoteDesktop is on the session bus. This patch leaves
+that as it is, so the row is out of reach wherever the page is hidden.
+
+Upstream-Status: Inappropriate [launcher for a TunaOS app]
+
+Drop when Ohio stops offering Tuna Remote from Settings, or when Tuna
+Desktop has its own Settings app.
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ panels/system/meson.build                          |   1 +
+ .../remote-desktop/cc-desktop-sharing-page.blp     |  18 ++
+ .../remote-desktop/cc-desktop-sharing-page.c       |  33 +++
+ .../system/remote-desktop/tuna-remote-launcher.c   | 161 ++++++++++++
+ .../system/remote-desktop/tuna-remote-launcher.h   |  35 +++
+ tests/meson.build                                  |   1 +
+ tests/system/meson.build                           |  11 +
+ tests/system/test-tuna-remote-launcher.c           | 271 +++++++++++++++++++++
+ 8 files changed, 531 insertions(+)
+ create mode 100644 panels/system/remote-desktop/tuna-remote-launcher.c
+ create mode 100644 panels/system/remote-desktop/tuna-remote-launcher.h
+ create mode 100644 tests/system/meson.build
+ create mode 100644 tests/system/test-tuna-remote-launcher.c
+
+diff --git a/panels/system/meson.build b/panels/system/meson.build
+index 1282449..34c16e6 100644
+--- a/panels/system/meson.build
++++ b/panels/system/meson.build
+@@ -56,6 +56,7 @@ sources = files(
+   'remote-desktop/cc-remote-desktop-page.c',
+   'remote-desktop/cc-remote-login-page.c',
+   'remote-desktop/cc-tls-certificate.c',
++  'remote-desktop/tuna-remote-launcher.c',
+   'secure-shell/cc-secure-shell.c',
+   'secure-shell/cc-secure-shell-page.c',
+   'users/cc-add-user-dialog.c',
+diff --git a/panels/system/remote-desktop/cc-desktop-sharing-page.blp b/panels/system/remote-desktop/cc-desktop-sharing-page.blp
+index 162048e..e7b9021 100644
+--- a/panels/system/remote-desktop/cc-desktop-sharing-page.blp
++++ b/panels/system/remote-desktop/cc-desktop-sharing-page.blp
+@@ -132,6 +132,24 @@ template $CcDesktopSharingPage: Adw.Bin {
+             activated => $on_verify_encryption_button_row_activated(template);
+           }
+         }
++
++        Adw.PreferencesGroup tuna_remote_group {
++          visible: false;
++
++          Adw.ActionRow tuna_remote_row {
++            title: _("Remote _Support (Tuna Remote)");
++            subtitle: _("Open the Tuna Remote app");
++            use-underline: true;
++            activatable: true;
++            activated => $on_tuna_remote_row_activated(template);
++
++            [suffix]
++            Image {
++              icon-name: "adw-external-link-symbolic";
++              accessible-role: presentation;
++            }
++          }
++        }
+       }
+     };
+   }
+diff --git a/panels/system/remote-desktop/cc-desktop-sharing-page.c b/panels/system/remote-desktop/cc-desktop-sharing-page.c
+index 3d62cc1..3071325 100644
+--- a/panels/system/remote-desktop/cc-desktop-sharing-page.c
++++ b/panels/system/remote-desktop/cc-desktop-sharing-page.c
+@@ -28,6 +28,7 @@
+ #include "cc-password-utils.h"
+ #include "cc-systemd-service.h"
+ #include "cc-tls-certificate.h"
++#include "tuna-remote-launcher.h"
+ 
+ #ifdef HAVE_CONFIG_H
+ #include "config.h"
+@@ -70,6 +71,9 @@ struct _CcDesktopSharingPage {
+     GtkWidget *password_entry;
+     AdwButtonRow *generate_password_button_row;
+     AdwButtonRow *verify_encryption_button_row;
++    GtkWidget *tuna_remote_group;
++
++    TunaRemoteLauncher *tuna_remote_launcher;
+ 
+     guint desktop_sharing_name_watch;
+     guint store_credentials_id;
+@@ -352,6 +356,31 @@ on_password_copy_clicked (CcDesktopSharingPage *self, GtkButton *button)
+     add_toast (self, _("Password copied to clipboard"));
+ }
+ 
++static void
++on_tuna_remote_row_activated (CcDesktopSharingPage *self)
++{
++    g_autoptr(GdkAppLaunchContext) context = NULL;
++
++    context = gdk_display_get_app_launch_context (gtk_widget_get_display (GTK_WIDGET (self)));
++    tuna_remote_launcher_launch (self->tuna_remote_launcher, G_APP_LAUNCH_CONTEXT (context));
++}
++
++static void
++on_tuna_remote_launch_failed (CcDesktopSharingPage *self)
++{
++    add_toast (self, _("Failed to open Tuna Remote"));
++}
++
++static void
++setup_tuna_remote (CcDesktopSharingPage *self)
++{
++    self->tuna_remote_launcher = tuna_remote_launcher_new ();
++    g_signal_connect_object (self->tuna_remote_launcher, "launch-failed", G_CALLBACK (on_tuna_remote_launch_failed),
++                             self, G_CONNECT_SWAPPED);
++    g_object_bind_property (self->tuna_remote_launcher, "available", self->tuna_remote_group, "visible",
++                            G_BINDING_SYNC_CREATE);
++}
++
+ static void
+ load_credentials (CcDesktopSharingPage *self)
+ {
+@@ -532,6 +561,7 @@ cc_desktop_sharing_page_dispose (GObject *object)
+ 
+     g_clear_object (&self->rdp_server);
+     g_clear_object (&self->rdp_settings);
++    g_clear_object (&self->tuna_remote_launcher);
+ 
+     G_OBJECT_CLASS (cc_desktop_sharing_page_parent_class)->dispose (object);
+ }
+@@ -559,6 +589,7 @@ cc_desktop_sharing_page_class_init (CcDesktopSharingPageClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcDesktopSharingPage, password_entry);
+     gtk_widget_class_bind_template_child (widget_class, CcDesktopSharingPage, generate_password_button_row);
+     gtk_widget_class_bind_template_child (widget_class, CcDesktopSharingPage, verify_encryption_button_row);
++    gtk_widget_class_bind_template_child (widget_class, CcDesktopSharingPage, tuna_remote_group);
+ 
+     gtk_widget_class_bind_template_callback (widget_class, on_address_copy_clicked);
+     gtk_widget_class_bind_template_callback (widget_class, on_port_copy_clicked);
+@@ -566,6 +597,7 @@ cc_desktop_sharing_page_class_init (CcDesktopSharingPageClass *klass)
+     gtk_widget_class_bind_template_callback (widget_class, on_password_copy_clicked);
+     gtk_widget_class_bind_template_callback (widget_class, on_generate_password_button_row_activated);
+     gtk_widget_class_bind_template_callback (widget_class, on_verify_encryption_button_row_activated);
++    gtk_widget_class_bind_template_callback (widget_class, on_tuna_remote_row_activated);
+     gtk_widget_class_bind_template_callback (widget_class, unlock_gnome_keyring);
+ }
+ 
+@@ -638,6 +670,7 @@ cc_desktop_sharing_page_init (CcDesktopSharingPage *self)
+     gtk_widget_init_template (GTK_WIDGET (self));
+ 
+     self->cancellable = g_cancellable_new ();
++    setup_tuna_remote (self);
+     check_desktop_sharing_available (self);
+     connect_to_remote_desktop_rdp_server (self);
+ }
+diff --git a/panels/system/remote-desktop/tuna-remote-launcher.c b/panels/system/remote-desktop/tuna-remote-launcher.c
+new file mode 100644
+index 0000000..5592518
+--- /dev/null
++++ b/panels/system/remote-desktop/tuna-remote-launcher.c
+@@ -0,0 +1,161 @@
++/*
++ * Copyright 2026 TunaOS contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#undef G_LOG_DOMAIN
++#define G_LOG_DOMAIN "tuna-remote-launcher"
++
++#include "tuna-remote-launcher.h"
++
++#include <gio/gdesktopappinfo.h>
++
++/*
++ * Finds and launches Tuna Remote through its desktop entry, so a host install
++ * and an exported Flatpak work alike. "available" follows the entry as it is
++ * installed and removed; "launch-failed" is emitted when a launch fails.
++ */
++struct _TunaRemoteLauncher {
++    GObject parent_instance;
++
++    GAppInfoMonitor *monitor;
++    gboolean available;
++};
++
++G_DEFINE_FINAL_TYPE (TunaRemoteLauncher, tuna_remote_launcher, G_TYPE_OBJECT)
++
++enum {
++    PROP_0,
++    PROP_AVAILABLE,
++    N_PROPS,
++};
++
++enum {
++    LAUNCH_FAILED,
++    N_SIGNALS,
++};
++
++static GParamSpec *properties[N_PROPS];
++static guint signals[N_SIGNALS];
++
++static void
++update_available (TunaRemoteLauncher *self)
++{
++    g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new (TUNA_REMOTE_DESKTOP_ID);
++    gboolean available = info != NULL;
++
++    if (self->available == available)
++        return;
++
++    self->available = available;
++    g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_AVAILABLE]);
++}
++
++static void
++on_launched (GObject *source_object, GAsyncResult *result, gpointer user_data)
++{
++    g_autoptr(TunaRemoteLauncher) self = user_data;
++    g_autoptr(GError) error = NULL;
++
++    if (g_app_info_launch_uris_finish (G_APP_INFO (source_object), result, &error))
++        return;
++
++    g_warning ("Failed to launch %s: %s", TUNA_REMOTE_DESKTOP_ID, error->message);
++    g_signal_emit (self, signals[LAUNCH_FAILED], 0);
++}
++
++void
++tuna_remote_launcher_launch (TunaRemoteLauncher *self, GAppLaunchContext *context)
++{
++    g_autoptr(GDesktopAppInfo) info = NULL;
++
++    g_return_if_fail (TUNA_IS_REMOTE_LAUNCHER (self));
++
++    info = g_desktop_app_info_new (TUNA_REMOTE_DESKTOP_ID);
++    if (!info) {
++        g_warning ("Failed to launch %s: it is not installed", TUNA_REMOTE_DESKTOP_ID);
++        g_signal_emit (self, signals[LAUNCH_FAILED], 0);
++        return;
++    }
++
++    /* Unlike g_app_info_launch(), this also reports D-Bus activation errors */
++    g_app_info_launch_uris_async (G_APP_INFO (info), NULL, context, NULL, on_launched, g_object_ref (self));
++}
++
++gboolean
++tuna_remote_launcher_get_available (TunaRemoteLauncher *self)
++{
++    g_return_val_if_fail (TUNA_IS_REMOTE_LAUNCHER (self), FALSE);
++
++    return self->available;
++}
++
++static void
++tuna_remote_launcher_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
++{
++    TunaRemoteLauncher *self = TUNA_REMOTE_LAUNCHER (object);
++
++    switch (prop_id) {
++    case PROP_AVAILABLE:
++        g_value_set_boolean (value, self->available);
++        break;
++    default:
++        G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
++    }
++}
++
++static void
++tuna_remote_launcher_dispose (GObject *object)
++{
++    TunaRemoteLauncher *self = TUNA_REMOTE_LAUNCHER (object);
++
++    g_clear_object (&self->monitor);
++
++    G_OBJECT_CLASS (tuna_remote_launcher_parent_class)->dispose (object);
++}
++
++static void
++tuna_remote_launcher_class_init (TunaRemoteLauncherClass *klass)
++{
++    GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++    object_class->get_property = tuna_remote_launcher_get_property;
++    object_class->dispose = tuna_remote_launcher_dispose;
++
++    properties[PROP_AVAILABLE] =
++        g_param_spec_boolean ("available", NULL, NULL, FALSE, G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
++    g_object_class_install_properties (object_class, N_PROPS, properties);
++
++    signals[LAUNCH_FAILED] = g_signal_new ("launch-failed", G_TYPE_FROM_CLASS (klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
++                                           NULL, G_TYPE_NONE, 0);
++}
++
++static void
++tuna_remote_launcher_init (TunaRemoteLauncher *self)
++{
++    self->monitor = g_app_info_monitor_get ();
++    g_signal_connect_object (self->monitor, "changed", G_CALLBACK (update_available), self, G_CONNECT_SWAPPED);
++
++    /* The lookup also arms the monitor for the next change */
++    update_available (self);
++}
++
++TunaRemoteLauncher *
++tuna_remote_launcher_new (void)
++{
++    return g_object_new (TUNA_TYPE_REMOTE_LAUNCHER, NULL);
++}
+diff --git a/panels/system/remote-desktop/tuna-remote-launcher.h b/panels/system/remote-desktop/tuna-remote-launcher.h
+new file mode 100644
+index 0000000..cd94fe1
+--- /dev/null
++++ b/panels/system/remote-desktop/tuna-remote-launcher.h
+@@ -0,0 +1,35 @@
++/*
++ * Copyright 2026 TunaOS contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#pragma once
++
++#include <gio/gio.h>
++
++G_BEGIN_DECLS
++
++#define TUNA_REMOTE_DESKTOP_ID "org.tunaos.Remote.desktop"
++
++#define TUNA_TYPE_REMOTE_LAUNCHER (tuna_remote_launcher_get_type ())
++G_DECLARE_FINAL_TYPE (TunaRemoteLauncher, tuna_remote_launcher, TUNA, REMOTE_LAUNCHER, GObject)
++
++TunaRemoteLauncher *tuna_remote_launcher_new (void);
++gboolean tuna_remote_launcher_get_available (TunaRemoteLauncher *self);
++void tuna_remote_launcher_launch (TunaRemoteLauncher *self, GAppLaunchContext *context);
++
++G_END_DECLS
+diff --git a/tests/meson.build b/tests/meson.build
+index 66f79d8..baa4c8b 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -16,3 +16,4 @@ endif
+ 
+ subdir('printers')
+ subdir('keyboard')
++subdir('system')
+diff --git a/tests/system/meson.build b/tests/system/meson.build
+new file mode 100644
+index 0000000..4b36f8d
+--- /dev/null
++++ b/tests/system/meson.build
+@@ -0,0 +1,11 @@
++exe = executable(
++  'test-tuna-remote-launcher',
++  files(
++    'test-tuna-remote-launcher.c',
++    '../../panels/system/remote-desktop/tuna-remote-launcher.c',
++  ),
++  include_directories : [top_inc, include_directories('../../panels/system/remote-desktop')],
++         dependencies : common_deps,
++)
++
++test('test-tuna-remote-launcher', exe)
+diff --git a/tests/system/test-tuna-remote-launcher.c b/tests/system/test-tuna-remote-launcher.c
+new file mode 100644
+index 0000000..63b6bc9
+--- /dev/null
++++ b/tests/system/test-tuna-remote-launcher.c
+@@ -0,0 +1,271 @@
++/*
++ * Copyright 2026 TunaOS contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#include "tuna-remote-launcher.h"
++
++#include <gio/gdesktopappinfo.h>
++#include <glib/gstdio.h>
++
++#define TIMEOUT_S 20
++
++typedef struct {
++    TunaRemoteLauncher *launcher;
++    /* Stands in for the row's group: "enabled" follows "available" as "visible" does */
++    GSimpleAction *row;
++    guint n_failures;
++} Fixture;
++
++static char *tmp_dir;
++static char *marker;
++static char *launch_script;
++
++static void
++write_file (const char *path, const char *contents, int mode)
++{
++    g_autoptr(GError) error = NULL;
++
++    g_file_set_contents (path, contents, -1, &error);
++    g_assert_no_error (error);
++    g_assert_cmpint (g_chmod (path, mode), ==, 0);
++}
++
++static char *
++entry_path (const char *data_dir)
++{
++    return g_build_filename (tmp_dir, data_dir, "applications", TUNA_REMOTE_DESKTOP_ID, NULL);
++}
++
++static void
++install_entry (const char *data_dir, const char *extra)
++{
++    g_autofree char *path = entry_path (data_dir);
++    g_autofree char *contents = g_strdup_printf ("[Desktop Entry]\n"
++                                                 "Type=Application\n"
++                                                 "Name=Tuna Remote\n"
++                                                 "Exec=%s\n"
++                                                 "%s",
++                                                 launch_script, extra);
++
++    write_file (path, contents, 0644);
++}
++
++static void
++remove_entry (const char *data_dir)
++{
++    g_autofree char *path = entry_path (data_dir);
++
++    g_assert_cmpint (g_unlink (path), ==, 0);
++}
++
++static gboolean
++on_timeout (gpointer user_data)
++{
++    g_error ("Timed out");
++    return G_SOURCE_REMOVE;
++}
++
++static gboolean
++on_tick (gpointer user_data)
++{
++    return G_SOURCE_CONTINUE;
++}
++
++#define wait_until(condition)                                                                                          \
++    G_STMT_START                                                                                                       \
++    {                                                                                                                  \
++        guint timeout_id = g_timeout_add_seconds (TIMEOUT_S, on_timeout, NULL);                                        \
++        guint tick_id = g_timeout_add (20, on_tick, NULL);                                                             \
++        while (!(condition))                                                                                           \
++            g_main_context_iteration (NULL, TRUE);                                                                     \
++        g_source_remove (tick_id);                                                                                     \
++        g_source_remove (timeout_id);                                                                                  \
++    }                                                                                                                  \
++    G_STMT_END
++
++static gboolean
++entry_found (void)
++{
++    g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new (TUNA_REMOTE_DESKTOP_ID);
++
++    return info != NULL;
++}
++
++static void
++on_launch_failed (Fixture *fixture)
++{
++    fixture->n_failures++;
++}
++
++static void
++fixture_create_launcher (Fixture *fixture)
++{
++    fixture->launcher = tuna_remote_launcher_new ();
++    fixture->row = g_simple_action_new ("row", NULL);
++    g_object_bind_property (fixture->launcher, "available", fixture->row, "enabled", G_BINDING_SYNC_CREATE);
++    g_signal_connect_swapped (fixture->launcher, "launch-failed", G_CALLBACK (on_launch_failed), fixture);
++}
++
++static gboolean
++row_shown (Fixture *fixture)
++{
++    gboolean shown = g_action_get_enabled (G_ACTION (fixture->row));
++
++    g_assert_cmpint (shown, ==, tuna_remote_launcher_get_available (fixture->launcher));
++    return shown;
++}
++
++static void
++fixture_tear_down (Fixture *fixture, gconstpointer data)
++{
++    g_assert_finalize_object (fixture->row);
++    g_assert_finalize_object (fixture->launcher);
++    g_unlink (marker);
++}
++
++static void
++test_absent (Fixture *fixture, gconstpointer data)
++{
++    fixture_create_launcher (fixture);
++    g_assert_false (row_shown (fixture));
++
++    g_test_expect_message ("tuna-remote-launcher", G_LOG_LEVEL_WARNING, "*not installed*");
++    tuna_remote_launcher_launch (fixture->launcher, NULL);
++    g_test_assert_expected_messages ();
++    g_assert_cmpuint (fixture->n_failures, ==, 1);
++}
++
++static void
++test_installed (Fixture *fixture, gconstpointer data)
++{
++    const char *data_dir = data;
++
++    install_entry (data_dir, "");
++    /* GLib refreshes its cache of the entries from another thread */
++    wait_until (entry_found ());
++    fixture_create_launcher (fixture);
++    g_assert_true (row_shown (fixture));
++
++    g_assert_false (g_file_test (marker, G_FILE_TEST_EXISTS));
++    tuna_remote_launcher_launch (fixture->launcher, NULL);
++    wait_until (g_file_test (marker, G_FILE_TEST_EXISTS));
++
++    /* The launch keeps a reference until it has finished */
++    wait_until (G_OBJECT (fixture->launcher)->ref_count == 1);
++    g_assert_cmpuint (fixture->n_failures, ==, 0);
++
++    remove_entry (data_dir);
++    wait_until (!row_shown (fixture));
++}
++
++static void
++test_changes (Fixture *fixture, gconstpointer data)
++{
++    fixture_create_launcher (fixture);
++    g_assert_false (row_shown (fixture));
++
++    for (int i = 0; i < 2; i++) {
++        install_entry ("home", "");
++        wait_until (row_shown (fixture));
++
++        remove_entry ("home");
++        wait_until (!row_shown (fixture));
++    }
++}
++
++static void
++test_launch_failure (Fixture *fixture, gconstpointer data)
++{
++    /* The entry is found, but starting the app in this directory fails */
++    install_entry ("home", "Path=/nonexistent/directory\n");
++    wait_until (entry_found ());
++    fixture_create_launcher (fixture);
++    g_assert_true (row_shown (fixture));
++
++    g_test_expect_message ("tuna-remote-launcher", G_LOG_LEVEL_WARNING, "Failed to launch*");
++    tuna_remote_launcher_launch (fixture->launcher, NULL);
++    wait_until (fixture->n_failures == 1);
++    g_test_assert_expected_messages ();
++    wait_until (G_OBJECT (fixture->launcher)->ref_count == 1);
++
++    remove_entry ("home");
++    wait_until (!row_shown (fixture));
++}
++
++static void
++remove_tree (const char *path)
++{
++    g_autoptr(GDir) dir = g_dir_open (path, 0, NULL);
++    const char *name;
++
++    while (dir && (name = g_dir_read_name (dir))) {
++        g_autofree char *child = g_build_filename (path, name, NULL);
++
++        remove_tree (child);
++    }
++
++    g_remove (path);
++}
++
++int
++main (int argc, char **argv)
++{
++    g_autoptr(GError) error = NULL;
++    g_autofree char *home = NULL;
++    g_autofree char *system = NULL;
++    g_autofree char *home_apps = NULL;
++    g_autofree char *system_apps = NULL;
++    g_autofree char *script = NULL;
++    int result;
++
++    /* Before anything reads them: GLib caches the data directories */
++    tmp_dir = g_dir_make_tmp ("tuna-remote-XXXXXX", &error);
++    g_assert_no_error (error);
++    home = g_build_filename (tmp_dir, "home", NULL);
++    system = g_build_filename (tmp_dir, "system", NULL);
++    g_setenv ("XDG_DATA_HOME", home, TRUE);
++    g_setenv ("XDG_DATA_DIRS", system, TRUE);
++    g_setenv ("DBUS_SESSION_BUS_ADDRESS", "disabled:", TRUE);
++
++    home_apps = g_build_filename (home, "applications", NULL);
++    system_apps = g_build_filename (system, "applications", NULL);
++    g_assert_cmpint (g_mkdir_with_parents (home_apps, 0700), ==, 0);
++    g_assert_cmpint (g_mkdir_with_parents (system_apps, 0700), ==, 0);
++
++    marker = g_build_filename (tmp_dir, "launched", NULL);
++    launch_script = g_build_filename (tmp_dir, "tuna-remote", NULL);
++    script = g_strdup_printf ("#!/bin/sh\n: > '%s'\n", marker);
++    write_file (launch_script, script, 0755);
++
++    g_test_init (&argc, &argv, NULL);
++
++    g_test_add ("/tuna-remote/absent", Fixture, NULL, NULL, test_absent, fixture_tear_down);
++    g_test_add ("/tuna-remote/installed/data-home", Fixture, "home", NULL, test_installed, fixture_tear_down);
++    g_test_add ("/tuna-remote/installed/data-dirs", Fixture, "system", NULL, test_installed, fixture_tear_down);
++    g_test_add ("/tuna-remote/changes", Fixture, NULL, NULL, test_changes, fixture_tear_down);
++    g_test_add ("/tuna-remote/launch-failure", Fixture, NULL, NULL, test_launch_failure, fixture_tear_down);
++
++    result = g_test_run ();
++
++    remove_tree (tmp_dir);
++    g_free (marker);
++    g_free (launch_script);
++    g_free (tmp_dir);
++
++    return result;
++}

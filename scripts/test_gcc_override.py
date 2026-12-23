@@ -65,6 +65,23 @@ class GccOverrideTests(unittest.TestCase):
             re.compile(r"^-.*cc_object_storage_create_dbus_proxy_sync \(", re.M),
         )
 
+    def test_remote_desktop_page_offers_tuna_remote(self) -> None:
+        # Shown only while org.tunaos.Remote is installed (ohio#341).
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("panels/system/remote-desktop/cc-desktop-sharing-page.blp", text)
+        self.assertIn('#define TUNA_REMOTE_DESKTOP_ID "org.tunaos.Remote.desktop"', text)
+        self.assertRegex(text, re.compile(r"^\+.*g_desktop_app_info_new \(TUNA_REMOTE_DESKTOP_ID\)", re.M))
+        self.assertRegex(
+            text,
+            re.compile(r"^\+ +Adw\.PreferencesGroup tuna_remote_group \{\n\+ +visible: false;$", re.M),
+        )
+        self.assertNotRegex(text, re.compile(r'^\+.*"flatpak', re.M))
+
+    def test_the_build_runs_the_tuna_remote_test(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("+++ b/tests/system/test-tuna-remote-launcher.c\n", text)
+        self.assertRegex(ELEMENT.read_text(), r"\n +meson test -C %\{build-dir\} .*\btest-tuna-remote-launcher\n")
+
 
 if __name__ == "__main__":
     unittest.main()
