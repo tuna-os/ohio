@@ -9,7 +9,9 @@ from pathlib import Path
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -185,6 +187,157 @@ class BrandingSourceTests(unittest.TestCase):
         pin = (ROOT / "branding/tunaos.pin").read_text()
         self.assertRegex(pin, r"(?m)^TUNAOS_COMMIT=[0-9a-f]{40}$")
         self.assertIn("/^branding/tunaos\\\\.pin$/", (ROOT / "renovate.json").read_text())
+
+
+class RuntimeCheckTests(unittest.TestCase):
+    """The rendered verify-sibling-branding over a fixture root (tuna-os/ohio#157)."""
+
+    BOOTED, OLD = "a" * 128, "b" * 128
+    GENERIC_BANNER = "\\S\nKernel \\r on \\m (\\l)\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, self.bin = Path(tmp.name) / "root", Path(tmp.name) / "bin"
+        self.env = branding_env()
+        shutil.copytree(GENERATED / "rootfs", self.root)
+        self.bin.mkdir()
+        self.write("usr/lib/os-release", (GENERATED / "os-release").read_text())
+        self.write("usr/share/factory/etc/issue", self.GENERIC_BANNER)
+        self.write("proc/sys/kernel/hostname", self.env["SIBLING_DEFAULT_HOSTNAME"] + "\n")
+        self.write("proc/cmdline", f"rw composefs={self.BOOTED}\n")
+        self.mounts(("/", "erofs"), ("/boot/efi", "vfat"))
+        theme = self.env["SIBLING_PLYMOUTH"]
+        self.write(f"usr/share/plymouth/themes/{theme}/{theme}.plymouth", "")
+        for icons in ("icons/hicolor/scalable/apps", "pixmaps"):
+            self.write(f"usr/share/{icons}/{self.env['TUNAOS_PROJECT_ID']}.svg", "")
+        self.stub("fastfetch", f"{self.env['SIBLING_NAME']} part of {self.env['TUNAOS_PROJECT_NAME']}, "
+                  f"built on {self.env['SIBLING_BASE']}")
+        self.bootc_status(rollback=True)
+        self.booted_entry = self.entry("boot/efi", "new", self.env["SIBLING_NAME"], self.BOOTED)
+
+    def write(self, path: str, text: str) -> Path:
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        return file
+
+    def stub(self, name: str, output: str) -> None:
+        (self.bin / name).write_text(f"#!/bin/sh\ncat <<'EOF'\n{output}\nEOF\n")
+        (self.bin / name).chmod(0o755)
+
+    def bootc_status(self, rollback: bool) -> None:
+        self.stub("bootc", json.dumps({"status": {
+            "booted": {"composefs": {"verity": self.BOOTED}}, "staged": None,
+            "rollback": {"composefs": {"verity": self.OLD}} if rollback else None}}))
+
+    def mounts(self, *mounts: tuple[str, str]) -> None:
+        self.write("proc/self/mountinfo", "".join(
+            f"{n} 1 8:{n} / {point} rw,relatime shared:{n} - {fstype} /dev/sda{n} rw\n"
+            for n, (point, fstype) in enumerate(mounts, 1)))
+
+    def entry(self, boot: str, name: str, title: str, verity: str) -> Path:
+        return self.write(f"{boot}/loader/entries/{name}.conf",
+                          f"title {title}\noptions rw composefs={verity}\n")
+
+    def verdict(self) -> str:
+        script = self.root / "usr/libexec/tunaos/verify-sibling-branding"
+        result = subprocess.run(["bash", str(script)], check=False, capture_output=True, text=True,
+                                env={**os.environ, "SIBLING_BRANDING_ROOT": str(self.root),
+                                     "PATH": f"{self.bin}:{os.environ['PATH']}"})
+        verdict = result.stdout.splitlines()[-1]
+        self.assertEqual(result.returncode, 0 if "TUNAOS_BRANDING_OK" in verdict else 1,
+                         result.stdout + result.stderr)
+        return verdict
+
+    def assert_failed(self, checks: str) -> None:
+        self.assertRegex(self.verdict(), rf"^TUNAOS_BRANDING_FAIL .* failed={re.escape(checks)}$")
+
+    def test_switched_machine_passes_and_keeps_the_old_deployment(self):
+        issue = self.write("etc/issue", self.GENERIC_BANNER)
+        old = self.entry("boot/efi", "old", "Bluefin", self.OLD)
+        before = old.read_text()
+        self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
+        self.assertEqual(old.read_text(), before)
+        self.assertEqual(issue.read_text(), self.GENERIC_BANNER)
+
+    def ostree_entry_only(self) -> None:
+        shutil.rmtree(self.root / "boot/efi")
+        self.write("boot/loader/entries/ostree-1.conf",
+                   "title Bluefin\noptions rw ostree=/ostree/boot.0/default/c/0\n")
+
+    def test_ostree_switch_with_an_unmounted_esp_passes(self):
+        self.ostree_entry_only()
+        # An automount that has not mounted the ESP is not a mounted ESP.
+        for mounts in ([("/", "erofs"), ("/boot", "ext4")],
+                       [("/", "erofs"), ("/boot", "ext4"), ("/efi", "autofs")]):
+            with self.subTest(mounts=mounts):
+                self.mounts(*mounts)
+                self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
+
+    def test_a_missing_booted_entry_fails_when_the_esp_is_mounted(self):
+        self.ostree_entry_only()
+        for point in ("/boot", "/efi", "/boot/efi"):
+            with self.subTest(esp=point):
+                self.mounts(("/", "erofs"), (point, "vfat"))
+                self.assert_failed("boot.bls")
+
+    def test_a_missing_booted_entry_fails_when_the_mounts_are_unknown(self):
+        self.ostree_entry_only()
+        (self.root / "proc/self/mountinfo").unlink()
+        self.assert_failed("boot.bls")
+
+    def test_an_unrecognised_entry_on_an_esp_at_boot_fails(self):
+        shutil.rmtree(self.root / "boot/efi")
+        self.mounts(("/", "erofs"), ("/boot", "vfat"))
+        self.write("boot/loader/entries/new.conf", f"title {self.env['SIBLING_NAME']}\noptions rw\n")
+        self.assert_failed("boot.bls")
+
+    def test_a_mounted_esp_without_entries_fails_except_on_live_media(self):
+        self.booted_entry.unlink()
+        self.assert_failed("boot.bls")
+        self.write("boot/efi/loader/entries/bootc-migrate-rollback.conf", "title Bluefin\n")
+        self.assert_failed("boot.bls")
+        self.write("proc/cmdline", f"dakota.live composefs={self.BOOTED}\n")
+        self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
+
+    def test_no_entries_on_an_unmounted_esp_is_skipped(self):
+        self.booted_entry.unlink()
+        self.mounts(("/", "erofs"))
+        self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
+
+    def test_no_entries_fails_when_the_mounts_are_unknown_except_on_live_media(self):
+        self.booted_entry.unlink()
+        mountinfo = self.root / "proc/self/mountinfo"
+        # /proc/self/mountinfo always lists "/": a file without it was not read whole.
+        for text in (None, "", "1 1 8:1 / /boot rw,relatime shared:1 - ext4 /dev/sda1 rw\n"):
+            with self.subTest(mountinfo=text):
+                self.write("proc/cmdline", f"rw composefs={self.BOOTED}\n")
+                mountinfo.unlink(missing_ok=True) if text is None else mountinfo.write_text(text)
+                self.assert_failed("boot.bls")
+                self.write("proc/cmdline", f"dakota.live composefs={self.BOOTED}\n")
+                self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
+
+    def test_no_entries_fails_when_the_booted_deployment_is_not_composefs(self):
+        self.booted_entry.unlink()
+        self.stub("bootc", "")
+        for cmdline in ("rw ostree=/ostree/boot.0/default/c/0\n", "rw\n"):
+            with self.subTest(cmdline=cmdline):
+                self.write("proc/cmdline", cmdline)
+                self.assert_failed("boot.bls")
+
+    def test_generic_banner_fails_on_fresh_installs_and_live_media(self):
+        self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
+        self.write("etc/issue", self.GENERIC_BANNER)
+        self.bootc_status(rollback=False)
+        self.assert_failed("issue")
+        self.bootc_status(rollback=True)
+        self.write("proc/cmdline", f"dakota.live composefs={self.BOOTED}\n")
+        self.assert_failed("issue")
+
+    def test_a_wrong_title_on_the_booted_entry_still_fails(self):
+        self.entry("boot/efi", "new", "Bluefin", self.BOOTED)
+        self.assert_failed("boot.bls")
 
 
 if __name__ == "__main__":
