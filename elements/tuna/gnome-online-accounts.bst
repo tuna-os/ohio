@@ -23,6 +23,10 @@
 # - 0009 refreshes a short-lived token near its end rather than on every
 #   GetAccessToken: MAS's tokens last five minutes, as long as the old
 #   refresh margin.
+# - 0010 adds a library that finds the Matrix, mail, calendar, contacts and
+#   Nextcloud services of one address (tuna-desktop
+#   docs/design/accounts-sso.md, #1692). Nothing calls it yet. Written here
+#   (#357): add it to the fork before the next export, or that drops it.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
@@ -45,6 +49,8 @@ sources:
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
 - gnome-build-meta.bst:sdk/gi-docgen.bst
+# GIO's TLS backend, for the fake https servers of 0010's test.
+- gnome-build-meta.bst:sdk/glib-networking.bst
 - gnome-build-meta.bst:sdk/gobject-introspection.bst
 - gnome-build-meta.bst:sdk/vala.bst
 - freedesktop-sdk.bst:components/docbook-xsl.bst
@@ -67,3 +73,11 @@ variables:
   # default can't drop it silently (#116).
   meson-local: >-
     -Dkerberos=true
+
+config:
+  build-commands:
+    (>):
+    # The carried patches' own tests: fake servers on the loopback interface,
+    # no display or session bus.
+    - |
+      meson test -C %{build-dir} --no-rebuild --print-errorlogs discovery matrix-auth
