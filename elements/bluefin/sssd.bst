@@ -9,6 +9,9 @@ description: |
   SSSD's configure insists on nsupdate (BIND). BIND is not in the image, so configure runs against a stub and
   NSUPDATE_PATH is patched back to /usr/bin/nsupdate. Dynamic DNS updates need nsupdate installed to work.
 
+  systemd.bst is a build dependency because configure reads systemd.pc, which systemd-libs.bst does not ship.
+  Without it, SSSD builds without the systemd notify and socket activation support that its units rely on.
+
 sources:
 - kind: tar
   url: github_files:SSSD/sssd/releases/download/2.9.7/sssd-2.9.7.tar.gz
@@ -17,6 +20,7 @@ sources:
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-autotools.bst
 - freedesktop-sdk.bst:components/gettext.bst
+- freedesktop-sdk.bst:components/systemd.bst
 
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
@@ -52,6 +56,7 @@ variables:
     --disable-krb5-locator-plugin
     --with-initscript=systemd
     --with-systemdunitdir=%{indep-libdir}/systemd/system
+    --with-systemdconfdir=%{sysconfdir}/systemd/system
     --with-pid-path=/run
     --with-os=fedora
     --with-nscd-conf=/etc/nscd.conf
@@ -79,6 +84,8 @@ config:
     sed -i "s|^#define NSUPDATE_PATH .*|#define NSUPDATE_PATH \"%{bindir}/nsupdate\"|" config.h
     # Fail the build if the patch did not apply, rather than baking in the stub path.
     grep -q '^#define NSUPDATE_PATH "%{bindir}/nsupdate"$' config.h
+    # Fail the build rather than ship an sssd without systemd support.
+    grep -q '^#define HAVE_SYSTEMD 1$' config.h
 
   install-commands:
     (>):
