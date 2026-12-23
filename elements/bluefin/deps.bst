@@ -182,6 +182,7 @@ depends:
   - tuna/mimeapps-migrate.bst
   - tuna/systemd-links-migrate.bst
   - tuna/nvidia-migrate.bst
+  - tuna/bluefin-cli-migrate.bst
 
   - gnome-build-meta.bst:gnomeos-deps/snapd.bst
   # Incus — system container and VM manager.

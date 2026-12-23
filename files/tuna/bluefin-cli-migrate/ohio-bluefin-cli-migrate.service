@@ -1,0 +1,13 @@
+[Unit]
+Description=Move bluefin-cli inherited from Bluefin to tuna-os/tap
+Documentation=https://github.com/tuna-os/ohio/issues/257
+ConditionUser=!@system
+ConditionPathExists=/home/linuxbrew/.linuxbrew/Cellar
+
+[Service]
+# Not oneshot: default.target must not wait for the download.
+Type=exec
+ExecStart=/usr/libexec/ohio-bluefin-cli-migrate --wait-online
+
+[Install]
+WantedBy=default.target
