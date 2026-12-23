@@ -60,8 +60,30 @@ def proof_section() -> str:
     return text[start:text.index('echo "Enterprise login clients (#116)"', start)]
 
 
-def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> str:
-    """Run the proof's mDNS section against stubbed commands; return its output."""
+def guest_options() -> str:
+    """The shell options the guest script sets for itself; the `set -e` at the
+    top of system-proof.sh is the host's and does not reach the guest."""
+    match = re.search(r"<<'GUEST'.*\n(set .*)\n", PROOF.read_text())
+    if match is None:
+        raise AssertionError("the guest script does not start with its shell options")
+    return match.group(1)
+
+
+def run_proof(**kwargs) -> str:
+    """Run the section with the guest's own options, and with errexit on top: a
+    failed lookup must be retried and reported, not end the script."""
+    out = run_section(guest_options(), **kwargs)
+    errexit = run_section(guest_options() + "\nset -e", **kwargs)
+    if errexit != out:
+        raise AssertionError(f"errexit changes the proof:\n{out}\n--- with errexit:\n{errexit}")
+    return out
+
+
+def run_section(
+    options: str, *, dropin: bool = True, optional: bool = False, lookup_failures: int = 0, **fakes: str
+) -> str:
+    """Run the proof's mDNS section against stubbed commands; return its output.
+    Each kind of lookup fails lookup_failures times before it answers."""
     values = {
         "ACTIVE": "active",
         "JOURNAL": "avahi-daemon 0.8 starting up.",
@@ -70,12 +92,17 @@ def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> s
         "MODULE_ADDR": "10.0.2.15       STREAM ohio-2.local",
         "HOSTS_ADDR": "10.0.2.15       STREAM ohio-2.local",
     } | fakes
+    # Appends to a file per lookup, and fails until it has enough lines.
+    flaky = (
+        'calls="$CALLS/${0##*/}-$1"\necho >> "$calls"\n'
+        '[ "$(wc -l < "$calls")" -gt "$LOOKUP_FAILURES" ] || exit 1\n'
+    )
     stubs = {
         "systemctl": 'echo "$ACTIVE"\n[ "$ACTIVE" = active ]\n',
         "resolvectl": '[ "$*" = mdns ] && printf "%s\\n" "$RESOLVECTL"\n',
-        "busctl": '[ -n "$FQDN" ] && printf "%s\\n" "$FQDN"\n',
+        "busctl": flaky + '[ -n "$FQDN" ] && printf "%s\\n" "$FQDN"\n',
         # Answers only for the name avahi gave, as nss-mdns would.
-        "getent": 'case "$*" in\n'
+        "getent": flaky + 'case "$*" in\n'
         '"-s hosts:mdns4_minimal ahostsv4 ohio-2.local") out=$MODULE_ADDR;;\n'
         '"ahostsv4 ohio-2.local") out=$HOSTS_ADDR;;\n'
         "*) exit 1;;\n"
@@ -86,6 +113,8 @@ def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> s
     with tempfile.TemporaryDirectory() as tmp:
         bindir = Path(tmp) / "bin"
         bindir.mkdir()
+        calls = Path(tmp) / "calls"
+        calls.mkdir()
         for name, body in stubs.items():
             path = bindir / name
             path.write_text("#!/bin/bash\n" + body)
@@ -97,7 +126,7 @@ def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> s
         if DROPIN not in section:
             raise AssertionError(f"the mDNS section does not check {DROPIN}")
         script = (
-            "set -uo pipefail\n"
+            f"{options}\n"
             'fails=0\nok() { echo "  ok: $*"; }\n'
             'fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }\n'
             'journal() { [ "$*" = "-u avahi-daemon.service" ] && printf "%s\\n" "$JOURNAL"; }\n'
@@ -107,9 +136,11 @@ def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> s
         env = {
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "OHIO_SYSTEM_PROOF": "optional" if optional else "required",
+            "CALLS": str(calls),
+            "LOOKUP_FAILURES": str(lookup_failures),
         } | values
         return subprocess.run(
-            ["bash", "-c", script], env=env, check=True,
+            ["bash", "-c", script], env=env, check=False,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
         ).stdout
 
@@ -159,6 +190,12 @@ class MdnsProofTests(unittest.TestCase):
 
     def test_no_name_from_avahi_fails(self) -> None:
         self.assert_one_failure(run_proof(FQDN=""), "avahi gave no host name")
+
+    def test_failed_lookups_are_retried(self) -> None:
+        out = run_proof(lookup_failures=2)
+        self.assertIn("fails=0\n", out)
+        self.assertIn("  ok: nss-mdns resolves ohio-2.local to 10.0.2.15\n", out)
+        self.assertIn("  ok: the hosts line resolves ohio-2.local to 10.0.2.15\n", out)
 
     def test_missing_dropin(self) -> None:
         out = run_proof(dropin=False, optional=True)

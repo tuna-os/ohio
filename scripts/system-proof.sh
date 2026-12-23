@@ -152,10 +152,10 @@ else
     fqdn=""; module_addr=""; hosts_addr=""
     for _ in $(seq 1 10); do
         fqdn=$(timeout 10 busctl --system call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostNameFqdn 2>/dev/null |
-            sed -n 's/^s "\(.*\)"$/\1/p')
+            sed -n 's/^s "\(.*\)"$/\1/p' || true)
         if [ -n "$fqdn" ]; then
-            module_addr=$(timeout 10 getent -s hosts:mdns4_minimal ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }')
-            hosts_addr=$(timeout 10 getent ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }')
+            module_addr=$(timeout 10 getent -s hosts:mdns4_minimal ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }' || true)
+            hosts_addr=$(timeout 10 getent ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }' || true)
             [ -n "$module_addr" ] && [ -n "$hosts_addr" ] && break
         fi
         sleep 2
