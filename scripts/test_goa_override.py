@@ -88,6 +88,18 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn('"chat-message-new-symbolic"', text)
         self.assertIn("goa_matrix_refresh_margin (lifetime)", text)
 
+    def test_discovery_is_carried_and_tested_in_the_build(self) -> None:
+        # Discovery from one address (#357): a library and its unit tests.
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("+++ b/src/goabackend/goadiscovery.c\n", text)
+        self.assertIn("\n+test('discovery', test_discovery,", text)
+        # A build only runs the tests its element names. The fake https
+        # servers need GIO's TLS backend; without it the test is skipped.
+        element = ELEMENT.read_text()
+        self.assertRegex(element, r"(?m)^      meson test -C %\{build-dir\} .*\bdiscovery matrix-auth$")
+        build_depends = element.split("\nbuild-depends:\n")[1].split("\ndepends:\n")[0]
+        self.assertIn("- gnome-build-meta.bst:sdk/glib-networking.bst\n", build_depends)
+
     def test_removing_a_nextcloud_account_deletes_its_app_password(self) -> None:
         # Login Flow v2's app password stayed valid on the server (#358). The
         # patch carries its own goa-daemon test against a fake server.
