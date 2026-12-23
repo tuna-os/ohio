@@ -206,6 +206,7 @@ class RuntimeCheckTests(unittest.TestCase):
         self.write("usr/share/factory/etc/issue", self.GENERIC_BANNER)
         self.write("proc/sys/kernel/hostname", self.env["SIBLING_DEFAULT_HOSTNAME"] + "\n")
         self.write("proc/cmdline", f"rw composefs={self.BOOTED}\n")
+        self.mounts(("/", "erofs"), ("/boot/efi", "vfat"))
         theme = self.env["SIBLING_PLYMOUTH"]
         self.write(f"usr/share/plymouth/themes/{theme}/{theme}.plymouth", "")
         for icons in ("icons/hicolor/scalable/apps", "pixmaps"):
@@ -229,6 +230,11 @@ class RuntimeCheckTests(unittest.TestCase):
         self.stub("bootc", json.dumps({"status": {
             "booted": {"composefs": {"verity": self.BOOTED}}, "staged": None,
             "rollback": {"composefs": {"verity": self.OLD}} if rollback else None}}))
+
+    def mounts(self, *mounts: tuple[str, str]) -> None:
+        self.write("proc/self/mountinfo", "".join(
+            f"{n} 1 8:{n} / {point} rw,relatime shared:{n} - {fstype} /dev/sda{n} rw\n"
+            for n, (point, fstype) in enumerate(mounts, 1)))
 
     def entry(self, boot: str, name: str, title: str, verity: str) -> Path:
         return self.write(f"{boot}/loader/entries/{name}.conf",
@@ -255,11 +261,50 @@ class RuntimeCheckTests(unittest.TestCase):
         self.assertEqual(old.read_text(), before)
         self.assertEqual(issue.read_text(), self.GENERIC_BANNER)
 
-    def test_ostree_switch_with_an_unmounted_esp_passes(self):
+    def ostree_entry_only(self) -> None:
         shutil.rmtree(self.root / "boot/efi")
         self.write("boot/loader/entries/ostree-1.conf",
                    "title Bluefin\noptions rw ostree=/ostree/boot.0/default/c/0\n")
-        self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
+
+    def test_ostree_switch_with_an_unmounted_esp_passes(self):
+        self.ostree_entry_only()
+        # An automount that has not mounted the ESP is not a mounted ESP.
+        for mounts in ([("/", "erofs"), ("/boot", "ext4")],
+                       [("/", "erofs"), ("/boot", "ext4"), ("/efi", "autofs")]):
+            with self.subTest(mounts=mounts):
+                self.mounts(*mounts)
+                self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
+
+    def test_a_missing_booted_entry_fails_when_the_esp_is_mounted(self):
+        self.ostree_entry_only()
+        for point in ("/boot", "/efi", "/boot/efi"):
+            with self.subTest(esp=point):
+                self.mounts(("/", "erofs"), (point, "vfat"))
+                self.assert_failed("boot.bls")
+
+    def test_a_missing_booted_entry_fails_when_the_mounts_are_unknown(self):
+        self.ostree_entry_only()
+        (self.root / "proc/self/mountinfo").unlink()
+        self.assert_failed("boot.bls")
+
+    def test_an_unrecognised_entry_on_an_esp_at_boot_fails(self):
+        shutil.rmtree(self.root / "boot/efi")
+        self.mounts(("/", "erofs"), ("/boot", "vfat"))
+        self.write("boot/loader/entries/new.conf", f"title {self.env['SIBLING_NAME']}\noptions rw\n")
+        self.assert_failed("boot.bls")
+
+    def test_a_mounted_esp_without_entries_fails_except_on_live_media(self):
+        self.booted_entry.unlink()
+        self.assert_failed("boot.bls")
+        self.write("boot/efi/loader/entries/bootc-migrate-rollback.conf", "title Bluefin\n")
+        self.assert_failed("boot.bls")
+        self.write("proc/cmdline", f"dakota.live composefs={self.BOOTED}\n")
+        self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
+
+    def test_no_entries_on_an_unmounted_esp_is_skipped(self):
+        self.booted_entry.unlink()
+        self.mounts(("/", "erofs"))
+        self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
 
     def test_generic_banner_fails_on_fresh_installs_and_live_media(self):
         self.assertIn("TUNAOS_BRANDING_OK", self.verdict())

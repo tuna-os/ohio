@@ -9,6 +9,10 @@
 # commit, so this repository holds no brand value of its own: a fork changes
 # tunaos.toml, moves the pin and runs this script. TUNAOS_ROOT=<checkout>
 # renders from a local tunaOS tree instead of fetching the pinned commit.
+#
+# branding/patches/*.patch are fixes the pinned commit does not have yet,
+# applied to the rendered files. When a pin move brings the fix in, the patch
+# no longer applies and this script fails: delete the patch and render again.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -61,6 +65,16 @@ fi
 
 "$python" "$src/scripts/branding/render-sibling-branding.py" \
 	--root "$src" --sibling "$SIBLING_ID" --out "${work}/generated" >/dev/null
+
+shopt -s nullglob
+for patch in "${REPO_ROOT}"/branding/patches/*.patch; do
+	if ! (cd "${work}/generated" && GIT_CEILING_DIRECTORIES="$work" git apply "$patch"); then
+		echo "${patch#"${REPO_ROOT}/"} does not apply to the files rendered from ${TUNAOS_COMMIT}." >&2
+		echo "Delete it if tunaOS now has the fix, else refresh it." >&2
+		exit 1
+	fi
+done
+shopt -u nullglob
 
 if [[ "$mode" == check ]]; then
 	if ! git diff --no-index --stat --exit-code "$OUT" "${work}/generated"; then
