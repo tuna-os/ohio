@@ -23,6 +23,9 @@
 # - 0009 refreshes a short-lived token near its end rather than on every
 #   GetAccessToken: MAS's tokens last five minutes, as long as the old
 #   refresh margin.
+# - 0010 deletes a Nextcloud account's app password on the server when the
+#   account is removed (#358). It needs 0003 and no other patch. Written
+#   here, not in the fork yet: add it to tuna/3.58 before the next export.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
