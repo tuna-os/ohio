@@ -5,9 +5,12 @@
 #
 # NOT SHIPPED. No image depends on this element, and gnome-build-meta's
 # sdk-deps/gvfs.bst is not overridden, so the image's gvfs and its cache keys
-# do not change. The element keeps the patch applying to the release the
-# image uses (validate.yml fetches it) and building in this sandbox;
-# scripts/gvfs-google-drive-test.sh runs the patch's mock-server tests.
+# do not change. What a pull request that changes the patch checks:
+# validate.yml resolves this element's graph and fetches its sources, which
+# applies the patch, and test.yml builds the same release, patch and options
+# on Ubuntu and runs the mock-server tests (scripts/gvfs-google-drive-test.sh).
+# No CI job builds this element with BuildStream, so a dependency missing
+# below shows only in a local `just bst build tuna/gvfs-google-drive.bst`.
 #
 # To ship it, override gnome-build-meta's sdk-deps/gvfs.bst with this patch
 # queue and -Dgoogle_drive=true, and turn on GNOME Online Accounts'

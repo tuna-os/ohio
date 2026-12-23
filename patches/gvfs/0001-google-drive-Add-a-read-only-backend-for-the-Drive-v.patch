@@ -21,10 +21,13 @@ It can mount an account, list folders, query files and read them:
  * Google Docs, Sheets and Slides files are shown as shortcuts to their
    web page. Reading one fails with G_IO_ERROR_NOT_SUPPORTED.
  * Every request asks GOA for the access token; none is kept or logged.
-   On a 401 response GOA checks the credentials, once.
+   After a 401 response GOA checks the credentials, once per request.
  * Rate limits (429, or 403 with a rate limit reason) and server errors
    are retried up to four times, after Retry-After or with exponential
    backoff. A rate limit that lasts fails with G_IO_ERROR_BUSY.
+ * The number of connections is not limited: an open file holds one, so
+   with libsoup's default of two per host, two open files would block
+   every other request.
 
 Writing, renaming, trash, shared drives and thumbnails are left for
 later.
@@ -36,18 +39,18 @@ the daemon that is built for the test, which is not installed.
 Upstream-Status: Pending [to be posted by a person, tuna-os/tuna-desktop#1976]
 Exit: Drop when the gvfs release in gnome-build-meta's sdk-deps/gvfs.bst has a Google Drive backend that does not need libgdata.
 ---
- daemon/google-drive.mount.in    |   4 +
- daemon/gvfsbackendgoogledrive.c | 838 +++++++++++++++++++++++++++
- daemon/gvfsbackendgoogledrive.h |  34 ++
- daemon/gvfsgoogledriveclient.c  | 663 +++++++++++++++++++++
- daemon/gvfsgoogledriveclient.h  |  99 ++++
- daemon/meson.build              |  36 +-
- meson.build                     |  13 +
- meson_options.txt               |   1 +
- po/POTFILES.in                  |   2 +
- test/unit/google-drive.c        | 994 ++++++++++++++++++++++++++++++++
- test/unit/meson.build           |  25 +-
- 11 files changed, 2707 insertions(+), 2 deletions(-)
+ daemon/google-drive.mount.in    |    4 +
+ daemon/gvfsbackendgoogledrive.c |  838 +++++++++++++++++++++++
+ daemon/gvfsbackendgoogledrive.h |   34 +
+ daemon/gvfsgoogledriveclient.c  |  672 +++++++++++++++++++
+ daemon/gvfsgoogledriveclient.h  |   99 +++
+ daemon/meson.build              |   36 +-
+ meson.build                     |   13 +
+ meson_options.txt               |    1 +
+ po/POTFILES.in                  |    2 +
+ test/unit/google-drive.c        | 1101 +++++++++++++++++++++++++++++++
+ test/unit/meson.build           |   25 +-
+ 11 files changed, 2823 insertions(+), 2 deletions(-)
  create mode 100644 daemon/google-drive.mount.in
  create mode 100644 daemon/gvfsbackendgoogledrive.c
  create mode 100644 daemon/gvfsbackendgoogledrive.h
@@ -951,10 +954,10 @@ index 0000000..ee593f9
 +#endif /* __G_VFS_BACKEND_GOOGLE_DRIVE_H__ */
 diff --git a/daemon/gvfsgoogledriveclient.c b/daemon/gvfsgoogledriveclient.c
 new file mode 100644
-index 0000000..d4d0463
+index 0000000..4cba0e0
 --- /dev/null
 +++ b/daemon/gvfsgoogledriveclient.c
-@@ -0,0 +1,663 @@
+@@ -0,0 +1,672 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/* gvfs - extensions for gio
 + *
@@ -1217,8 +1220,14 @@ index 0000000..d4d0463
 +{
 +  GoogleDriveClient *client = g_new0 (GoogleDriveClient, 1);
 +
++  /* An open download keeps its connection until it is read to the end or
++   * closed, and a request over the limit waits for a free one with no timeout.
++   * With any limit, enough open files would block the whole mount. The job
++   * threads already limit how many requests are made at once. */
 +  client->session = soup_session_new_with_options ("user-agent", "gvfs/" VERSION,
 +                                                   "timeout", REQUEST_TIMEOUT,
++                                                   "max-conns", G_MAXINT,
++                                                   "max-conns-per-host", G_MAXINT,
 +                                                   NULL);
 +  client->api_url = g_strdup (api_url);
 +  client->token_func = token_func;
@@ -1341,7 +1350,8 @@ index 0000000..d4d0463
 +              GCancellable       *cancellable,
 +              GError            **error)
 +{
-+  gboolean token_rejected = FALSE;
++  gboolean token_rejected = FALSE;      /* by the last response */
++  gboolean token_replaced = FALSE;      /* by this call, which it does once */
 +  guint retries = 0;
 +
 +  while (TRUE)
@@ -1358,6 +1368,7 @@ index 0000000..d4d0463
 +      token = client->token_func (token_rejected, client->user_data, cancellable, error);
 +      if (token == NULL)
 +        return NULL;
++      token_rejected = FALSE;
 +
 +      msg = soup_message_new (SOUP_METHOD_GET, url);
 +      if (msg == NULL)
@@ -1420,9 +1431,10 @@ index 0000000..d4d0463
 +      parse_error_body (body, cancellable, &reason, &message);
 +      g_input_stream_close (body, NULL, NULL);
 +
-+      if (status == SOUP_STATUS_UNAUTHORIZED && !token_rejected)
++      if (status == SOUP_STATUS_UNAUTHORIZED && !token_replaced)
 +        {
 +          token_rejected = TRUE;
++          token_replaced = TRUE;
 +          continue;
 +        }
 +
@@ -1842,10 +1854,10 @@ index b080c15..404885f 100644
  daemon/gvfsbackendlocaltest.c
 diff --git a/test/unit/google-drive.c b/test/unit/google-drive.c
 new file mode 100644
-index 0000000..eaf8c0d
+index 0000000..0c00560
 --- /dev/null
 +++ b/test/unit/google-drive.c
-@@ -0,0 +1,994 @@
+@@ -0,0 +1,1101 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/* gvfs - extensions for gio
 + *
@@ -1922,6 +1934,7 @@ index 0000000..eaf8c0d
 +  { "sheet", "Budget", SPREADSHEET_TYPE, "office", NULL },
 +  { "slides", "Talk", PRESENTATION_TYPE, "office", NULL },
 +  { "expired", "Expired", FOLDER_TYPE, "home", NULL },
++  { "expired-busy", "Expired while busy", FOLDER_TYPE, "home", NULL },
 +  { "revoked", "Revoked", FOLDER_TYPE, "home", NULL },
 +  { "limited", "Limited", FOLDER_TYPE, "home", NULL },
 +  { "limited-403", "Limited with 403", FOLDER_TYPE, "home", NULL },
@@ -1931,6 +1944,8 @@ index 0000000..eaf8c0d
 +  { "l2", "two", "text/plain", "limited-page", "2" },
 +  { "l3", "three", "text/plain", "limited-page", "3" },
 +  { "forbidden", "Forbidden", FOLDER_TYPE, "home", NULL },
++  { "unavailable", "Unavailable", FOLDER_TYPE, "home", NULL },
++  { "idle", "Idle", FOLDER_TYPE, "home", NULL },
 +  { "big", "big.bin", "application/x-test", "home", NULL },
 +  { "trashed", "Trashed", "text/plain", "home", "gone" },
 +  { "shared", "From a friend.txt", "text/plain", NULL, "shared" },
@@ -2514,6 +2529,34 @@ index 0000000..eaf8c0d
 +  g_assert_cmpuint (mock_get (&mock.n_ensure), ==, 1);
 +}
 +
++/* The new token is good, so the retries after it do not make GOA check again. */
++static void
++test_expired_token_and_errors (void)
++{
++  const struct { guint status; const char *reason; } errors[] = {
++    { 429, "rateLimitExceeded" },
++    { 503, "backendError" },
++  };
++
++  for (guint i = 0; i < G_N_ELEMENTS (errors); i++)
++    {
++      /* A missing file, because its lookup is not cached */
++      mock_reset ();
++      assert_query_error ("home/expired-busy/nothing", G_IO_ERROR_NOT_FOUND);
++      mock_reset ();
++
++      g_mutex_lock (&mock.mutex);
++      mock.valid_token = SECOND_TOKEN;
++      mock.goa_refreshed = SECOND_TOKEN;
++      g_mutex_unlock (&mock.mutex);
++      mock_fail (1, 2, errors[i].status, errors[i].reason, "0");
++
++      assert_query_error ("home/expired-busy/nothing", G_IO_ERROR_NOT_FOUND);
++      g_assert_cmpuint (mock_get (&mock.n_requests), ==, 4);
++      g_assert_cmpuint (mock_get (&mock.n_ensure), ==, 1);
++    }
++}
++
 +static void
 +test_revoked_token (void)
 +{
@@ -2567,6 +2610,22 @@ index 0000000..eaf8c0d
 +  mock_fail (0, 100, 403, "insufficientFilePermissions", NULL);
 +  assert_folder_error ("home/forbidden", G_IO_ERROR_PERMISSION_DENIED);
 +  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 1);
++}
++
++static void
++test_server_error (void)
++{
++  mock_reset ();
++  assert_query_error ("home/unavailable/nothing", G_IO_ERROR_NOT_FOUND);
++
++  /* It gives up in the end, and does not cache the failure. */
++  mock_fail (0, 100, 503, "backendError", "0");
++  assert_folder_error ("home/unavailable", G_IO_ERROR_FAILED);
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 5);
++
++  mock_fail (0, 2, 503, "backendError", "0");
++  assert_folder ("home/unavailable", "");
++  g_assert_cmpuint (mock_get (&mock.n_requests), ==, 3);
 +}
 +
 +static void
@@ -2641,6 +2700,63 @@ index 0000000..eaf8c0d
 +  g_input_stream_read_all (G_INPUT_STREAM (stream), buffer, sizeof buffer, &size, NULL, &error);
 +  g_assert_no_error (error);
 +  g_assert_cmpmem (buffer, size, big_content, sizeof buffer);
++}
++
++static gboolean
++cancel_cb (gpointer cancellable)
++{
++  g_cancellable_cancel (cancellable);
++  return G_SOURCE_REMOVE;
++}
++
++/* An open file keeps its connection until it is read to the end or closed.
++ * That must not keep anything else on the mount waiting. */
++static void
++test_many_open_files (void)
++{
++  g_autoptr (GFile) file = drive_file ("home/big");
++  g_autoptr (GFile) idle = drive_file ("home/idle");
++  g_autoptr (GFileInfo) info = NULL;
++  g_autoptr (GCancellable) cancellable = g_cancellable_new ();
++  g_autoptr (GSource) timeout = g_timeout_source_new_seconds (30);
++  g_autoptr (GError) error = NULL;
++  GFileInputStream *streams[30]; /* more than the daemon has job threads */
++  char buffer[1000];
++  gsize size;
++
++  mock_reset ();
++
++  /* Fail instead of waiting for ever. The main thread is blocked, so the
++   * mocks' thread runs the timeout. */
++  g_source_set_callback (timeout, cancel_cb, cancellable, NULL);
++  g_source_attach (timeout, server.context);
++
++  for (guint i = 0; i < G_N_ELEMENTS (streams); i++)
++    {
++      streams[i] = g_file_read (file, cancellable, &error);
++      g_assert_no_error (error);
++    }
++
++  /* Neither the folder nor its listing is cached yet. */
++  info = g_file_query_info (idle, "standard::*", G_FILE_QUERY_INFO_NONE, cancellable, &error);
++  g_assert_no_error (error);
++  assert_folder ("home/idle", "");
++
++  /* A read after a seek needs a new connection. */
++  g_seekable_seek (G_SEEKABLE (streams[0]), 1000, G_SEEK_SET, cancellable, &error);
++  g_assert_no_error (error);
++  g_input_stream_read_all (G_INPUT_STREAM (streams[0]), buffer, sizeof buffer, &size, cancellable, &error);
++  g_assert_no_error (error);
++  g_assert_cmpmem (buffer, size, big_content + 1000, sizeof buffer);
++
++  for (guint i = 0; i < G_N_ELEMENTS (streams); i++)
++    {
++      g_input_stream_close (G_INPUT_STREAM (streams[i]), cancellable, &error);
++      g_assert_no_error (error);
++      g_object_unref (streams[i]);
++    }
++
++  g_source_destroy (timeout);
 +}
 +
 +static void
@@ -2820,10 +2936,13 @@ index 0000000..eaf8c0d
 +  g_test_add_func ("/google-drive/duplicate-names", test_duplicate_names);
 +  g_test_add_func ("/google-drive/shared-with-me", test_shared_with_me);
 +  g_test_add_func ("/google-drive/expired-token", test_expired_token);
++  g_test_add_func ("/google-drive/expired-token-and-errors", test_expired_token_and_errors);
 +  g_test_add_func ("/google-drive/revoked-token", test_revoked_token);
 +  g_test_add_func ("/google-drive/rate-limit", test_rate_limit);
++  g_test_add_func ("/google-drive/server-error", test_server_error);
 +  g_test_add_func ("/google-drive/google-docs", test_google_docs);
 +  g_test_add_func ("/google-drive/download", test_download);
++  g_test_add_func ("/google-drive/many-open-files", test_many_open_files);
 +  g_test_add_func ("/google-drive/read-only", test_read_only);
 +  g_test_add_data_func ("/google-drive/no-token-in-log", log_path, test_no_token_in_log);
 +
