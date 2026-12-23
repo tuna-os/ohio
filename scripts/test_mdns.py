@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ELEMENT = ROOT / "elements/bluefin/network.bst"
 PROOF = ROOT / "scripts/system-proof.sh"
+WORKFLOW = ROOT / ".github/workflows/test-plain-install.yml"
 DROPIN = "/usr/lib/systemd/resolved.conf.d/ohio-mdns.conf"
 AVAHI_WARNING = (
     "*** WARNING: Detected another IPv4 mDNS stack running on this host. "
@@ -165,6 +166,17 @@ class MdnsProofTests(unittest.TestCase):
         self.assertIn("fails=0\n", out)
         self.assertNotIn("  ok: ", out)
         self.assert_one_failure(run_proof(dropin=False), "resolved.conf.d/ohio-mdns.conf is not installed")
+
+    def test_desktop_failure_does_not_hide_the_proof(self) -> None:
+        steps = re.split(r"(?m)^      - ", WORKFLOW.read_text())
+        proof = [step for step in steps if "\n        id: system_proof\n" in step]
+        self.assertEqual(len(proof), 1)
+        self.assertIn(
+            "\n        if: ${{ !cancelled() && steps.plain_test.outcome != 'skipped' }}\n",
+            proof[0],
+        )
+        # The job still goes red when the desktop proof fails.
+        self.assertTrue(any(step.startswith("name: Fail if plain test failed\n") for step in steps))
 
 
 if __name__ == "__main__":

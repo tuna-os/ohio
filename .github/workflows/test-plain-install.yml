@@ -330,7 +330,10 @@ jobs:
         # logs nothing about the password, and fc-match picks Adwaita Sans
         # and Adwaita Mono (scripts/system-proof.sh).
         id: system_proof
-        if: steps.plain_test.outcome == 'success'
+        # The system proof needs only SSH on the installed system, so a failed
+        # desktop screenshot or an unrelated proof (Valent) must not hide its
+        # result.
+        if: ${{ !cancelled() && steps.plain_test.outcome != 'skipped' }}
         env:
           # A pull request installs the committed payload_ref (:testing),
           # which has these fixes only once the PR that adds them has merged.

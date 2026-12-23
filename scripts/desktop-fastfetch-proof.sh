@@ -38,6 +38,16 @@ done
 # Wallpaper, accent, fastfetch and default terminal, before any window opens.
 # Give the session time to draw its first frame for the desktop screenshot.
 sleep 20
+# Tuna's first-login "Welcome to Ohio" dialog covers the desktop and hides the
+# terminal from OCR, and an idle session blanks the display. Turn blanking
+# off, and press Escape, the dialog's Skip.
+# shellcheck disable=SC2016 # expanded by the guest shell
+"${SSH[@]}" 'export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+gsettings set org.gnome.desktop.session idle-delay 0' ||
+    echo "::warning::could not turn off idle blanking in the test session"
+monitor "sendkey esc"
+sleep 2
 # A branding failure still lets the terminal proof run and take its
 # screenshot; the script fails at the end.
 BRANDING=0
@@ -108,6 +118,8 @@ for attempt in $(seq 1 24); do
             exit "$BRANDING"
         fi
     done
+    # In case the welcome dialog opened late.
+    monitor "sendkey esc"
     sleep 5
 done
 echo "fastfetch output was not visible in $OUT; last OCR transcript:" >&2
