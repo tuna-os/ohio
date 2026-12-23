@@ -139,6 +139,43 @@ class ShippedFilesTests(unittest.TestCase):
         )
 
 
+class SecureBootKeyTests(unittest.TestCase):
+    """build_final holds the Secure Boot key on testing only, and exports what it signed."""
+
+    ON_TESTING = "github.ref == 'refs/heads/testing'"
+
+    def build_final(self) -> str:
+        workflow = WORKFLOW.read_text()
+        return workflow[workflow.index("\n  build_final:"):workflow.index("\n  sign_final:")]
+
+    def step(self, name: str) -> str:
+        job = self.build_final()
+        start = job.index(f"      - name: {name}\n")
+        end = job.find("\n      - ", start + 1)
+        return job[start:end if end != -1 else len(job)]
+
+    def test_the_key_comes_from_an_environment_only_testing_may_use(self) -> None:
+        # A branch can edit its own copy of this file, so the ref conditions
+        # below are not enough: GitHub refuses the secure-boot environment,
+        # and with it the secret, to any ref but testing.
+        self.assertRegex(
+            self.build_final(),
+            r"\n    environment: \$\{\{ github\.ref == 'refs/heads/testing' && 'secure-boot' \|\| '[a-z-]+' \}\}\n",
+        )
+
+    def test_only_testing_writes_the_key_and_signs(self) -> None:
+        for name in ("Write Secure Boot signing key", "Sign the Secure Boot chain"):
+            self.assertIn(f"        if: {self.ON_TESTING}\n", self.step(name), name)
+
+    def test_the_export_asks_for_the_images_the_build_step_made(self) -> None:
+        signing = re.compile(r"^          BUILD_SECURE_BOOT_SIGNING: (.+)$", re.M)
+        built = signing.search(self.step("Build the images"))
+        exported = signing.search(self.step("Export the OCI images"))
+        self.assertIsNotNone(built)
+        self.assertIsNotNone(exported, "just export would check out the unsigned images")
+        self.assertEqual(built[1], exported[1])
+
+
 # Stands in for gum, sudo and systemctl. gum answers from $ANSWERS (one line
 # per question: the start of the option to choose, or yes/no for confirm) and
 # records what it offered; sudo and systemctl record their arguments.

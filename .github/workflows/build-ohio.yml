@@ -175,6 +175,11 @@ jobs:
     if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-26.04
     timeout-minutes: 360
+    # OHIO_SECURE_BOOT_KEY is a secret of the secure-boot environment, which
+    # only refs/heads/testing may use. A run on any other ref gets the
+    # branch-build environment, which holds no secret, so the code of a
+    # branch never runs beside the production key.
+    environment: ${{ github.ref == 'refs/heads/testing' && 'secure-boot' || 'branch-build' }}
     permissions:
       contents: read
       packages: write
@@ -331,7 +336,10 @@ jobs:
       # missing. The secret must match the Ohio certificate in
       # files/boot-keys/modules/linux-module-cert.crt, or the signing pass
       # fails on the key/cert check in files/boot-keys/sign.sh.
+      # Only testing is signed. A branch image (the dispatch below that
+      # pushes ohio:branch-<slug>) is built unsigned, as a local build is.
       - name: Write Secure Boot signing key
+        if: github.ref == 'refs/heads/testing'
         env:
           OHIO_SECURE_BOOT_KEY: ${{ secrets.OHIO_SECURE_BOOT_KEY }}
         run: |
@@ -347,6 +355,7 @@ jobs:
       # missing. The key stays until export: the signed elements' cache
       # keys include it, so checkout cannot find their artifacts without it.
       - name: Sign the Secure Boot chain
+        if: github.ref == 'refs/heads/testing'
         env:
           BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
           BUILD_SECURE_BOOT_SIGNING: 'true'
@@ -360,7 +369,7 @@ jobs:
           FINAL_TARGET: ${{ needs.multirunner.outputs.final_target }}
           FINAL_TARGET_NVIDIA: ${{ needs.multirunner-nvidia.outputs.final_target }}
           # Compose both images against the signed modules built above.
-          BUILD_SECURE_BOOT_SIGNING: 'true'
+          BUILD_SECURE_BOOT_SIGNING: ${{ github.ref == 'refs/heads/testing' && 'true' || 'false' }}
         run: |
           mkdir -p logs
           timeout 300m just bst --log-file /src/logs/build-final.log build "${FINAL_TARGET:-$BST_TARGET}" "${FINAL_TARGET_NVIDIA:-$NVIDIA_BST_TARGET}"
@@ -371,8 +380,8 @@ jobs:
           BUILD_IMAGE_NAME: ${{ env.PUBLISH_NAME }}
           # Check out the signed images built above: without the option,
           # oci/bluefin*.bst resolve to the unsigned cache keys, which this
-          # job never built.
-          BUILD_SECURE_BOOT_SIGNING: 'true'
+          # job never built. The same value as the build step.
+          BUILD_SECURE_BOOT_SIGNING: ${{ github.ref == 'refs/heads/testing' && 'true' || 'false' }}
           OCI_IMAGE_CREATED: ${{ steps.timestamp.outputs.created }}
           OCI_IMAGE_REVISION: ${{ github.sha }}
           OCI_IMAGE_VERSION: testing
