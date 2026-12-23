@@ -33,6 +33,10 @@ config:
     # carried from tuna-os/gnome-online-accounts (see the element)
     core-deps/gnome-online-accounts.bst: tuna/gnome-online-accounts.bst
 
+    # Ohio: evolution-data-server that sets up accounts of GNOME Online
+    # Accounts' OAuth mail provider (see the element)
+    core-deps/evolution-data-server.bst: tuna/evolution-data-server.bst
+
     # Ohio: GTK with GdkContentProvider:sensitive, so GTK password managers
     # can keep copies out of clipboard history (see the element)
     sdk/gtk.bst: tuna/gtk.bst
