@@ -15,6 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "files/tuna/bluefin-cli-migrate/ohio-bluefin-cli-migrate"
 SERVICE = ROOT / "files/tuna/bluefin-cli-migrate/ohio-bluefin-cli-migrate.service"
+PROOF = ROOT / "scripts/system-proof.sh"
 ELEMENT = ROOT / "elements/tuna/bluefin-cli-migrate.bst"
 
 OLD_TAP = "ublue-os/experimental-tap"
@@ -210,6 +211,168 @@ class BluefinCliMigrateTests(unittest.TestCase):
         cellar.chmod(0o555)
         self.addCleanup(cellar.chmod, 0o755)
         self.assertEqual(self.migrate(), ([], ""))
+
+
+# What the proof section calls in the guest. `restart` runs the real hook.
+PROOF_STUBS = {
+    "systemctl": """case "$*" in
+*ConditionTimestampMonotonic*) echo "$TRIED";;
+*ConditionResult*) echo "$CONDITION";;
+*ExecMainStatus*) echo "$MAIN_STATUS";;
+*Result*) echo success;;
+*is-active*) echo inactive; exit 3;;
+*restart*) "$PYTHON" -B "$HOOK" --prefix "$PREFIX" 2>"$HOME/journal";;
+esac
+""",
+    "busctl": 'printf \'{"type":"a(sbbsi)","data":[["%s",false,false,"%s",-1]]}\' $UNMET\n',
+    "sudo": 'case "$*" in *--sync*) ;; *) cat "$HOME/journal";; esac\n',
+    "sleep": 'exec /usr/bin/sleep 0.2\n',
+    "uwelcome": "echo Welcome\n",
+}
+# Mirrors Homebrew's layout: a keg in the Cellar, linked from opt and bin.
+PROOF_BREW = """#!/bin/bash
+[ "$1" != "$FAIL_STEP" ] || exit 1
+keg=$PREFIX/Cellar/bluefin-cli/1.0
+case "$1" in
+uninstall) rm -r "$PREFIX/Cellar/bluefin-cli" "$PREFIX/opt/bluefin-cli" "$PREFIX/bin/bluefin-cli";;
+install)
+    mkdir -p "$keg/bin"
+    echo '{"source": {"tap": "tuna-os/tap"}}' >"$keg/INSTALL_RECEIPT.json"
+    printf '#!/bin/bash\\n[ "$1" != init ] || echo "$INIT"\\n' >"$keg/bin/bluefin-cli"
+    chmod +x "$keg/bin/bluefin-cli"
+    ln -s "$keg" "$PREFIX/opt/bluefin-cli"
+    ln -s "$keg/bin/bluefin-cli" "$PREFIX/bin/bluefin-cli";;
+esac
+"""
+
+
+class SystemProofTests(unittest.TestCase):
+    """The bluefin-cli section of system-proof.sh, run against stubs."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        self.prefix = Path(tmp.name) / "linuxbrew"
+        self.bin = Path(tmp.name) / "bin"
+        for path in (self.home, self.prefix / "Cellar", self.prefix / "bin", self.bin):
+            path.mkdir(parents=True)
+        for name, body in PROOF_STUBS.items():
+            self.executable(self.bin / name, "#!/bin/bash\n" + body)
+        self.executable(self.prefix / "bin/brew", PROOF_BREW)
+        (self.home / ".bashrc").write_text("# mine\n")
+        # As the image's profile.d and skel do. The mention is not a greeting.
+        (self.home / ".profile").write_text(
+            f'PATH={self.bin}:$PATH\n: uwelcome; : bluefin-cli motd show\n'
+            '[ ! -t 1 ] || uwelcome\n. ~/.bashrc\n'
+        )
+
+    def executable(self, path: Path, text: str) -> None:
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def section(self) -> str:
+        text = PROOF.read_text(encoding="utf-8")
+        start = text.index('echo "bluefin-cli migration"')
+        return text[start:text.index('echo "${fails} failure(s)"')]
+
+    def prove(self, hook: Path = SCRIPT, **env: str) -> str:
+        section = self.section()
+        for old, new in (
+            ("/usr/libexec/ohio-bluefin-cli-migrate", str(hook)),
+            ("/home/linuxbrew/.linuxbrew", str(self.prefix)),
+        ):
+            self.assertIn(old, section)
+            section = section.replace(old, new)
+        script = (
+            "set -uo pipefail\nfails=0\n"
+            'ok() { echo "  ok: $*"; }\n'
+            'fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }\n'
+            'journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }\n'
+            + section
+            + 'echo "fails=$fails"\n'
+        )
+        defaults = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "PYTHON": sys.executable,
+            "HOOK": str(hook),
+            "PREFIX": str(self.prefix),
+            "TRIED": "123",
+            "CONDITION": "yes",
+            "MAIN_STATUS": "0",
+            "UNMET": f"ConditionPathExists {self.prefix}/Cellar",
+            "FAIL_STEP": "none",
+            "INIT": ": init ran",
+        }
+        res = subprocess.run(
+            ["bash", "-s"],
+            input=script,
+            env={**defaults, **env},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        return res.stdout + res.stderr
+
+    def test_covers_the_hook_and_its_service(self) -> None:
+        section = self.section()
+        self.assertIn("/usr/libexec/ohio-bluefin-cli-migrate", section)
+        self.assertIn("ohio-bluefin-cli-migrate.service", section)
+
+    def test_payload_without_the_hook(self) -> None:
+        missing = self.home / "missing"
+        output = self.prove(missing, OHIO_SYSTEM_PROOF="optional")
+        self.assertIn(
+            "skipped: the installed payload predates ohio-bluefin-cli-migrate", output
+        )
+        self.assertIn("fails=0", output)
+        self.assertIn("FAIL:", self.prove(missing))
+
+    def test_passes_on_a_moved_install_with_one_greeting(self) -> None:
+        output = self.prove()
+        self.assertIn("fails=0", output)
+        self.assertIn("moved the experimental-tap install to tuna-os/tap", output)
+        self.assertIn("exactly one greeting", output)
+        self.assertEqual((self.home / ".bashrc").read_text(), "# mine\n")
+
+    def test_fails_on_a_second_greeting(self) -> None:
+        output = self.prove(INIT="bluefin-cli motd show")
+        self.assertIn("FAIL: an interactive login shell greeted 2 times", output)
+        self.assertIn("fails=1", output)
+
+    def test_fails_when_init_prints_nothing(self) -> None:
+        self.assertIn("fails=1", self.prove(INIT=""))
+
+    def test_service_never_tried_or_failed(self) -> None:
+        self.assertIn("FAIL: the user manager never tried", self.prove(TRIED="0"))
+        self.assertIn("fails=1", self.prove(MAIN_STATUS="1"))
+
+    def test_only_a_missing_cellar_may_leave_the_condition_unmet(self) -> None:
+        output = self.prove(CONDITION="no")
+        self.assertIn("did not exist at login", output)
+        self.assertIn("fails=0", output)
+        output = self.prove(CONDITION="no", UNMET="ConditionUser !@system")
+        self.assertIn("fails=1", output)
+
+    def test_network_failure_only_warns(self) -> None:
+        for step in ("tap", "fetch"):
+            with self.subTest(step=step):
+                output = self.prove(FAIL_STEP=step)
+                self.assertIn("warning: not proven, network", output)
+                self.assertIn("fails=0", output)
+
+    def test_other_migration_failures_fail_with_the_journal(self) -> None:
+        output = self.prove(FAIL_STEP="install")
+        self.assertIn("fails=1", output)
+        self.assertIn("    | ohio-bluefin-cli-migrate: could not install", output)
+
+    def test_no_homebrew_skips_the_switched_machine_case(self) -> None:
+        (self.prefix / "Cellar").rmdir()
+        output = self.prove(CONDITION="no")
+        self.assertIn("skipped: the switched-machine case", output)
+        self.assertIn("fails=0", output)
 
 
 if __name__ == "__main__":
