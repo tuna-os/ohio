@@ -39,8 +39,9 @@ done
 # Give the session time to draw its first frame for the desktop screenshot.
 sleep 20
 # Tuna's first-login "Welcome to Ohio" dialog covers the desktop and hides the
-# terminal from OCR, and an idle session blanks the display. Turn blanking
-# off, and press Escape, the dialog's Skip.
+# terminal from OCR; desktop-proof-prepare.sh normally keeps it closed. An idle
+# session blanks the display. Turn blanking off, and press Escape, the dialog's
+# Skip, in case dconf could not be updated there.
 # shellcheck disable=SC2016 # expanded by the guest shell
 "${SSH[@]}" 'export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus

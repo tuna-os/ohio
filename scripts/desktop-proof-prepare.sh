@@ -8,6 +8,10 @@
 # first boot lands on the Tuna desktop, enables sshd with password logins,
 # so scripts/desktop-fastfetch-proof.sh can open a terminal in that session,
 # and gives <user> passwordless sudo for scripts/system-proof.sh.
+# It also marks Tuna's welcome dialog as already shown in the distro dconf
+# database, which the image's user profile reads (elements/bluefin/common.bst)
+# and its build compiles with the same `dconf update`
+# (elements/oci/bluefin-base.bst).
 # Only the E2E harness calls this; an installed system never gets it.
 set -euo pipefail
 
@@ -37,5 +41,12 @@ for etc in "${etcs[@]}"; do
     mkdir -p "$etc/sudoers.d"
     printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER_NAME" > "$etc/sudoers.d/90-ohio-e2e"
     chmod 0440 "$etc/sudoers.d/90-ohio-e2e"
+    # Tuna opens its first-login "Welcome to Ohio" dialog over the desktop and
+    # hides the terminal from OCR. Mark it as already shown, as the live ISO
+    # does (files/live-iso/installer/data/dconf-live.ini).
+    mkdir -p "$etc/dconf/db/distro.d"
+    printf "[org/gnome/shell]\nwelcome-dialog-last-shown-version='99.0'\n" > "$etc/dconf/db/distro.d/99-ohio-e2e"
+    dconf update "$etc/dconf/db" ||
+        echo "warning: could not update dconf in ${etc#"$ROOT"}; the welcome dialog may cover the desktop" >&2
     echo "desktop proof: autologin ${USER_NAME} and sshd in ${etc#"$ROOT"}"
 done
