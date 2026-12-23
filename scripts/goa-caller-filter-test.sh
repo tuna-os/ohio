@@ -7,7 +7,7 @@
 # for (goacallerfilter.c) on a private session bus with a fake /proc. Only the
 # source download needs the network; set GOA_TARBALL to use a local copy.
 #
-# Needs dbus-daemon and what goa-provider-test.sh needs.
+# Needs dbus-daemon, gpg, gpgv and what goa-provider-test.sh needs.
 #
 #   just test-goa-caller-filter
 set -euo pipefail

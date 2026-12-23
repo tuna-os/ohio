@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """GNOME Online Accounts with the patches Ohio carries (tuna/gnome-online-accounts.bst)."""
 
+import base64
+import configparser
 from pathlib import Path
 import re
 import subprocess
@@ -122,12 +124,19 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"\+      goa_caller_filter_attach \(self->caller_filter, G_DBUS_OBJECT_SKELETON \(object\)\);\n"
             r"       if \(update_account_object \(self,\n",
         )
-        grants = {
-            app: features.rstrip(";").split(";")
-            for app, features in re.findall(
-                r"\n\+\+\+ b/data/sandbox-grants\.d/(.+)\.conf\n@@ .* @@\n\+\[Grant\]\n\+Features=(.*)\n", patch
-            )
-        }
+        grants = {}
+        for app, body in re.findall(
+            r"\n\+\+\+ b/data/sandbox-grants\.d/(.+)\.conf\n@@ .* @@\n((?:\+.*\n)+)", patch
+        ):
+            grant = configparser.ConfigParser(interpolation=None)
+            grant.read_string(re.sub(r"(?m)^\+", "", body))
+            grants[app] = grant["Grant"]["Features"].rstrip(";").split(";")
+            # Anyone can publish a Flatpak with this app id: the grant is for
+            # the packages that the publisher's key signed.
+            for key in grant["Grant"]["GPGKey"].split(";"):
+                self.assertGreater(len(base64.b64decode(key, validate=True)), 200, app)
+        self.assertEqual(patch.count("+++ b/data/sandbox-grants.d/"), len(grants))
+        self.assertIn("- freedesktop-sdk.bst:components/gnupg.bst\n", ELEMENT.read_text())
         for app in ("org.tunaos.lifafa", "co.hyprlab.Hylki"):
             self.assertEqual(sorted(grants[app]), ["calendar", "contacts", "mail"], app)
         for app, features in grants.items():

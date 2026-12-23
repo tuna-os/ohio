@@ -34,8 +34,10 @@
 #   feature it was granted, and refuses a caller it cannot identify (#361,
 #   tuna-desktop docs/design/accounts-sso.md). Host processes are unaffected.
 #   The grants are in /usr/share/goa-1.0/sandbox-grants.d; a file of the same
-#   name in /etc/goa-1.0/sandbox-grants.d replaces one. `just
-#   test-goa-caller-filter` runs its tests. It starts here, as 0005 and 0007
+#   name in /etc/goa-1.0/sandbox-grants.d replaces one. An app id proves
+#   nothing, so each grant has the key its publisher signs the Flatpak with
+#   (GPGKey, as in a .flatpakrepo), and gpgv checks it: update the grant when
+#   a publisher changes keys. `just test-goa-caller-filter` runs its tests. It starts here, as 0005 and 0007
 #   did: add it to tuna/3.58 before the next export. Drop it when apps use the
 #   accounts portal in place of --talk-name=org.gnome.OnlineAccounts.
 #
@@ -73,6 +75,8 @@ depends:
 - gnome-build-meta.bst:sdk/libsecret.bst
 - gnome-build-meta.bst:sdk/libsoup.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+# gpgv, which goa-daemon runs (patch 0012).
+- freedesktop-sdk.bst:components/gnupg.bst
 - freedesktop-sdk.bst:components/keyutils.bst
 - freedesktop-sdk.bst:components/krb5.bst
 

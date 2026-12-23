@@ -343,10 +343,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            build-essential dbus gettext libadwaita-1-dev libdbus-1-dev \
-            libgcr-4-dev libglib2.0-dev libgtk-4-dev libjson-glib-dev \
-            libkeyutils-dev libkrb5-dev librest-dev libsecret-1-dev \
-            libsoup-3.0-dev libxml2-dev meson ninja-build pkgconf
+            build-essential dbus gettext gnupg gpgv libadwaita-1-dev \
+            libdbus-1-dev libgcr-4-dev libglib2.0-dev libgtk-4-dev \
+            libjson-glib-dev libkeyutils-dev libkrb5-dev librest-dev \
+            libsecret-1-dev libsoup-3.0-dev libxml2-dev meson ninja-build \
+            pkgconf
 
       - name: Build goa-daemon and run the caller filter tests
         run: scripts/goa-caller-filter-test.sh
