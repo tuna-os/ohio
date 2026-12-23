@@ -616,6 +616,11 @@ test-ownership-buildstream:
 test-gvfs-google-drive:
     scripts/gvfs-google-drive-test.sh
 
+# Build GNOME Online Accounts with Ohio's patches and run its sign-in tests.
+[group('test')]
+test-goa-providers:
+    scripts/goa-provider-test.sh
+
 # Real non-root/sudo export in a disposable container; never changes host sudo.
 [group('test')]
 test-ownership-export:

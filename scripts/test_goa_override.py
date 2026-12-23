@@ -96,6 +96,28 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertRegex(text, r"\n\+  provider_class->remove_account += remove_account;\n")
         self.assertIn("+++ b/src/daemon/test-nextcloud-remove.py\n", text)
 
+    def test_the_mail_oauth_protocol_half_is_carried_but_not_shipped(self) -> None:
+        # draft-ietf-mailmaint-oauth-public (#359). Until the provider lands,
+        # the module is compiled into its own test only.
+        patch = next(PATCHES.glob("0011-*.patch")).read_text()
+        for name in ("goamailoauth.c", "goamailoauth.h", "test-mail-oauth.c"):
+            self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
+        self.assertIn("+test('mail-oauth', test_mail_oauth,", patch)
+        self.assertNotRegex(patch, r"(?m)^\+  'goamailoauth\.c',$")
+        self.assertIn("# - 0011 ", ELEMENT.read_text())
+
+    def test_ci_runs_the_sign_in_tests(self) -> None:
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth$")
+        self.assertIn("--fuzz=0", script)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        self.assertIn("run: scripts/goa-provider-test.sh\n", workflow)
+        self.assertIn(
+            "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"
+            "|scripts/goa-provider-test.sh) goa=true",
+            workflow,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
