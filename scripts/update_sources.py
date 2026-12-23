@@ -194,6 +194,11 @@ PINNED = {
     # the patches from tuna-os/gnome-online-accounts (see the element).
     "tuna/gnome-online-accounts.bst": "the same tarball gnome-build-meta builds, plus a patch queue "
                                       "exported from the fork; move both together with the junction",
+    # Override of gnome-build-meta's core-deps/evolution-data-server.bst (see
+    # the element's header).
+    "tuna/evolution-data-server.bst": "the release gnome-build-meta's core-deps/evolution-data-server.bst "
+                                      "builds, plus a patch queue: rebase the patch and move it "
+                                      "with each junction bump",
     # Override of gnome-build-meta's element, kept until the junction moves
     # past commit 8a89846d (see the element's header).
     "gnomeos-deps/thermald.bst": "fixes a renamed upstream tag; drop it, not update it, once the junction moves",

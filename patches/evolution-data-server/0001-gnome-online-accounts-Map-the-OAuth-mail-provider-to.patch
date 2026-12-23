@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Wed, 23 Dec 2026 22:00:00 +0000
+Subject: [PATCH] gnome-online-accounts: Map the OAuth mail provider to webdav
+
+evolution-data-server creates no collection for a GNOME Online Accounts
+provider type it does not know. An account of type "mail_oauth", the
+provider TunaOS carries for mail servers that implement
+draft-ietf-mailmaint-oauth-public, therefore got no mail account, calendar
+or address book (tuna-os/ohio#365).
+
+Map the type to the "webdav" collection backend. The module creates the
+mail sources from GOA's Mail interface whatever the backend is, and this
+backend adds CalDAV and CardDAV children found at the URIs of GOA's
+Calendar and Contacts interfaces. For an account with neither interface,
+the discovery returns before it sends a request.
+
+Upstream-Status: Inappropriate [the provider is carried only in TunaOS]
+Exit: Drop when TunaOS stops carrying the provider, or upstream maps it
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ .../gnome-online-accounts/module-gnome-online-accounts.c      | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+index 2a5e27c..073e562 100644
+--- a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
++++ b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+@@ -142,6 +142,10 @@ gnome_online_accounts_get_backend_name (const gchar *goa_provider_type)
+ 	if (g_str_equal (goa_provider_type, "imap_smtp"))
+ 		eds_backend_name = "none";
+ 
++	/* CalDAV and CardDAV are discovered at the URIs GOA exposes, if any. */
++	if (g_str_equal (goa_provider_type, "mail_oauth"))
++		eds_backend_name = "webdav";
++
+ 	if (g_str_equal (goa_provider_type, "owncloud"))
+ 		eds_backend_name = "webdav";
+ 
+-- 
+2.52.0
