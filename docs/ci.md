@@ -18,6 +18,11 @@ disagrees with this page.
 | `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` in lockstep on `ohio` and `ohio-nvidia` by digest after both ISO and install gates |
 | `track-bst-sources.yml`, `track-tuna-desktop.yml`, `follow-dakota.yml` | Daily | Pull requests that update `.bst` sources, Tuna Desktop and the Dakota junctions |
 
+`build-ohio.yml` has a manual input, `prune_public_cached`, that leaves
+publicly cached artifacts out of the base image's CAS archives. It is off by
+default and exists to measure tuna-os/bst-ci#152; the NVIDIA build in the same
+run is never pruned, so it is the control.
+
 The tracking workflows open their pull requests with the tuna-os `BOT_TOKEN`
 secret. A pull request opened with the built-in `GITHUB_TOKEN` starts no
 `pull_request` workflows, so it would never get the gates above.
