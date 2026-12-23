@@ -39,7 +39,9 @@ needs.
 - `bluefin/nsswitch-sss.bst` adds `sss` after `files` on the `passwd`, `group`
   and `shadow` lines of `/etc/nsswitch.conf`, and nss-mdns (`mdns4_minimal`)
   before `resolve` on the `hosts` line, because avahi is the image's only mDNS
-  stack. The other lines stay as supplied by systemd's factory `nsswitch.conf`.
+  stack. `files` and `myhostname` move ahead of `mdns4_minimal`, so `.local`
+  names in `/etc/hosts` and the machine's own name still resolve. The other
+  lines stay as supplied by systemd's factory `nsswitch.conf`.
 
 Ordering contract:
 
