@@ -356,15 +356,17 @@ entry_matches_active() { # <entry-file> <active-ids>
 # Whether the ESP is mounted where check_boot_entries reads entries. The paths
 # alone do not tell: /boot/loader/entries is on the ESP when that is mounted at
 # /boot, and on another file system when it is not. An automount counts only
-# once it has mounted the ESP.
+# once it has mounted the ESP. Every mount table lists "/", so one without it
+# is unknown, not unmounted.
 esp_state() { # prints mounted, unmounted or unknown
-	local mount_point rest
+	local mount_point rest state=unknown
 	if [[ ! -r "${R}/proc/self/mountinfo" ]]; then
 		echo unknown
 		return
 	fi
 	while read -r _ _ _ _ mount_point rest; do
 		case "$mount_point" in
+		/) state=unmounted ;;
 		/boot | /boot/efi | /efi)
 			if [[ "$rest" == *" - vfat "* ]]; then
 				echo mounted
@@ -373,13 +375,15 @@ esp_state() { # prints mounted, unmounted or unknown
 			;;
 		esac
 	done <"${R}/proc/self/mountinfo"
-	echo unmounted
+	echo "$state"
 }
 
 # Boot loader entries take their title from PRETTY_NAME. A live medium and a
-# composefs system with an unmounted ESP have none to read. On switched or
-# upgraded systems, scope checks to the booted and staged deployments so older
-# rollback entries from a previous OS are skipped without modification.
+# composefs system with an unmounted ESP have none to read; anywhere else, no
+# entries is a failure.
+# On switched or upgraded systems, scope checks to the booted and staged
+# deployments so older rollback entries from a previous OS are skipped without
+# modification.
 check_boot_entries() {
 	local entry title active_ids="" bad="" n=0 total=0 skipped_old=0 esp_total=0 esp composefs_only=0
 	active_ids="$(active_deployment_ids)"
@@ -406,10 +410,12 @@ check_boot_entries() {
 	if grep -q '^composefs:' <<<"$active_ids" && ! grep -qv '^composefs:' <<<"$active_ids"; then
 		composefs_only=1
 	fi
-	if [[ $total -eq 0 && $composefs_only -eq 1 && "$esp" == mounted ]] && ! is_live_boot; then
-		fail boot.bls "the ESP is mounted but has no entry of the booted/staged deployment"
-	elif [[ $total -eq 0 ]]; then
-		skip boot.bls "no boot loader entries readable"
+	if [[ $total -eq 0 ]]; then
+		if [[ "$esp" == unmounted ]] || is_live_boot; then
+			skip boot.bls "no boot loader entries readable"
+		else
+			fail boot.bls "no entry of the booted/staged deployment is readable (ESP mount state: ${esp})"
+		fi
 	elif [[ $n -eq 0 && $esp_total -eq 0 && $composefs_only -eq 1 && "$esp" == unmounted ]]; then
 		# A composefs deployment boots from an entry on the ESP. With the ESP
 		# unmounted, /boot/loader/entries holds only entries of other

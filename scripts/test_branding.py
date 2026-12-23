@@ -306,6 +306,26 @@ class RuntimeCheckTests(unittest.TestCase):
         self.mounts(("/", "erofs"))
         self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
 
+    def test_no_entries_fails_when_the_mounts_are_unknown_except_on_live_media(self):
+        self.booted_entry.unlink()
+        mountinfo = self.root / "proc/self/mountinfo"
+        # /proc/self/mountinfo always lists "/": a file without it was not read whole.
+        for text in (None, "", "1 1 8:1 / /boot rw,relatime shared:1 - ext4 /dev/sda1 rw\n"):
+            with self.subTest(mountinfo=text):
+                self.write("proc/cmdline", f"rw composefs={self.BOOTED}\n")
+                mountinfo.unlink(missing_ok=True) if text is None else mountinfo.write_text(text)
+                self.assert_failed("boot.bls")
+                self.write("proc/cmdline", f"dakota.live composefs={self.BOOTED}\n")
+                self.assertRegex(self.verdict(), r"^TUNAOS_BRANDING_OK .* skipped=1$")
+
+    def test_no_entries_fails_when_the_booted_deployment_is_not_composefs(self):
+        self.booted_entry.unlink()
+        self.stub("bootc", "")
+        for cmdline in ("rw ostree=/ostree/boot.0/default/c/0\n", "rw\n"):
+            with self.subTest(cmdline=cmdline):
+                self.write("proc/cmdline", cmdline)
+                self.assert_failed("boot.bls")
+
     def test_generic_banner_fails_on_fresh_installs_and_live_media(self):
         self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
         self.write("etc/issue", self.GENERIC_BANNER)
