@@ -9,7 +9,9 @@ from pathlib import Path
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -185,6 +187,92 @@ class BrandingSourceTests(unittest.TestCase):
         pin = (ROOT / "branding/tunaos.pin").read_text()
         self.assertRegex(pin, r"(?m)^TUNAOS_COMMIT=[0-9a-f]{40}$")
         self.assertIn("/^branding/tunaos\\\\.pin$/", (ROOT / "renovate.json").read_text())
+
+
+class RuntimeCheckTests(unittest.TestCase):
+    """The rendered verify-sibling-branding over a fixture root (tuna-os/ohio#157)."""
+
+    BOOTED, OLD = "a" * 128, "b" * 128
+    GENERIC_BANNER = "\\S\nKernel \\r on \\m (\\l)\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, self.bin = Path(tmp.name) / "root", Path(tmp.name) / "bin"
+        self.env = branding_env()
+        shutil.copytree(GENERATED / "rootfs", self.root)
+        self.bin.mkdir()
+        self.write("usr/lib/os-release", (GENERATED / "os-release").read_text())
+        self.write("usr/share/factory/etc/issue", self.GENERIC_BANNER)
+        self.write("proc/sys/kernel/hostname", self.env["SIBLING_DEFAULT_HOSTNAME"] + "\n")
+        self.write("proc/cmdline", f"rw composefs={self.BOOTED}\n")
+        theme = self.env["SIBLING_PLYMOUTH"]
+        self.write(f"usr/share/plymouth/themes/{theme}/{theme}.plymouth", "")
+        for icons in ("icons/hicolor/scalable/apps", "pixmaps"):
+            self.write(f"usr/share/{icons}/{self.env['TUNAOS_PROJECT_ID']}.svg", "")
+        self.stub("fastfetch", f"{self.env['SIBLING_NAME']} part of {self.env['TUNAOS_PROJECT_NAME']}, "
+                  f"built on {self.env['SIBLING_BASE']}")
+        self.bootc_status(rollback=True)
+        self.booted_entry = self.entry("boot/efi", "new", self.env["SIBLING_NAME"], self.BOOTED)
+
+    def write(self, path: str, text: str) -> Path:
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        return file
+
+    def stub(self, name: str, output: str) -> None:
+        (self.bin / name).write_text(f"#!/bin/sh\ncat <<'EOF'\n{output}\nEOF\n")
+        (self.bin / name).chmod(0o755)
+
+    def bootc_status(self, rollback: bool) -> None:
+        self.stub("bootc", json.dumps({"status": {
+            "booted": {"composefs": {"verity": self.BOOTED}}, "staged": None,
+            "rollback": {"composefs": {"verity": self.OLD}} if rollback else None}}))
+
+    def entry(self, boot: str, name: str, title: str, verity: str) -> Path:
+        return self.write(f"{boot}/loader/entries/{name}.conf",
+                          f"title {title}\noptions rw composefs={verity}\n")
+
+    def verdict(self) -> str:
+        script = self.root / "usr/libexec/tunaos/verify-sibling-branding"
+        result = subprocess.run(["bash", str(script)], check=False, capture_output=True, text=True,
+                                env={**os.environ, "SIBLING_BRANDING_ROOT": str(self.root),
+                                     "PATH": f"{self.bin}:{os.environ['PATH']}"})
+        verdict = result.stdout.splitlines()[-1]
+        self.assertEqual(result.returncode, 0 if "TUNAOS_BRANDING_OK" in verdict else 1,
+                         result.stdout + result.stderr)
+        return verdict
+
+    def assert_failed(self, checks: str) -> None:
+        self.assertRegex(self.verdict(), rf"^TUNAOS_BRANDING_FAIL .* failed={re.escape(checks)}$")
+
+    def test_switched_machine_passes_and_keeps_the_old_deployment(self):
+        issue = self.write("etc/issue", self.GENERIC_BANNER)
+        old = self.entry("boot/efi", "old", "Bluefin", self.OLD)
+        before = old.read_text()
+        self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
+        self.assertEqual(old.read_text(), before)
+        self.assertEqual(issue.read_text(), self.GENERIC_BANNER)
+
+    def test_ostree_switch_with_an_unmounted_esp_passes(self):
+        shutil.rmtree(self.root / "boot/efi")
+        self.write("boot/loader/entries/ostree-1.conf",
+                   "title Bluefin\noptions rw ostree=/ostree/boot.0/default/c/0\n")
+        self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
+
+    def test_generic_banner_fails_on_fresh_installs_and_live_media(self):
+        self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
+        self.write("etc/issue", self.GENERIC_BANNER)
+        self.bootc_status(rollback=False)
+        self.assert_failed("issue")
+        self.bootc_status(rollback=True)
+        self.write("proc/cmdline", f"dakota.live composefs={self.BOOTED}\n")
+        self.assert_failed("issue")
+
+    def test_a_wrong_title_on_the_booted_entry_still_fails(self):
+        self.entry("boot/efi", "new", "Bluefin", self.BOOTED)
+        self.assert_failed("boot.bls")
 
 
 if __name__ == "__main__":
