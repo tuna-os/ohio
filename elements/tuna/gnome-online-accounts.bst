@@ -27,13 +27,21 @@
 #   account is removed (#358). It needs 0003 and no other patch. Written
 #   here, not in the fork yet: add it to tuna/3.58 before the next export.
 # - 0011 adds the protocol half of an OAuth sign-in to mail servers that
-#   implement draft-ietf-mailmaint-oauth-public (#359). Only its test is
-#   built from it, so no provider appears; `just test-goa-providers` runs it.
-#   It needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
+#   implement draft-ietf-mailmaint-oauth-public (#359). 0013's provider uses
+#   it; here only its test is built. `just test-goa-providers` runs it. It
+#   needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
 # - 0012 adds a library that finds the Matrix, mail, calendar, contacts and
 #   Nextcloud services of one address (tuna-desktop
 #   docs/design/accounts-sso.md, #1692). Nothing calls it yet. Written here
 #   (#357): add it to the fork before the next export, or that drops it.
+# - 0013 adds the OAuth mail provider on top of 0011 (#359), behind the
+#   meson option mail_oauth. The option is off by default and stays off here,
+#   so the image has no such provider; `just test-goa-providers` turns it on
+#   for its goa-daemon test. evolution-data-server 3.62.2, which Ohio's
+#   gnome-build-meta builds, gives a provider type it does not know no
+#   sources at all: no calendar, no contacts and no Evolution mail account.
+#   Its GOA module has to learn mail_oauth before the option is of use there.
+#   Ohio's own until it lands in the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
