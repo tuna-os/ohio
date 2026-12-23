@@ -1,4 +1,4 @@
-# gvfs with a read-only Google Drive backend on the Drive v3 REST API and
+# gvfs with a Google Drive backend on the Drive v3 REST API and
 # libsoup 3 (patches/gvfs/, #339), decided on tuna-os/tuna-desktop#1976.
 # libgdata, which gvfs's deprecated `google` option needs, is not built: it
 # depends on the end-of-life libsoup 2.
