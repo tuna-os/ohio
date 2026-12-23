@@ -25,6 +25,12 @@
 #   an entry, the switch writes yes/no, and "Reset" deletes the entry. Carried
 #   until the accounts portal grant format changes or GNOME gains a generic
 #   portal-grants UI.
+# - 0005 adds a "Remote Support (Tuna Remote)" row to System > Remote Desktop >
+#   Desktop Sharing (tuna-os/ohio#341). It launches org.tunaos.Remote.desktop
+#   and is shown only while that entry is installed, on the host or as a
+#   Flatpak; Ohio does not install Tuna Remote. The build runs the patch's test
+#   (see build-commands). Carried until Ohio stops offering Tuna Remote from
+#   Settings, or Tuna Desktop has its own Settings app.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto
@@ -91,3 +97,10 @@ variables:
   meson-local: >-
     -Ddocumentation=true
     -Dmalcontent=true
+
+config:
+  build-commands:
+    (>):
+    # Patch 0005's test: a fixture desktop entry, no display or session bus.
+    - |
+      meson test -C %{build-dir} --no-rebuild --print-errorlogs test-tuna-remote-launcher
