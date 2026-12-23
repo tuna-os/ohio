@@ -1407,7 +1407,7 @@ index 0000000..ce1e854
 +
 +#endif /* __GOA_DISCOVERY_H__ */
 diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
-index 4da2160..d33e1f2 100644
+index a3901a6..e0c0813 100644
 --- a/src/goabackend/meson.build
 +++ b/src/goabackend/meson.build
 @@ -6,6 +6,7 @@ libgoa_backend_sources = files(
@@ -1418,9 +1418,9 @@ index 4da2160..d33e1f2 100644
    'goaewsclient.c',
    'goaexchangeprovider.c',
    'goagoogleprovider.c',
-@@ -130,6 +131,17 @@ test_matrix_auth = executable(
+@@ -142,6 +143,17 @@ test_mail_oauth = executable(
  )
- test('matrix-auth', test_matrix_auth, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ test('mail-oauth', test_mail_oauth, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
  
 +# Discovery from one address, against a fake resolver and fake https servers.
 +test_discovery = executable(
