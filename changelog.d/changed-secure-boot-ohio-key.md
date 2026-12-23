@@ -1,0 +1,1 @@
+Ohio's kernel and boot loader are now signed with Ohio's own key instead of Dakota's: on a machine with Secure Boot on, turn it off before this update, boot Ohio, run `ujust enroll-secure-boot-key`, finish in MokManager, then turn it on again.
