@@ -64,6 +64,30 @@ class NsswitchSssTests(unittest.TestCase):
             self.assertIn("group lacks 'files sss'", result.stderr)
             self.assertIn("group: compat\n", result.stderr)
 
+    def test_hosts_without_resolve_fails_the_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            factory = root / "share/factory/etc/nsswitch.conf"
+            factory.parent.mkdir(parents=True)
+            factory.write_text("passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n")
+            commands = (
+                _install_commands()
+                .replace("%{datadir}", str(root / "share"))
+                .replace("%{install-root}", str(root / "image"))
+                .replace("%{sysconfdir}", "/etc")
+            )
+            result = subprocess.run(
+                ["bash", "-eu", "-c", commands],
+                cwd=root,
+                env={"PATH": os.environ["PATH"]},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("hosts lacks 'mdns4_minimal", result.stderr)
+
     def test_installs_from_systemd_factory_and_preserves_other_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -102,7 +126,13 @@ class NsswitchSssTests(unittest.TestCase):
             self.assertIn("passwd: files sss systemd\n", installed)
             self.assertIn("group: files sss systemd\n", installed)
             self.assertIn("shadow: files sss\n", installed)
-            self.assertIn("hosts: mymachines resolve [!UNAVAIL=return] files myhostname dns\n", installed)
+            # systemd-resolved's mDNS is off (network.bst), so nss-mdns must
+            # answer .local names before `resolve` ends the lookup.
+            self.assertIn(
+                "hosts: mymachines mdns4_minimal [NOTFOUND=return] "
+                "resolve [!UNAVAIL=return] files myhostname dns\n",
+                installed,
+            )
             self.assertIn("netgroup: nis\n", installed)
 
 
