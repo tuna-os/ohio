@@ -621,6 +621,11 @@ test-gvfs-google-drive:
 test-goa-providers:
     scripts/goa-provider-test.sh
 
+# Build goa-daemon with Ohio's patches and run the tests of its sandbox caller filter.
+[group('test')]
+test-goa-caller-filter:
+    scripts/goa-caller-filter-test.sh
+
 # Real non-root/sudo export in a disposable container; never changes host sudo.
 [group('test')]
 test-ownership-export:

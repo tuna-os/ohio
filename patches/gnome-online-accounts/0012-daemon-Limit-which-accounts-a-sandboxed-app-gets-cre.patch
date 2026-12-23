@@ -1,0 +1,1394 @@
+From 601cdc76b017d35ff976e75192599156c6b77af5 Mon Sep 17 00:00:00 2001
+From: "tuna-reef-hive[bot]"
+ <350451359+tuna-reef-hive[bot]@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:16:12 +0000
+Subject: [PATCH] daemon: Limit which accounts a sandboxed app gets credentials
+ for
+
+Any process that may talk to org.gnome.OnlineAccounts could fetch the
+credentials of every account. A Flatpak app with that permission for its
+mail could also fetch the Matrix device's token.
+
+goa-daemon now checks each GetAccessToken, GetPassword and GetTicket call,
+on every account and whatever the provider, before the provider sees it:
+
+- A process outside any sandbox is answered as before.
+- A Flatpak app is answered when the account has a feature the app was
+  granted, and gets org.freedesktop.DBus.Error.AccessDenied otherwise.
+- A caller that cannot be identified is refused. It is never taken for a
+  host process.
+
+The app is identified as the desktop portals do it, from .flatpak-info in
+the root directory of the calling process. The process comes from the bus,
+as a pidfd when the bus has one, so that a reused process id cannot stand
+in for another process.
+
+Grants are key files named after the app, in
+/usr/share/goa-1.0/sandbox-grants.d. A file of the same name in
+/etc/goa-1.0/sandbox-grants.d replaces the shipped one. Lifafa, under its
+own id and its upstream's (Hylki), and Evolution get mail, calendar and
+contacts. Geary gets mail.
+
+The hook is GDBusObjectSkeleton::authorize-method. GDBus emits it for each
+method call on the object, with and without
+G_DBUS_INTERFACE_SKELETON_FLAGS_HANDLE_METHOD_INVOCATIONS_IN_THREAD, and
+always in a worker thread once a handler is connected.
+
+https://docs.gtk.org/gio/signal.DBusObjectSkeleton.authorize-method.html
+
+Upstream-Status: Inappropriate [per-app grants are TunaOS policy until the accounts portal replaces direct access]
+
+Assisted-by: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ data/meson.build                              |  11 +
+ data/sandbox-grants.d/co.hyprlab.Hylki.conf   |   2 +
+ .../sandbox-grants.d/org.gnome.Evolution.conf |   2 +
+ data/sandbox-grants.d/org.gnome.Geary.conf    |   2 +
+ data/sandbox-grants.d/org.tunaos.lifafa.conf  |   2 +
+ meson.build                                   |   1 +
+ src/daemon/goacallerfilter.c                  | 483 +++++++++++++
+ src/daemon/goacallerfilter.h                  |  37 +
+ src/daemon/goadaemon.c                        |   8 +
+ src/daemon/meson.build                        |  17 +
+ src/daemon/test-caller-filter.c               | 639 ++++++++++++++++++
+ 11 files changed, 1204 insertions(+)
+ create mode 100644 data/sandbox-grants.d/co.hyprlab.Hylki.conf
+ create mode 100644 data/sandbox-grants.d/org.gnome.Evolution.conf
+ create mode 100644 data/sandbox-grants.d/org.gnome.Geary.conf
+ create mode 100644 data/sandbox-grants.d/org.tunaos.lifafa.conf
+ create mode 100644 src/daemon/goacallerfilter.c
+ create mode 100644 src/daemon/goacallerfilter.h
+ create mode 100644 src/daemon/test-caller-filter.c
+
+diff --git a/data/meson.build b/data/meson.build
+index 6534693..34549da 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -44,6 +44,17 @@ if enable_goabackend
+   )
+ endif
+ 
++# What a sandboxed app may get credentials for (src/daemon/goacallerfilter.c).
++if enable_goabackend
++  install_data(
++    'sandbox-grants.d/co.hyprlab.Hylki.conf',
++    'sandbox-grants.d/org.gnome.Evolution.conf',
++    'sandbox-grants.d/org.gnome.Geary.conf',
++    'sandbox-grants.d/org.tunaos.lifafa.conf',
++    install_dir: goa_datadir / 'goa-1.0' / 'sandbox-grants.d',
++  )
++endif
++
+ daemon_conf = configuration_data()
+ daemon_conf.set('libexecdir', goa_libexecdir)
+ i18n.merge_file(
+diff --git a/data/sandbox-grants.d/co.hyprlab.Hylki.conf b/data/sandbox-grants.d/co.hyprlab.Hylki.conf
+new file mode 100644
+index 0000000..68ad104
+--- /dev/null
++++ b/data/sandbox-grants.d/co.hyprlab.Hylki.conf
+@@ -0,0 +1,2 @@
++[Grant]
++Features=mail;calendar;contacts
+diff --git a/data/sandbox-grants.d/org.gnome.Evolution.conf b/data/sandbox-grants.d/org.gnome.Evolution.conf
+new file mode 100644
+index 0000000..68ad104
+--- /dev/null
++++ b/data/sandbox-grants.d/org.gnome.Evolution.conf
+@@ -0,0 +1,2 @@
++[Grant]
++Features=mail;calendar;contacts
+diff --git a/data/sandbox-grants.d/org.gnome.Geary.conf b/data/sandbox-grants.d/org.gnome.Geary.conf
+new file mode 100644
+index 0000000..ef801cd
+--- /dev/null
++++ b/data/sandbox-grants.d/org.gnome.Geary.conf
+@@ -0,0 +1,2 @@
++[Grant]
++Features=mail
+diff --git a/data/sandbox-grants.d/org.tunaos.lifafa.conf b/data/sandbox-grants.d/org.tunaos.lifafa.conf
+new file mode 100644
+index 0000000..68ad104
+--- /dev/null
++++ b/data/sandbox-grants.d/org.tunaos.lifafa.conf
+@@ -0,0 +1,2 @@
++[Grant]
++Features=mail;calendar;contacts
+diff --git a/meson.build b/meson.build
+index 152e34c..ea8aa29 100644
+--- a/meson.build
++++ b/meson.build
+@@ -32,6 +32,7 @@ goa_libdir = join_paths(goa_prefix, get_option('libdir'))
+ goa_libexecdir = join_paths(goa_prefix, get_option('libexecdir'))
+ goa_localedir = join_paths(goa_prefix, get_option('localedir'))
+ goa_mandir = join_paths(goa_prefix, get_option('mandir'))
++goa_sysconfdir = join_paths(goa_prefix, get_option('sysconfdir'))
+ 
+ goa_pkgdatadir = join_paths(goa_datadir, meson.project_name())
+ goa_pkgincludedir = join_paths(goa_includedir, goa_api_name)
+diff --git a/src/daemon/goacallerfilter.c b/src/daemon/goacallerfilter.c
+new file mode 100644
+index 0000000..1a23a10
+--- /dev/null
++++ b/src/daemon/goacallerfilter.c
+@@ -0,0 +1,483 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * A sandboxed app gets credentials only for accounts with a feature it was
++ * granted. Host processes run with the person's own authority, and get what
++ * they ask for. A caller that cannot be identified gets nothing.
++ *
++ * A grant is a key file named after the app:
++ *
++ *   /usr/share/goa-1.0/sandbox-grants.d/org.example.App.conf
++ *   [Grant]
++ *   Features=mail;calendar;contacts
++ *
++ * A file of the same name in /etc/goa-1.0/sandbox-grants.d replaces it.
++ */
++
++#define _GNU_SOURCE /* O_PATH */
++
++#include "config.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <glib/gstdio.h>
++
++#include "goacallerfilter.h"
++
++#define MAX_FLATPAK_INFO (1024 * 1024)
++#define BUS_TIMEOUT_MSEC 5000
++#define IFACE            "org.gnome.OnlineAccounts."
++
++/* Never changes after goa_caller_filter_new(), because GDBus runs the
++ * authorize-method handlers in worker threads.
++ */
++struct _GoaCallerFilter
++{
++  char *proc_root;
++  char *admin_grants_dir;
++  char *shipped_grants_dir;
++};
++
++/* The methods that hand out a credential. */
++static const struct
++{
++  const char *interface;
++  const char *method;
++} filtered[] = {
++  { IFACE "OAuth2Based", "GetAccessToken" },
++  { IFACE "OAuthBased", "GetAccessToken" },
++  { IFACE "PasswordBased", "GetPassword" },
++  { IFACE "Ticketing", "GetTicket" },
++};
++
++/* What a grant can name, and the interface an account has while the feature
++ * is switched on.
++ */
++static const struct
++{
++  const char *name;
++  const char *interface;
++} features[] = {
++  { "calendar", IFACE "Calendar" },
++  { "chat", IFACE "Chat" },
++  { "contacts", IFACE "Contacts" },
++  { "documents", IFACE "Documents" },
++  { "files", IFACE "Files" },
++  { "mail", IFACE "Mail" },
++  { "maps", IFACE "Maps" },
++  { "music", IFACE "Music" },
++  { "photos", IFACE "Photos" },
++  { "printers", IFACE "Printers" },
++  { "read-later", IFACE "ReadLater" },
++  { "ticketing", IFACE "Ticketing" },
++  { "todo", IFACE "Todo" },
++};
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++GoaCallerFilter *
++goa_caller_filter_new (const char *proc_root,
++                       const char *admin_grants_dir,
++                       const char *shipped_grants_dir)
++{
++  GoaCallerFilter *self = g_atomic_rc_box_new0 (GoaCallerFilter);
++
++  self->proc_root = g_strdup (proc_root);
++  self->admin_grants_dir = g_strdup (admin_grants_dir);
++  self->shipped_grants_dir = g_strdup (shipped_grants_dir);
++  return self;
++}
++
++GoaCallerFilter *
++goa_caller_filter_ref (GoaCallerFilter *self)
++{
++  return g_atomic_rc_box_acquire (self);
++}
++
++static void
++caller_filter_clear (gpointer data)
++{
++  GoaCallerFilter *self = data;
++
++  g_free (self->proc_root);
++  g_free (self->admin_grants_dir);
++  g_free (self->shipped_grants_dir);
++}
++
++void
++goa_caller_filter_unref (GoaCallerFilter *self)
++{
++  g_atomic_rc_box_release_full (self, caller_filter_clear);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static gboolean
++fail_errno (GError **error, const char *what, const char *path)
++{
++  int errsv = errno;
++
++  g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errsv), "%s %s: %s", what, path, g_strerror (errsv));
++  return FALSE;
++}
++
++/* The process a pidfd refers to, or -1 when it has exited. */
++static int
++pidfd_get_pid (int pidfd)
++{
++  g_autofree char *path = g_strdup_printf ("/proc/self/fdinfo/%d", pidfd);
++  g_autofree char *contents = NULL;
++  g_auto(GStrv) lines = NULL;
++  gsize i;
++
++  if (!g_file_get_contents (path, &contents, NULL, NULL))
++    return -1;
++
++  lines = g_strsplit (contents, "\n", -1);
++  for (i = 0; lines[i] != NULL; i++)
++    {
++      gint64 pid;
++
++      if (g_str_has_prefix (lines[i], "Pid:") &&
++          g_ascii_string_to_signed (g_strstrip (lines[i] + strlen ("Pid:")), 10, 1, G_MAXINT, &pid, NULL))
++        return (int) pid;
++    }
++  return -1;
++}
++
++static gboolean
++pidfd_is_alive (int pidfd)
++{
++  struct pollfd pfd = { .fd = pidfd, .events = POLLIN };
++
++  /* It becomes readable when the process exits. */
++  return poll (&pfd, 1, 0) == 0;
++}
++
++/* The process in a GetConnectionCredentials reply. With a pidfd,
++ * out_pidfd holds it, so that the caller can check afterwards that the id
++ * still meant the same process. Without one it is -1.
++ */
++gboolean
++goa_caller_filter_get_process (GVariant     *credentials,
++                               GUnixFDList  *fd_list,
++                               int          *out_pid,
++                               int          *out_pidfd,
++                               GError      **error)
++{
++  gint32 handle;
++  guint32 pid;
++
++  *out_pid = -1;
++  *out_pidfd = -1;
++
++  if (g_variant_lookup (credentials, "ProcessFD", "h", &handle))
++    {
++      g_autofd int pidfd = -1;
++
++      if (fd_list == NULL || handle < 0 || handle >= g_unix_fd_list_get_length (fd_list))
++        {
++          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "the bus sent no pidfd with its handle");
++          return FALSE;
++        }
++      pidfd = g_unix_fd_list_get (fd_list, handle, error);
++      if (pidfd < 0)
++        return FALSE;
++      *out_pid = pidfd_get_pid (pidfd);
++      if (*out_pid < 0)
++        {
++          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "the process is gone");
++          return FALSE;
++        }
++      *out_pidfd = g_steal_fd (&pidfd);
++      return TRUE;
++    }
++
++  if (g_variant_lookup (credentials, "ProcessID", "u", &pid) && pid > 0 && pid <= G_MAXINT)
++    {
++      *out_pid = (int) pid;
++      return TRUE;
++    }
++
++  g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "the bus does not know its process");
++  return FALSE;
++}
++
++static gboolean
++is_app_id (const char *id)
++{
++  gsize len = strlen (id);
++
++  return len > 0 && len <= 255 && strchr (id, '.') != NULL &&
++         strspn (id, G_CSET_A_2_Z G_CSET_a_2_z G_CSET_DIGITS "._-") == len;
++}
++
++/* The name in the [Application] group of a .flatpak-info file. The first one
++ * counts, as in tuna-desktop's accounts portal.
++ */
++static char *
++parse_flatpak_info (const char *text)
++{
++  g_auto(GStrv) lines = g_strsplit (text, "\n", -1);
++  gboolean in_application = FALSE;
++  gsize i;
++
++  for (i = 0; lines[i] != NULL; i++)
++    {
++      char *line = g_strstrip (lines[i]);
++
++      if (line[0] == '[' && g_str_has_suffix (line, "]"))
++        in_application = g_str_equal (line, "[Application]");
++      else if (in_application && g_str_has_prefix (line, "name="))
++        {
++          const char *id = g_strchug (line + strlen ("name="));
++
++          return is_app_id (id) ? g_strdup (id) : NULL;
++        }
++    }
++  return NULL;
++}
++
++/* Sets out_app_id to NULL for a process outside any sandbox. That is the case
++ * only when its root directory can be opened and has no .flatpak-info. Every
++ * other failure is an error, and never means the host.
++ */
++static gboolean
++identify_process (GoaCallerFilter  *self,
++                  int               pid,
++                  char            **out_app_id,
++                  GError          **error)
++{
++  g_autofree char *root = g_strdup_printf ("%s/%d/root", self->proc_root, pid);
++  g_autofree char *text = NULL;
++  g_autofd int root_fd = -1;
++  g_autofd int fd = -1;
++  struct stat st;
++  gsize len = 0;
++
++  *out_app_id = NULL;
++
++  root_fd = open (root, O_PATH | O_DIRECTORY | O_CLOEXEC);
++  if (root_fd < 0)
++    return fail_errno (error, "cannot open", root);
++
++  fd = openat (root_fd, ".flatpak-info", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
++  if (fd < 0)
++    {
++      if (errno == ENOENT)
++        return TRUE;
++      return fail_errno (error, "cannot open .flatpak-info in", root);
++    }
++  if (fstat (fd, &st) < 0)
++    return fail_errno (error, "cannot stat .flatpak-info in", root);
++  if (!S_ISREG (st.st_mode))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE, ".flatpak-info in %s is not a file", root);
++      return FALSE;
++    }
++
++  text = g_malloc (MAX_FLATPAK_INFO + 1);
++  while (len <= MAX_FLATPAK_INFO)
++    {
++      gssize n = read (fd, text + len, MAX_FLATPAK_INFO + 1 - len);
++
++      if (n < 0 && errno == EINTR)
++        continue;
++      if (n < 0)
++        return fail_errno (error, "cannot read .flatpak-info in", root);
++      if (n == 0)
++        break;
++      len += n;
++    }
++  if (len <= MAX_FLATPAK_INFO && g_utf8_validate (text, len, NULL))
++    {
++      text[len] = '\0';
++      *out_app_id = parse_flatpak_info (text);
++    }
++  if (*out_app_id == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, ".flatpak-info in %s names no application", root);
++      return FALSE;
++    }
++  return TRUE;
++}
++
++static gboolean
++identify_caller (GoaCallerFilter        *self,
++                 GDBusMethodInvocation  *invocation,
++                 char                  **out_app_id,
++                 GError                **error)
++{
++  const char *sender = g_dbus_method_invocation_get_sender (invocation);
++  g_autoptr(GUnixFDList) fd_list = NULL;
++  g_autoptr(GVariant) reply = NULL;
++  g_autoptr(GVariant) credentials = NULL;
++  g_autofree char *app_id = NULL;
++  g_autofd int pidfd = -1;
++  int pid;
++
++  *out_app_id = NULL;
++
++  if (sender == NULL)
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "the call has no sender");
++      return FALSE;
++    }
++
++  reply = g_dbus_connection_call_with_unix_fd_list_sync (g_dbus_method_invocation_get_connection (invocation),
++                                                         "org.freedesktop.DBus",
++                                                         "/org/freedesktop/DBus",
++                                                         "org.freedesktop.DBus",
++                                                         "GetConnectionCredentials",
++                                                         g_variant_new ("(s)", sender),
++                                                         G_VARIANT_TYPE ("(a{sv})"),
++                                                         G_DBUS_CALL_FLAGS_NONE,
++                                                         BUS_TIMEOUT_MSEC,
++                                                         NULL, &fd_list,
++                                                         NULL, error);
++  if (reply == NULL)
++    return FALSE;
++  credentials = g_variant_get_child_value (reply, 0);
++
++  if (!goa_caller_filter_get_process (credentials, fd_list, &pid, &pidfd, error) ||
++      !identify_process (self, pid, &app_id, error))
++    return FALSE;
++
++  /* Still running, so what was read above was about this process, and not
++   * about a later one with the same id.
++   */
++  if (pidfd >= 0 && !pidfd_is_alive (pidfd))
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "the process is gone");
++      return FALSE;
++    }
++
++  *out_app_id = g_steal_pointer (&app_id);
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++/* The features the app was granted, or NULL. The administrator's file counts
++ * as soon as it exists: one that is empty, broken, or a link to nowhere takes
++ * the shipped grant away.
++ */
++static char **
++load_grant (GoaCallerFilter *self, const char *app_id)
++{
++  g_autofree char *name = g_strconcat (app_id, ".conf", NULL);
++  g_autofree char *path = g_build_filename (self->admin_grants_dir, name, NULL);
++  g_autoptr(GKeyFile) key_file = g_key_file_new ();
++  g_autoptr(GError) error = NULL;
++  g_auto(GStrv) granted = NULL;
++  GStatBuf st;
++
++  if (g_lstat (path, &st) != 0 && errno == ENOENT)
++    {
++      g_free (path);
++      path = g_build_filename (self->shipped_grants_dir, name, NULL);
++    }
++
++  if (g_key_file_load_from_file (key_file, path, G_KEY_FILE_NONE, &error))
++    granted = g_key_file_get_string_list (key_file, "Grant", "Features", NULL, &error);
++  if (error != NULL && !g_error_matches (error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
++    g_message ("Ignoring the grant %s: %s", path, error->message);
++  return g_steal_pointer (&granted);
++}
++
++static gboolean
++is_granted (GoaCallerFilter *self, const char *app_id, GDBusObject *object)
++{
++  g_auto(GStrv) granted = load_grant (self, app_id);
++  gsize i;
++
++  if (granted == NULL)
++    return FALSE;
++
++  for (i = 0; i < G_N_ELEMENTS (features); i++)
++    {
++      g_autoptr(GDBusInterface) iface = NULL;
++
++      if (!g_strv_contains ((const char * const *) granted, features[i].name))
++        continue;
++      iface = g_dbus_object_get_interface (object, features[i].interface);
++      if (iface != NULL)
++        return TRUE;
++    }
++  return FALSE;
++}
++
++static gboolean
++hands_out_credential (GDBusInterfaceSkeleton *interface, const char *method)
++{
++  const char *name = g_dbus_interface_skeleton_get_info (interface)->name;
++  gsize i;
++
++  for (i = 0; i < G_N_ELEMENTS (filtered); i++)
++    {
++      if (g_str_equal (name, filtered[i].interface) && g_str_equal (method, filtered[i].method))
++        return TRUE;
++    }
++  return FALSE;
++}
++
++/* Runs in a worker thread. */
++static gboolean
++on_authorize_method (GDBusObjectSkeleton    *object,
++                     GDBusInterfaceSkeleton *interface,
++                     GDBusMethodInvocation  *invocation,
++                     gpointer                user_data)
++{
++  GoaCallerFilter *self = user_data;
++  const char *account_id;
++  g_autofree char *app_id = NULL;
++  g_autoptr(GError) error = NULL;
++
++  if (!hands_out_credential (interface, g_dbus_method_invocation_get_method_name (invocation)))
++    return TRUE;
++
++  account_id = strrchr (g_dbus_method_invocation_get_object_path (invocation), '/') + 1;
++
++  if (!identify_caller (self, invocation, &app_id, &error))
++    {
++      g_message ("Refused an unidentified caller the credentials of %s: %s", account_id, error->message);
++      g_dbus_method_invocation_return_error_literal (invocation, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED,
++                                                     "The caller could not be identified");
++      return FALSE;
++    }
++
++  if (app_id == NULL || is_granted (self, app_id, G_DBUS_OBJECT (object)))
++    return TRUE;
++
++  g_message ("Refused %s the credentials of %s: no grant for its features", app_id, account_id);
++  g_dbus_method_invocation_return_error (invocation, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED,
++                                         "%s has no grant for the features of this account", app_id);
++  return FALSE;
++}
++
++/**
++ * goa_caller_filter_attach:
++ * @self: A #GoaCallerFilter.
++ * @object: The object of an account, not exported yet.
++ *
++ * Checks each call for a credential of @object before it reaches the provider.
++ * This covers interfaces that are added to @object later.
++ */
++void
++goa_caller_filter_attach (GoaCallerFilter *self, GDBusObjectSkeleton *object)
++{
++  g_signal_connect_data (object,
++                         "authorize-method",
++                         G_CALLBACK (on_authorize_method),
++                         goa_caller_filter_ref (self),
++                         (GClosureNotify) (void (*) (void)) goa_caller_filter_unref,
++                         0);
++}
+diff --git a/src/daemon/goacallerfilter.h b/src/daemon/goacallerfilter.h
+new file mode 100644
+index 0000000..2c2d11f
+--- /dev/null
++++ b/src/daemon/goacallerfilter.h
+@@ -0,0 +1,37 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#ifndef __GOA_CALLER_FILTER_H__
++#define __GOA_CALLER_FILTER_H__
++
++#include <gio/gio.h>
++#include <gio/gunixfdlist.h>
++
++G_BEGIN_DECLS
++
++typedef struct _GoaCallerFilter GoaCallerFilter;
++
++GoaCallerFilter *goa_caller_filter_new    (const char          *proc_root,
++                                           const char          *admin_grants_dir,
++                                           const char          *shipped_grants_dir);
++GoaCallerFilter *goa_caller_filter_ref    (GoaCallerFilter     *self);
++void             goa_caller_filter_unref  (GoaCallerFilter     *self);
++void             goa_caller_filter_attach (GoaCallerFilter     *self,
++                                           GDBusObjectSkeleton *object);
++
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaCallerFilter, goa_caller_filter_unref)
++
++/* Exposed for the tests only. */
++gboolean         goa_caller_filter_get_process (GVariant     *credentials,
++                                                GUnixFDList  *fd_list,
++                                                int          *out_pid,
++                                                int          *out_pidfd,
++                                                GError      **error);
++
++G_END_DECLS
++
++#endif /* __GOA_CALLER_FILTER_H__ */
+diff --git a/src/daemon/goadaemon.c b/src/daemon/goadaemon.c
+index 6879390..08f9feb 100644
+--- a/src/daemon/goadaemon.c
++++ b/src/daemon/goadaemon.c
+@@ -26,6 +26,7 @@
+ #include <rest/rest-proxy.h>
+ #include <libsoup/soup.h>
+ 
++#include "goacallerfilter.h"
+ #include "goadaemon.h"
+ #include "goa/goa.h"
+ #include "goabackend/goabackend.h"
+@@ -47,6 +48,7 @@ struct _GoaDaemon
+   GNetworkMonitor *network_monitor;
+ 
+   GDBusObjectManagerServer *object_manager;
++  GoaCallerFilter *caller_filter;
+ 
+   GoaManager *manager;
+ 
+@@ -158,6 +160,7 @@ goa_daemon_finalize (GObject *object)
+   g_free (self->home_conf_file_path);
+   g_object_unref (self->manager);
+   g_object_unref (self->object_manager);
++  goa_caller_filter_unref (self->caller_filter);
+   g_object_unref (self->connection);
+   g_queue_free_full (self->ensure_credentials_queue, g_object_unref);
+ 
+@@ -277,6 +280,9 @@ goa_daemon_init (GoaDaemon *self)
+ 
+   goa_provider_ensure_builtins_loaded ();
+ 
++  /* Which accounts a sandboxed app gets credentials for */
++  self->caller_filter = goa_caller_filter_new ("/proc", ADMIN_GRANTS_DIR, SHIPPED_GRANTS_DIR);
++
+   /* Create object manager */
+   self->object_manager = g_dbus_object_manager_server_new ("/org/gnome/OnlineAccounts");
+ 
+@@ -802,6 +808,8 @@ process_config_entries (GoaDaemon  *self,
+       g_warn_if_fail (key_file_data != NULL);
+ 
+       object = goa_object_skeleton_new (object_path);
++      /* Before the object has any interface, and so before it is exported. */
++      goa_caller_filter_attach (self->caller_filter, G_DBUS_OBJECT_SKELETON (object));
+       if (update_account_object (self,
+                                  object,
+                                  key_file_data->path,
+diff --git a/src/daemon/meson.build b/src/daemon/meson.build
+index 0e8c7e3..49e827b 100644
+--- a/src/daemon/meson.build
++++ b/src/daemon/meson.build
+@@ -1,6 +1,7 @@
+ name = 'goa-daemon'
+ 
+ sources = files(
++  'goacallerfilter.c',
+   'goadaemon.c',
+   'main.c'
+ )
+@@ -16,6 +17,8 @@ cflags = [
+   '-DGOA_BACKEND_API_IS_SUBJECT_TO_CHANGE',
+   '-DGOA_BACKEND_COMPILATION',
+   '-DPACKAGE_LOCALE_DIR="@0@"'.format(goa_localedir),
++  '-DADMIN_GRANTS_DIR="@0@"'.format(goa_sysconfdir / 'goa-1.0' / 'sandbox-grants.d'),
++  '-DSHIPPED_GRANTS_DIR="@0@"'.format(goa_datadir / 'goa-1.0' / 'sandbox-grants.d'),
+ ]
+ 
+ goa_daemon = executable(
+@@ -38,3 +41,17 @@ if enable_owncloud and python3.found()
+     timeout: 120,
+   )
+ endif
++
++# The caller filter on a private bus, with a fake /proc. It needs dbus-daemon.
++test_caller_filter = executable(
++  'test-caller-filter',
++  files('test-caller-filter.c', 'goacallerfilter.c'),
++  include_directories: common_incs,
++  dependencies: [libgoa_dep, gio_unix_dep],
++  c_args: [
++    '-DG_LOG_DOMAIN="@0@"'.format(name),
++    '-DGOA_API_IS_SUBJECT_TO_CHANGE',
++    '-DSHIPPED_GRANTS_DIR="@0@"'.format(meson.project_source_root() / 'data' / 'sandbox-grants.d'),
++  ],
++)
++test('caller-filter', test_caller_filter, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+diff --git a/src/daemon/test-caller-filter.c b/src/daemon/test-caller-filter.c
+new file mode 100644
+index 0000000..f56736b
+--- /dev/null
++++ b/src/daemon/test-caller-filter.c
+@@ -0,0 +1,639 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * The caller filter (goacallerfilter.c) on real account objects, exported on
++ * a private bus and called over a second connection. The calls go through
++ * GDBus's own authorize-method hook. The caller is this process, so a fake
++ * /proc says what it is.
++ */
++
++#include "config.h"
++
++#include <signal.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include <gio/gio.h>
++#include <gio/gunixfdlist.h>
++#include <glib/gstdio.h>
++
++#include "goa/goa.h"
++#include "goacallerfilter.h"
++
++#define ACCOUNTS_PATH "/org/gnome/OnlineAccounts/Accounts"
++#define IFACE         "org.gnome.OnlineAccounts."
++
++typedef struct
++{
++  GTestDBus *bus;
++  GDBusConnection *server;
++  GDBusConnection *client;
++  GDBusObjectManagerServer *manager;
++
++  char *tmp;
++  char *proc;
++  char *root;           /* the caller's root directory, below proc */
++  char *admin;
++  char *shipped;
++  GoaCallerFilter *filter;
++
++  int n_accounts;
++  int handled;          /* calls that reached a method handler; atomic */
++} Fixture;
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++write_file (const char *dir, const char *name, const char *contents)
++{
++  g_autofree char *path = g_build_filename (dir, name, NULL);
++  g_autoptr(GError) error = NULL;
++
++  g_file_set_contents (path, contents, -1, &error);
++  g_assert_no_error (error);
++}
++
++static void
++grant (const char *dir, const char *app_id, const char *contents)
++{
++  g_autofree char *name = g_strconcat (app_id, ".conf", NULL);
++
++  write_file (dir, name, contents);
++}
++
++/* What /.flatpak-info of the caller says. */
++static void
++set_flatpak_info (Fixture *f, const char *contents)
++{
++  write_file (f->root, ".flatpak-info", contents);
++}
++
++static void
++set_app (Fixture *f, const char *app_id)
++{
++  g_autofree char *info = g_strdup_printf ("[Application]\nname=%s\nruntime=runtime/org.gnome.Platform/x86_64/51\n\n"
++                                           "[Instance]\ninstance-id=1\n", app_id);
++
++  set_flatpak_info (f, info);
++}
++
++static void
++remove_tree (const char *path)
++{
++  g_autoptr(GDir) dir = NULL;
++
++  if (!g_file_test (path, G_FILE_TEST_IS_SYMLINK) && (dir = g_dir_open (path, 0, NULL)) != NULL)
++    {
++      const char *name;
++
++      while ((name = g_dir_read_name (dir)) != NULL)
++        {
++          g_autofree char *child = g_build_filename (path, name, NULL);
++          remove_tree (child);
++        }
++    }
++  g_assert_cmpint (g_remove (path), ==, 0);
++}
++
++static GDBusConnection *
++connect_to (GTestDBus *bus)
++{
++  g_autoptr(GError) error = NULL;
++  GDBusConnection *connection;
++
++  connection = g_dbus_connection_new_for_address_sync (g_test_dbus_get_bus_address (bus),
++                                                       G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
++                                                       G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
++                                                       NULL, NULL, &error);
++  g_assert_no_error (error);
++  return connection;
++}
++
++static void
++setup_with_shipped (Fixture *f, const char *shipped)
++{
++  g_autoptr(GError) error = NULL;
++  g_autofree char *pid = g_strdup_printf ("%d", (int) getpid ());
++
++  f->bus = g_test_dbus_new (G_TEST_DBUS_NONE);
++  g_test_dbus_up (f->bus);
++  f->server = connect_to (f->bus);
++  f->client = connect_to (f->bus);
++
++  f->tmp = g_dir_make_tmp ("goa-caller-filter-XXXXXX", &error);
++  g_assert_no_error (error);
++  f->proc = g_build_filename (f->tmp, "proc", NULL);
++  f->root = g_build_filename (f->proc, pid, "root", NULL);
++  f->admin = g_build_filename (f->tmp, "etc", NULL);
++  f->shipped = shipped != NULL ? g_strdup (shipped) : g_build_filename (f->tmp, "usr", NULL);
++  g_assert_cmpint (g_mkdir_with_parents (f->root, 0700), ==, 0);
++  g_assert_cmpint (g_mkdir_with_parents (f->admin, 0700), ==, 0);
++  g_assert_cmpint (g_mkdir_with_parents (f->shipped, 0700), ==, 0);
++  f->filter = goa_caller_filter_new (f->proc, f->admin, f->shipped);
++
++  f->manager = g_dbus_object_manager_server_new ("/org/gnome/OnlineAccounts");
++  g_dbus_object_manager_server_set_connection (f->manager, f->server);
++}
++
++static void
++setup (Fixture *f, gconstpointer unused)
++{
++  setup_with_shipped (f, NULL);
++}
++
++/* With the grants that GOA installs. */
++static void
++setup_installed (Fixture *f, gconstpointer unused)
++{
++  setup_with_shipped (f, SHIPPED_GRANTS_DIR);
++}
++
++static void
++teardown (Fixture *f, gconstpointer unused)
++{
++  g_clear_object (&f->manager);
++  g_clear_pointer (&f->filter, goa_caller_filter_unref);
++  g_dbus_connection_close_sync (f->client, NULL, NULL);
++  g_dbus_connection_close_sync (f->server, NULL, NULL);
++  g_clear_object (&f->client);
++  g_clear_object (&f->server);
++  g_test_dbus_down (f->bus);
++  g_clear_object (&f->bus);
++
++  remove_tree (f->tmp);
++  g_free (f->tmp);
++  g_free (f->proc);
++  g_free (f->root);
++  g_free (f->admin);
++  g_free (f->shipped);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++/* The credential handlers a provider would have. */
++
++static gboolean
++handle_oauth2_get_access_token (GoaOAuth2Based *iface, GDBusMethodInvocation *invocation, Fixture *f)
++{
++  g_atomic_int_inc (&f->handled);
++  goa_oauth2_based_complete_get_access_token (iface, invocation, "secret", 3600);
++  return TRUE;
++}
++
++static gboolean
++handle_oauth_get_access_token (GoaOAuthBased *iface, GDBusMethodInvocation *invocation, Fixture *f)
++{
++  g_atomic_int_inc (&f->handled);
++  goa_oauth_based_complete_get_access_token (iface, invocation, "secret", "secret", 3600);
++  return TRUE;
++}
++
++static gboolean
++handle_get_password (GoaPasswordBased *iface, GDBusMethodInvocation *invocation, const char *id, Fixture *f)
++{
++  g_atomic_int_inc (&f->handled);
++  goa_password_based_complete_get_password (iface, invocation, "secret");
++  return TRUE;
++}
++
++static gboolean
++handle_get_ticket (GoaTicketing *iface, GDBusMethodInvocation *invocation, Fixture *f)
++{
++  g_atomic_int_inc (&f->handled);
++  goa_ticketing_complete_get_ticket (iface, invocation);
++  return TRUE;
++}
++
++static gboolean
++handle_ensure_credentials (GoaAccount *iface, GDBusMethodInvocation *invocation, Fixture *f)
++{
++  g_atomic_int_inc (&f->handled);
++  goa_account_complete_ensure_credentials (iface, invocation, 3600);
++  return TRUE;
++}
++
++/* The interfaces of an account, by their short names. The filter is attached
++ * first, as goa-daemon does, so it covers interfaces that come later.
++ */
++static char *
++add_account (Fixture *f, gboolean threaded, const char *first, ...)
++{
++  g_autofree char *path = g_strdup_printf (ACCOUNTS_PATH "/account_%d", ++f->n_accounts);
++  g_autoptr(GoaObjectSkeleton) object = goa_object_skeleton_new (path);
++  const char *name;
++  va_list args;
++
++  goa_caller_filter_attach (f->filter, G_DBUS_OBJECT_SKELETON (object));
++
++  va_start (args, first);
++  for (name = first; name != NULL; name = va_arg (args, const char *))
++    {
++      g_autoptr(GDBusInterfaceSkeleton) iface = NULL;
++
++      if (g_str_equal (name, "Account"))
++        {
++          iface = G_DBUS_INTERFACE_SKELETON (goa_account_skeleton_new ());
++          goa_account_set_id (GOA_ACCOUNT (iface), strrchr (path, '/') + 1);
++          g_signal_connect (iface, "handle-ensure-credentials", G_CALLBACK (handle_ensure_credentials), f);
++        }
++      else if (g_str_equal (name, "OAuth2Based"))
++        {
++          iface = G_DBUS_INTERFACE_SKELETON (goa_oauth2_based_skeleton_new ());
++          g_signal_connect (iface, "handle-get-access-token", G_CALLBACK (handle_oauth2_get_access_token), f);
++        }
++      else if (g_str_equal (name, "OAuthBased"))
++        {
++          iface = G_DBUS_INTERFACE_SKELETON (goa_oauth_based_skeleton_new ());
++          g_signal_connect (iface, "handle-get-access-token", G_CALLBACK (handle_oauth_get_access_token), f);
++        }
++      else if (g_str_equal (name, "PasswordBased"))
++        {
++          iface = G_DBUS_INTERFACE_SKELETON (goa_password_based_skeleton_new ());
++          g_signal_connect (iface, "handle-get-password", G_CALLBACK (handle_get_password), f);
++        }
++      else if (g_str_equal (name, "Ticketing"))
++        {
++          iface = G_DBUS_INTERFACE_SKELETON (goa_ticketing_skeleton_new ());
++          g_signal_connect (iface, "handle-get-ticket", G_CALLBACK (handle_get_ticket), f);
++        }
++      else if (g_str_equal (name, "Mail"))
++        iface = G_DBUS_INTERFACE_SKELETON (goa_mail_skeleton_new ());
++      else if (g_str_equal (name, "Calendar"))
++        iface = G_DBUS_INTERFACE_SKELETON (goa_calendar_skeleton_new ());
++      else if (g_str_equal (name, "Contacts"))
++        iface = G_DBUS_INTERFACE_SKELETON (goa_contacts_skeleton_new ());
++      else if (g_str_equal (name, "Chat"))
++        iface = G_DBUS_INTERFACE_SKELETON (goa_chat_skeleton_new ());
++      else if (g_str_equal (name, "Files"))
++        iface = G_DBUS_INTERFACE_SKELETON (goa_files_skeleton_new ());
++      else
++        g_assert_not_reached ();
++
++      if (threaded)
++        g_dbus_interface_skeleton_set_flags (iface, G_DBUS_INTERFACE_SKELETON_FLAGS_HANDLE_METHOD_INVOCATIONS_IN_THREAD);
++      g_dbus_object_skeleton_add_interface (G_DBUS_OBJECT_SKELETON (object), iface);
++    }
++  va_end (args);
++
++  g_dbus_object_manager_server_export (f->manager, G_DBUS_OBJECT_SKELETON (object));
++  return g_steal_pointer (&path);
++}
++
++static void
++on_called (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  GAsyncResult **out = user_data;
++
++  *out = g_object_ref (result);
++  g_main_context_wakeup (NULL);
++}
++
++static GVariant *
++call (Fixture *f, const char *path, const char *iface, const char *method, GVariant *args, GError **error)
++{
++  g_autoptr(GAsyncResult) result = NULL;
++
++  g_dbus_connection_call (f->client, g_dbus_connection_get_unique_name (f->server), path,
++                          iface, method, args, NULL, G_DBUS_CALL_FLAGS_NONE, 20000, NULL, on_called, &result);
++  while (result == NULL)
++    g_main_context_iteration (NULL, TRUE);
++  return g_dbus_connection_call_finish (f->client, result, error);
++}
++
++#define assert_allowed(f, path, iface, method, args) \
++  G_STMT_START { \
++    g_autoptr(GError) _error = NULL; \
++    g_autoptr(GVariant) _reply = NULL; \
++    int _before = g_atomic_int_get (&(f)->handled); \
++    _reply = call (f, path, IFACE iface, method, args, &_error); \
++    g_assert_no_error (_error); \
++    g_assert_nonnull (_reply); \
++    g_assert_cmpint (g_atomic_int_get (&(f)->handled), ==, _before + 1); \
++  } G_STMT_END
++
++/* Refused with AccessDenied, and the handler that has the secret never ran. */
++#define assert_refused(f, path, iface, method, args) \
++  G_STMT_START { \
++    g_autoptr(GError) _error = NULL; \
++    g_autoptr(GVariant) _reply = NULL; \
++    int _before = g_atomic_int_get (&(f)->handled); \
++    _reply = call (f, path, IFACE iface, method, args, &_error); \
++    g_assert_error (_error, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED); \
++    g_assert_null (_reply); \
++    g_assert_cmpint (g_atomic_int_get (&(f)->handled), ==, _before); \
++  } G_STMT_END
++
++#define PASSWORD_ID g_variant_new ("(s)", "password")
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++test_host (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *mail = add_account (f, FALSE, "Account", "PasswordBased", "Mail", NULL);
++  g_autofree char *matrix = add_account (f, TRUE, "Account", "OAuth2Based", "Chat", NULL);
++
++  assert_allowed (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++  assert_allowed (f, matrix, "OAuth2Based", "GetAccessToken", NULL);
++}
++
++static void
++test_granted (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *mail = add_account (f, FALSE, "Account", "PasswordBased", "Mail", NULL);
++  g_autofree char *files = add_account (f, FALSE, "Account", "PasswordBased", "Files", NULL);
++  g_autofree char *bare = add_account (f, FALSE, "Account", "PasswordBased", NULL);
++
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=mail\n");
++  set_app (f, "org.example.App");
++  assert_allowed (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++  assert_refused (f, files, "PasswordBased", "GetPassword", PASSWORD_ID);
++  /* Every feature switched off: nothing the app can have a grant for. */
++  assert_refused (f, bare, "PasswordBased", "GetPassword", PASSWORD_ID);
++}
++
++/* Every method that returns a credential, with both ways GDBus dispatches. */
++static void
++test_no_grant (Fixture *f, gconstpointer unused)
++{
++  int threaded;
++
++  grant (f->shipped, "org.example.Other", "[Grant]\nFeatures=mail\n");
++  set_app (f, "org.example.App");
++  for (threaded = 0; threaded <= 1; threaded++)
++    {
++      g_autofree char *path = add_account (f, threaded, "Account", "OAuth2Based", "OAuthBased",
++                                           "PasswordBased", "Ticketing", "Mail", NULL);
++
++      assert_refused (f, path, "OAuth2Based", "GetAccessToken", NULL);
++      assert_refused (f, path, "OAuthBased", "GetAccessToken", NULL);
++      assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++      assert_refused (f, path, "Ticketing", "GetTicket", NULL);
++    }
++  g_assert_cmpint (f->handled, ==, 0);
++
++  /* The same calls work once the app has a grant. */
++  set_app (f, "org.example.Other");
++  for (threaded = 1; threaded <= 2; threaded++)
++    {
++      g_autofree char *path = g_strdup_printf (ACCOUNTS_PATH "/account_%d", threaded);
++
++      assert_allowed (f, path, "OAuth2Based", "GetAccessToken", NULL);
++      assert_allowed (f, path, "OAuthBased", "GetAccessToken", NULL);
++      assert_allowed (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++      assert_allowed (f, path, "Ticketing", "GetTicket", NULL);
++    }
++}
++
++static void
++test_unfiltered (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *path = add_account (f, FALSE, "Account", "PasswordBased", "Mail", NULL);
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GVariant) reply = NULL;
++
++  set_app (f, "org.example.App");
++  assert_allowed (f, path, "Account", "EnsureCredentials", NULL);
++  reply = call (f, path, "org.freedesktop.DBus.Properties", "Get",
++                g_variant_new ("(ss)", IFACE "Account", "Id"), &error);
++  g_assert_no_error (error);
++  g_assert_nonnull (reply);
++}
++
++static void
++test_unidentified (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *path = add_account (f, FALSE, "Account", "PasswordBased", "Mail", NULL);
++  g_autofree char *info = g_build_filename (f->root, ".flatpak-info", NULL);
++  g_autofree char *away = g_build_filename (f->tmp, "away", NULL);
++  g_autofree char *process = g_path_get_dirname (f->root);
++  g_autofree char *huge = NULL;
++  gsize i;
++  const char *malformed[] = {
++    "",
++    "garbage",
++    "[Application]\n",
++    "[Application]\nname=\n",
++    "[Application]\nname=noperiod\n",
++    "[Application]\nname=org.example/../App\n",
++    "[Application]\nname=org.example.App\xff\n",
++    "[Application]\nname=org.example.App\n\xff\n",
++    "[Instance]\nname=org.example.App\n",
++    "[Application]\nname=a/b\nname=org.example.App\n",
++  };
++
++  /* The grant would let the app through, were it identified. */
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=mail\n");
++
++  for (i = 0; i < G_N_ELEMENTS (malformed); i++)
++    {
++      set_flatpak_info (f, malformed[i]);
++      assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++    }
++
++  /* Too long to be real. */
++  huge = g_strnfill (2 * 1024 * 1024, '#');
++  memcpy (huge, "[Application]\nname=org.example.App\n", strlen ("[Application]\nname=org.example.App\n"));
++  set_flatpak_info (f, huge);
++  assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++
++  /* Unreadable. Permissions do not stop root. */
++  set_app (f, "org.example.App");
++  assert_allowed (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++  if (geteuid () != 0)
++    {
++      g_assert_cmpint (g_chmod (info, 0), ==, 0);
++      assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++    }
++  g_assert_cmpint (g_remove (info), ==, 0);
++  g_assert_cmpint (g_mkdir (info, 0700), ==, 0);
++  assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++  g_assert_cmpint (g_remove (info), ==, 0);
++  g_assert_cmpint (symlink ("/nonexistent", info), ==, 0);
++  assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++  g_assert_cmpint (g_remove (info), ==, 0);
++
++  /* A process that is gone, or going, has no .flatpak-info either. */
++  assert_allowed (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++  g_assert_cmpint (g_rename (f->root, away), ==, 0);
++  assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++  g_assert_cmpint (g_rmdir (process), ==, 0);
++  assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++}
++
++static void
++test_lifafa (Fixture *f, gconstpointer app_id)
++{
++  g_autofree char *imap = add_account (f, TRUE, "Account", "PasswordBased", "Mail", NULL);
++  g_autofree char *google = add_account (f, FALSE, "Account", "OAuth2Based", "Mail", "Calendar", "Contacts", "Files", NULL);
++  g_autofree char *nextcloud = add_account (f, TRUE, "Account", "PasswordBased", "Calendar", "Contacts", NULL);
++  g_autofree char *matrix = add_account (f, TRUE, "Account", "OAuth2Based", "Chat", NULL);
++
++  set_app (f, app_id);
++  assert_allowed (f, imap, "PasswordBased", "GetPassword", PASSWORD_ID);
++  assert_allowed (f, google, "OAuth2Based", "GetAccessToken", NULL);
++  assert_allowed (f, nextcloud, "PasswordBased", "GetPassword", PASSWORD_ID);
++  assert_refused (f, matrix, "OAuth2Based", "GetAccessToken", NULL);
++  assert_allowed (f, matrix, "Account", "EnsureCredentials", NULL);
++}
++
++static void
++test_admin_grants (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *mail = add_account (f, FALSE, "Account", "PasswordBased", "Mail", NULL);
++  g_autofree char *files = add_account (f, FALSE, "Account", "PasswordBased", "Files", NULL);
++  g_autofree char *path = g_build_filename (f->admin, "org.example.App.conf", NULL);
++
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=mail\n");
++  set_app (f, "org.example.App");
++  assert_allowed (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++
++  /* It replaces the shipped file, and does not add to it. */
++  grant (f->admin, "org.example.App", "[Grant]\nFeatures=files\n");
++  assert_refused (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++  assert_allowed (f, files, "PasswordBased", "GetPassword", PASSWORD_ID);
++
++  /* An empty or unreadable one takes the grant away. */
++  grant (f->admin, "org.example.App", "");
++  assert_refused (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++  g_assert_cmpint (g_remove (path), ==, 0);
++  g_assert_cmpint (symlink ("/dev/null", path), ==, 0);
++  assert_refused (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++  g_assert_cmpint (g_remove (path), ==, 0);
++  g_assert_cmpint (symlink ("/nonexistent", path), ==, 0);
++  assert_refused (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++
++  g_assert_cmpint (g_remove (path), ==, 0);
++  assert_allowed (f, mail, "PasswordBased", "GetPassword", PASSWORD_ID);
++}
++
++static void
++test_malformed_grant (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *path = add_account (f, FALSE, "Account", "PasswordBased", "Mail", NULL);
++  gsize i;
++  const char *malformed[] = {
++    "",
++    "Features=mail\n",
++    "[Grant]\n",
++    "[Grant]\nFeatures=\n",
++    "[Grant]\nmail\nFeatures=mail\n",
++    "[Other]\nFeatures=mail\n",
++    "[Grant]\nFeatures=everything\n",
++    "[Grant]\nFeatures=*\n",
++    "[Grant]\nFeatures=Mail\n",
++  };
++
++  set_app (f, "org.example.App");
++  for (i = 0; i < G_N_ELEMENTS (malformed); i++)
++    {
++      grant (f->shipped, "org.example.App", malformed[i]);
++      assert_refused (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++    }
++
++  /* An unknown name grants nothing, and leaves the known ones alone. */
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=everything;mail\n");
++  assert_allowed (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++/* The process behind a GetConnectionCredentials reply. */
++static void
++test_process (void)
++{
++#ifdef SYS_pidfd_open
++  g_autoptr(GUnixFDList) fds = g_unix_fd_list_new ();
++#endif
++  g_autoptr(GVariant) by_id = NULL;
++  g_autoptr(GVariant) neither = NULL;
++  g_autoptr(GError) error = NULL;
++  int pid = -1;
++  int pidfd = -1;
++
++  by_id = g_variant_ref_sink (g_variant_new_parsed ("{'ProcessID': <uint32 42>}"));
++  g_assert_true (goa_caller_filter_get_process (by_id, NULL, &pid, &pidfd, &error));
++  g_assert_no_error (error);
++  g_assert_cmpint (pid, ==, 42);
++  g_assert_cmpint (pidfd, ==, -1);
++
++  neither = g_variant_ref_sink (g_variant_new_parsed ("{'UnixUserID': <uint32 1000>}"));
++  g_assert_false (goa_caller_filter_get_process (neither, NULL, &pid, &pidfd, &error));
++  g_assert_nonnull (error);
++  g_clear_error (&error);
++
++#ifdef SYS_pidfd_open
++  {
++    g_autoptr(GVariant) by_fd = NULL;
++    g_autoptr(GVariant) no_fd = NULL;
++    int fd;
++    pid_t child;
++
++    child = fork ();
++    g_assert_cmpint (child, >=, 0);
++    if (child == 0)
++      {
++        pause ();
++        _exit (0);
++      }
++    fd = syscall (SYS_pidfd_open, child, 0);
++    if (fd < 0)
++      {
++        kill (child, SIGKILL);
++        waitpid (child, NULL, 0);
++        g_test_skip ("no pidfd_open()");
++        return;
++      }
++    g_assert_cmpint (g_unix_fd_list_append (fds, fd, &error), ==, 0);
++    g_assert_no_error (error);
++    close (fd);
++
++    /* The pidfd wins over a process id that disagrees. */
++    by_fd = g_variant_ref_sink (g_variant_new_parsed ("{'ProcessID': <uint32 42>, 'ProcessFD': <handle 0>}"));
++    g_assert_true (goa_caller_filter_get_process (by_fd, fds, &pid, &pidfd, &error));
++    g_assert_no_error (error);
++    g_assert_cmpint (pid, ==, child);
++    g_assert_cmpint (pidfd, >=, 0);
++    close (pidfd);
++
++    /* A pidfd that cannot be used is not a reason to trust the id. */
++    no_fd = g_variant_ref_sink (g_variant_new_parsed ("{'ProcessID': <uint32 42>, 'ProcessFD': <handle 7>}"));
++    g_assert_false (goa_caller_filter_get_process (no_fd, fds, &pid, &pidfd, &error));
++    g_assert_nonnull (error);
++    g_clear_error (&error);
++
++    kill (child, SIGKILL);
++    g_assert_cmpint (waitpid (child, NULL, 0), ==, child);
++    g_assert_false (goa_caller_filter_get_process (by_fd, fds, &pid, &pidfd, &error));
++    g_assert_nonnull (error);
++  }
++#endif
++}
++
++int
++main (int argc, char *argv[])
++{
++  g_test_init (&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
++  g_test_dbus_unset ();
++
++#define ADD(name, data, setup, func) g_test_add ("/caller-filter/" name, Fixture, data, setup, func, teardown)
++  ADD ("host", NULL, setup, test_host);
++  ADD ("granted", NULL, setup, test_granted);
++  ADD ("no-grant", NULL, setup, test_no_grant);
++  ADD ("unfiltered", NULL, setup, test_unfiltered);
++  ADD ("unidentified", NULL, setup, test_unidentified);
++  ADD ("lifafa", "org.tunaos.lifafa", setup_installed, test_lifafa);
++  ADD ("hylki", "co.hyprlab.Hylki", setup_installed, test_lifafa);
++  ADD ("admin-grants", NULL, setup, test_admin_grants);
++  ADD ("malformed-grant", NULL, setup, test_malformed_grant);
++#undef ADD
++  g_test_add_func ("/caller-filter/process", test_process);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

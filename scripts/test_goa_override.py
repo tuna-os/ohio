@@ -106,6 +106,49 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertNotRegex(patch, r"(?m)^\+  'goamailoauth\.c',$")
         self.assertIn("# - 0011 ", ELEMENT.read_text())
 
+    def test_sandboxed_apps_get_credentials_by_grant_only(self) -> None:
+        # The caller filter (#361). Its own tests cover what it decides; this
+        # covers that goa-daemon uses it, and what Ohio grants.
+        patch = next(PATCHES.glob("0012-*.patch")).read_text()
+        self.assertIn("+++ b/src/daemon/goacallerfilter.c\n", patch)
+        self.assertIn("+test('caller-filter', test_caller_filter,", patch)
+        self.assertIn('+  self->caller_filter = goa_caller_filter_new ("/proc", ADMIN_GRANTS_DIR, SHIPPED_GRANTS_DIR);\n', patch)
+        # Attached to a new account object before it gets its interfaces,
+        # which goa-daemon does before the export.
+        self.assertRegex(
+            patch,
+            r"\n       object = goa_object_skeleton_new \(object_path\);\n"
+            r"(?:\+ +/\*.*\*/\n)?"
+            r"\+      goa_caller_filter_attach \(self->caller_filter, G_DBUS_OBJECT_SKELETON \(object\)\);\n"
+            r"       if \(update_account_object \(self,\n",
+        )
+        grants = {
+            app: features.rstrip(";").split(";")
+            for app, features in re.findall(
+                r"\n\+\+\+ b/data/sandbox-grants\.d/(.+)\.conf\n@@ .* @@\n\+\[Grant\]\n\+Features=(.*)\n", patch
+            )
+        }
+        for app in ("org.tunaos.lifafa", "co.hyprlab.Hylki"):
+            self.assertEqual(sorted(grants[app]), ["calendar", "contacts", "mail"], app)
+        for app, features in grants.items():
+            self.assertNotIn("chat", features, app)
+            self.assertIn(f"+    'sandbox-grants.d/{app}.conf',\n", patch)
+        self.assertIn("# - 0012 ", ELEMENT.read_text())
+
+    def test_ci_runs_the_caller_filter_tests(self) -> None:
+        script = (ROOT / "scripts/goa-caller-filter-test.sh").read_text()
+        self.assertRegex(script, r"(?m)^meson test .* caller-filter$")
+        self.assertIn("--fuzz=0", script)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        self.assertIn("run: scripts/goa-caller-filter-test.sh\n", workflow)
+        self.assertIn("goa_filter: ${{ steps.classify.outputs.goa_filter }}\n", workflow)
+        self.assertIn('echo "goa_filter=$goa_filter"\n', workflow)
+        self.assertIn(
+            "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"
+            "|scripts/goa-caller-filter-test.sh) goa_filter=true",
+            workflow,
+        )
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth$")

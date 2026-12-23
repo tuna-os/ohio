@@ -30,6 +30,14 @@
 #   implement draft-ietf-mailmaint-oauth-public (#359). Only its test is
 #   built from it, so no provider appears; `just test-goa-providers` runs it.
 #   It needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
+# - 0012 lets a sandboxed app get credentials only for accounts with a
+#   feature it was granted, and refuses a caller it cannot identify (#361,
+#   tuna-desktop docs/design/accounts-sso.md). Host processes are unaffected.
+#   The grants are in /usr/share/goa-1.0/sandbox-grants.d; a file of the same
+#   name in /etc/goa-1.0/sandbox-grants.d replaces one. `just
+#   test-goa-caller-filter` runs its tests. It starts here, as 0005 and 0007
+#   did: add it to tuna/3.58 before the next export. Drop it when apps use the
+#   accounts portal in place of --talk-name=org.gnome.OnlineAccounts.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in

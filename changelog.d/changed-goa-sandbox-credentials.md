@@ -1,0 +1,1 @@
+Flatpak apps can fetch Online Accounts credentials only if they have a grant (Lifafa, Evolution and Geary do); an administrator adds one for another app in `/etc/goa-1.0/sandbox-grants.d/<app-id>.conf`, with `Features=` such as `mail;calendar;contacts` under `[Grant]`.
