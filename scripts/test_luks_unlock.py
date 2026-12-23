@@ -1,0 +1,312 @@
+"""ohio/src/luks-unlock.py: the pure checks behind the LUKS install gate.
+
+Serial-log classification, the Plymouth watermark proof, the `splash` kernel
+argument check and the command line. Nothing here needs QEMU or libvirt; the
+modes that drive a VM are replaced by mocks.
+"""
+import contextlib
+import importlib.util
+import io
+import pathlib
+import tempfile
+import unittest
+import warnings
+from unittest import mock
+
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "ohio/src/luks-unlock.py"
+spec = importlib.util.spec_from_file_location("luks_unlock", SCRIPT)
+luks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(luks)
+
+EMERGENCY = "You are in emergency mode. After logging in, type journalctl -xb.\n"
+SETUP = "[  OK  ] Started gnome-initial-setup.service - GNOME Initial Setup.\n"
+GDM = "[  OK  ] Started gdm.service - GNOME Display Manager.\n"
+SDDM = "[  OK  ] Started sddm.service - Simple Desktop Display Manager.\n"
+LOGIN = "\nohio login: \n"
+PLYMOUTH = "Please enter passphrase for disk QEMU_HARDDISK (luks-root)::\n"
+
+# Two-step centres the watermark and puts it 96% of the way down.
+SCREEN_W, SCREEN_H = 100, 100
+MARK_W, MARK_H = 10, 6
+MARK_X, MARK_Y = 45, 90
+
+
+def ppm(width, height, pixels, header=None):
+    return (header or b"P6\n%d %d\n255\n" % (width, height)) + bytes(pixels)
+
+
+def mark_pixels():
+    """A bright bar with a black border, as the flattened logo has."""
+    pixels = bytearray(MARK_W * MARK_H * 3)
+    for y in range(1, MARK_H - 1):
+        for x in range(1, MARK_W - 1):
+            i = (y * MARK_W + x) * 3
+            pixels[i:i + 3] = bytes((200, 40, 20 * x))
+    return pixels
+
+
+def screen_pixels(left, top, dim=0):
+    """A black screen with the watermark drawn at (left, top)."""
+    mark = mark_pixels()
+    screen = bytearray(SCREEN_W * SCREEN_H * 3)
+    for y in range(MARK_H):
+        row = bytes(max(0, value - dim) for value in mark[y * MARK_W * 3:(y + 1) * MARK_W * 3])
+        i = ((top + y) * SCREEN_W + left) * 3
+        screen[i:i + len(row)] = row
+    return screen
+
+
+class TempFiles(unittest.TestCase):
+    def setUp(self):
+        # The one-shot script leaves closing its files to the interpreter.
+        self.enterContext(warnings.catch_warnings())
+        warnings.simplefilter("ignore", ResourceWarning)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        self.missing = str(self.tmp / "missing")
+
+    def write(self, name, data):
+        path = self.tmp / name
+        path.write_bytes(data.encode() if isinstance(data, str) else bytes(data))
+        return str(path)
+
+
+class CheckSerial(TempFiles):
+    def check(self, text):
+        return luks.qemu_check_serial(self.write("serial.log", text))
+
+    def test_each_marker(self):
+        cases = {
+            EMERGENCY: "emergency",
+            "Entering emergency shell\n": "emergency",
+            SETUP: "gnome-initial-setup",
+            GDM: "gdm",
+            "[  OK  ] Started GNOME Display Manager.\n": "gdm",
+            SDDM: "sddm",
+            "[  OK  ] Started Simple Desktop Display Manager.\n": "sddm",
+            LOGIN: "login",
+            PLYMOUTH: "plymouth",
+        }
+        for text, state in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.check(text), state)
+
+    def test_emergency_wins_wherever_it_appears(self):
+        for other in (SETUP, GDM, SDDM, LOGIN, PLYMOUTH):
+            with self.subTest(other=other):
+                self.assertEqual(self.check(EMERGENCY + other), "emergency")
+                self.assertEqual(self.check(other + EMERGENCY), "emergency")
+
+    def test_boot_markers_outrank_the_ones_before_them(self):
+        # The passphrase prompt stays in the log after the disk is unlocked.
+        ranked = [(SETUP, "gnome-initial-setup"), (GDM, "gdm"), (SDDM, "sddm"),
+                  (LOGIN, "login"), (PLYMOUTH, "plymouth")]
+        for i, (text, state) in enumerate(ranked):
+            for lower, _ in ranked[i + 1:]:
+                with self.subTest(state=state, lower=lower):
+                    self.assertEqual(self.check(lower + text), state)
+                    self.assertEqual(self.check(text + lower), state)
+
+    def test_ansi_codes_and_line_breaks_inside_a_unit_message(self):
+        self.assertEqual(
+            self.check("[\x1b[0;32m  OK  \x1b[0m] Started \r\n\x1b[0;1;39mgdm.service\r\n\x1b[0m - GNOME"),
+            "gdm")
+
+    def test_text_that_proves_nothing(self):
+        for text in ("", "Starting gdm.service - GNOME Display Manager...\n",
+                     "Failed to start gdm.service\n",
+                     "ohio login: tester\n", "systemd-logind: New login: seat0\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(text), "")
+
+    def test_missing_log(self):
+        self.assertEqual(luks.qemu_check_serial(self.missing), "")
+
+    def test_invalid_utf8(self):
+        self.assertEqual(self.check(b"\xff\xfe garbage\n" + GDM.encode()), "gdm")
+
+
+class ReadPpm(TempFiles):
+    def read(self, data):
+        return luks.read_ppm(self.write("image.ppm", data))
+
+    def test_pixels(self):
+        # The first pixel bytes are whitespace, which the header must not eat.
+        pixels = b"\n \t" + bytes(range(3))
+        self.assertEqual(self.read(ppm(2, 1, pixels)), (2, 1, pixels))
+
+    def test_comments_and_loose_whitespace_in_the_header(self):
+        header = b"P6\n# made by ImageMagick\n2   1\n# depth\n255\n"
+        self.assertEqual(self.read(ppm(2, 1, b"abcdef", header)), (2, 1, b"abcdef"))
+
+    def test_rejects(self):
+        cases = {
+            "empty": b"",
+            "header only": b"P6\n2 1",
+            "ascii format": ppm(1, 1, b"abc", b"P3\n1 1\n255\n"),
+            "16-bit": ppm(1, 1, b"abcdef", b"P6\n1 1\n65535\n"),
+            "truncated pixels": ppm(2, 1, b"abcde"),
+        }
+        for name, data in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(self.read(data))
+
+    def test_missing_file(self):
+        self.assertIsNone(luks.read_ppm(self.missing))
+
+
+class WatermarkShown(TempFiles):
+    def setUp(self):
+        super().setUp()
+        self.mark = self.write("mark.ppm", ppm(MARK_W, MARK_H, mark_pixels()))
+
+    def shown(self, pixels):
+        return luks.watermark_shown(self.write("screen.ppm", ppm(SCREEN_W, SCREEN_H, pixels)), self.mark)
+
+    def test_at_the_expected_position(self):
+        self.assertTrue(self.shown(screen_pixels(MARK_X, MARK_Y)))
+
+    def test_small_offset_and_colour_drift(self):
+        reach = luks.WATERMARK_SEARCH
+        self.assertTrue(self.shown(screen_pixels(MARK_X - reach, MARK_Y - reach)))
+        self.assertTrue(self.shown(screen_pixels(MARK_X, MARK_Y, dim=luks.WATERMARK_MAX_DIFF // 2)))
+
+    def test_elsewhere_on_the_screen(self):
+        reach = luks.WATERMARK_SEARCH
+        self.assertFalse(self.shown(screen_pixels(MARK_X, 10)))
+        self.assertFalse(self.shown(screen_pixels(MARK_X - reach - MARK_W, MARK_Y)))
+
+    def test_plain_screens(self):
+        size = SCREEN_W * SCREEN_H * 3
+        self.assertFalse(self.shown(bytes(size)))
+        self.assertFalse(self.shown(b"\xff" * size))
+
+    def test_unusable_images(self):
+        screen = self.write("screen.ppm", ppm(SCREEN_W, SCREEN_H, screen_pixels(MARK_X, MARK_Y)))
+        black = self.write("black.ppm", ppm(MARK_W, MARK_H, bytes(MARK_W * MARK_H * 3)))
+        self.assertFalse(luks.watermark_shown(self.missing, self.mark))
+        self.assertFalse(luks.watermark_shown(screen, self.missing))
+        # A watermark with no logo in it would match any screen.
+        self.assertFalse(luks.watermark_shown(screen, black))
+        # A screen smaller than the watermark.
+        self.assertFalse(luks.watermark_shown(self.mark, screen))
+
+
+class KernelCmdline(TempFiles):
+    def cmdline(self, text):
+        return luks.kernel_cmdline(self.write("serial.log", text))
+
+    def test_serial_text_strips_ansi_and_collapses_whitespace(self):
+        path = self.write("serial.log", b"\x1b[0;32m  OK\x1b[0m \r\n\tdone \xff\n")
+        self.assertEqual(luks.serial_text(path), "OK done \ufffd")
+        self.assertEqual(luks.serial_text(self.missing), "")
+
+    def test_stops_at_the_next_kernel_message(self):
+        self.assertEqual(
+            self.cmdline("[    0.000000] Kernel command line: root=UUID=1 splash quiet\r\n"
+                         "[    0.012345] Unknown kernel command line parameters\r\n"),
+            "root=UUID=1 splash quiet")
+
+    def test_last_line_of_the_log(self):
+        self.assertEqual(self.cmdline("Kernel command line: quiet splash\n"), "quiet splash")
+
+    def test_not_found(self):
+        self.assertEqual(self.cmdline("[    0.000000] Linux version 7\n"), "")
+        self.assertEqual(luks.kernel_cmdline(self.missing), "")
+
+
+class SplashCheck(TempFiles):
+    def run_check(self, args, top=MARK_Y):
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                luks.run_splash_check(
+                    self.write("screen.ppm", ppm(SCREEN_W, SCREEN_H, screen_pixels(MARK_X, top))),
+                    self.write("serial.log", f"[    0.000000] Kernel command line: {args}\n"
+                                             "[    0.010000] splash\n"),
+                    self.write("mark.ppm", ppm(MARK_W, MARK_H, mark_pixels())))
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_pass(self):
+        code, out, err = self.run_check("quiet splash")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("OHIO_PLYMOUTH_SPLASH_OK", out)
+
+    def test_splash_must_be_its_own_argument(self):
+        for args in ("quiet", "quiet nosplash", "quiet splash=0"):
+            with self.subTest(args=args):
+                code, out, err = self.run_check(args)
+                self.assertEqual(code, 1)
+                self.assertIn("OHIO_PLYMOUTH_SPLASH_FAIL failures=1", out)
+                self.assertNotIn("OHIO_PLYMOUTH_SPLASH_OK", out)
+                self.assertIn("no `splash`", err)
+
+    def test_watermark_missing(self):
+        code, out, err = self.run_check("quiet splash", top=10)
+        self.assertEqual(code, 1)
+        self.assertIn("OHIO_PLYMOUTH_SPLASH_FAIL failures=1", out)
+        self.assertIn("watermark", err)
+
+    def test_reports_both_failures(self):
+        code, out, _ = self.run_check("quiet", top=10)
+        self.assertEqual(code, 1)
+        self.assertIn("failures=2", out)
+
+
+class Main(unittest.TestCase):
+    # mode: (function it calls, number of arguments)
+    MODES = {
+        "libvirt": ("run_libvirt", 3),
+        "qemu": ("run_qemu", 3),
+        "wait-live": ("run_wait_live", 2),
+        "wait-boot": ("run_wait_boot", 3),
+        "splash-check": ("run_splash_check", 3),
+    }
+
+    def run_main(self, *args):
+        """Return (exit code, stderr, calls), with every mode mocked."""
+        err, calls, code = io.StringIO(), [], 0
+        with contextlib.ExitStack() as stack:
+            for name, _ in self.MODES.values():
+                stack.enter_context(mock.patch.object(
+                    luks, name, side_effect=lambda *a, name=name: calls.append((name, *a))))
+            stack.enter_context(mock.patch.object(luks.sys, "argv", ["luks-unlock.py", *args]))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                luks.main()
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, err.getvalue(), calls
+
+    def test_dispatch(self):
+        for mode, (name, count) in self.MODES.items():
+            with self.subTest(mode=mode):
+                args = ["one", "two", "three"][:count]
+                self.assertEqual(self.run_main(mode, *args), (0, "", [(name, *args)]))
+
+    def test_missing_arguments(self):
+        for mode, (_, count) in self.MODES.items():
+            with self.subTest(mode=mode):
+                code, err, calls = self.run_main(mode, *["x"] * (count - 1))
+                self.assertEqual((code, calls), (1, []))
+                self.assertIn(f"Usage: luks-unlock.py {mode} ", err)
+
+    def test_no_mode(self):
+        code, err, calls = self.run_main()
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("Usage:", err)
+
+    def test_unknown_mode(self):
+        code, err, calls = self.run_main("bogus", "one", "two", "three")
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("Unknown mode: 'bogus'", err)
+        for mode in self.MODES:
+            self.assertIn(repr(mode), err)
+
+
+if __name__ == "__main__":
+    unittest.main()

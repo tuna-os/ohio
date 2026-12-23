@@ -34,6 +34,17 @@ sudo bootc switch ghcr.io/tuna-os/ohio:stable
 
 Use `:testing` for the daily build.
 
+**Secure Boot on?** Ohio's kernel and boot loader are signed with Ohio's own key, so with Secure Boot on, Ohio boots only after that key is enrolled. A key enrolled for Bluefin or Dakota does not count, nor does the Dakota key that older Ohio installs enrolled. This applies to `ohio-nvidia` too:
+
+1. If your disk unlocks with the TPM, have your disk passphrase or recovery key ready: changing Secure Boot can make the disk ask for it.
+2. Turn Secure Boot off in your firmware settings, before you switch or before you update an older Ohio install.
+3. Switch or update, and boot Ohio.
+4. Run `ujust enroll-secure-boot-key` and reboot. Its prompts still say "Dakota's key"; the key it enrolls is Ohio's.
+5. In the blue MokManager screen, choose "Enroll MOK", "Continue", "Yes", type the password `dakota`, and choose "Reboot".
+6. Turn Secure Boot on again in your firmware settings.
+
+If Ohio does not work for you, `sudo bootc rollback` returns to the previous deployment.
+
 **Switching from Bluefin with `bluefin-cli` from Homebrew?** The old `ublue-os/experimental-tap` no longer has it, so it stops updating and each terminal greets you twice. Ohio moves it to `tuna-os/tap` when you log in. If that fails (see `journalctl --user -u ohio-bluefin-cli-migrate`), run:
 
 ```sh
