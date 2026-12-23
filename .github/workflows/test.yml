@@ -44,6 +44,7 @@ jobs:
       renovate: ${{ steps.classify.outputs.renovate }}
       bst: ${{ steps.classify.outputs.bst }}
       just: ${{ steps.classify.outputs.just }}
+      gvfs: ${{ steps.classify.outputs.gvfs }}
     steps:
       - name: List changed files
         id: list
@@ -90,7 +91,7 @@ jobs:
           set -euo pipefail
           all=$ALL
           shell=false yaml=false workflows=false renovate=false bst=false
-          just=false
+          just=false gvfs=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in .github/workflows/test.yml) all=true ;; esac
@@ -100,11 +101,12 @@ jobs:
             case "$f" in renovate.json) renovate=true ;; esac
             case "$f" in *.bst) bst=true ;; esac
             case "$f" in Justfile|iso.justfile|*.just) just=true ;; esac
+            case "$f" in patches/gvfs/*|elements/tuna/gvfs-google-drive.bst|scripts/gvfs-google-drive-test.sh) gvfs=true ;; esac
           done < "$CHANGED"
 
           if [ "$all" = true ]; then
             shell=true yaml=true workflows=true renovate=true bst=true
-            just=true
+            just=true gvfs=true
           fi
 
           {
@@ -114,6 +116,7 @@ jobs:
             echo "renovate=$renovate"
             echo "bst=$bst"
             echo "just=$just"
+            echo "gvfs=$gvfs"
           } | tee -a "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
 
   shellcheck:
@@ -266,3 +269,28 @@ jobs:
           just --summary > /dev/null
           just --evaluate > /dev/null
           just --justfile iso.justfile --working-directory . --summary > /dev/null
+
+  # The Google Drive backend for gvfs (patches/gvfs) is not in the image, so
+  # no image build or install test covers it. Ubuntu 26.04 has the GLib and
+  # GOA versions that gvfs 1.62 needs.
+  gvfs-google-drive:
+    name: gvfs Google Drive backend
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.gvfs == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential dbus gettext gsettings-desktop-schemas-dev \
+            libdbus-1-dev libglib2.0-dev libgoa-1.0-dev libjson-glib-dev \
+            libsoup-3.0-dev libxml2-dev meson ninja-build pkgconf
+
+      - name: Build the backend and run its mock-server tests
+        run: scripts/gvfs-google-drive-test.sh
