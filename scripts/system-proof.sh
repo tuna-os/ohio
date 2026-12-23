@@ -23,11 +23,16 @@
 #     active, the system not "starting", and Power Profiles answers on D-Bus;
 #   - ohio-bluefin-cli-migrate.service runs at login, moves a stand-in for
 #     Bluefin's old bluefin-cli to tuna-os/tap, and a terminal greets once.
+#     A pull request run whose payload lacks the hook runs this checkout's
+#     hook and unit instead. That proves the move and the single greeting
+#     under the real systemd and Homebrew, but not that the image ships the
+#     hook or that it starts at login; an image with the hook proves those.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
 # OHIO_SYSTEM_PROOF=optional skips it, with a warning, when the installed
-# payload predates these fixes (a pull request installs :testing).
+# payload predates these fixes (a pull request installs :testing). The
+# bluefin-cli check is the exception described above.
 # Needs sshpass on the host; the user has passwordless sudo
 # (desktop-proof-prepare.sh).
 set -euo pipefail
@@ -53,6 +58,13 @@ fi
 
 for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
+done
+
+# Used when the installed payload predates the hook; the guest then fails if
+# either file is missing.
+for file in ohio-bluefin-cli-migrate ohio-bluefin-cli-migrate.service; do
+    sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/../files/tuna/bluefin-cli-migrate/$file" \
+        "${USER_NAME}@127.0.0.1:/var/tmp/$file" || echo "::warning::could not copy $file to the installed system"
 done
 
 # shellcheck disable=SC2016 # expanded by the guest shell
@@ -474,14 +486,23 @@ fi
 
 echo "bluefin-cli migration"
 # Last, because it changes the Homebrew prefix.
-if [ ! -x /usr/libexec/ohio-bluefin-cli-migrate ]; then
-    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
-        echo "  skipped: the installed payload predates ohio-bluefin-cli-migrate"
-    else
-        fail "/usr/libexec/ohio-bluefin-cli-migrate is not installed"
-    fi
+cli_unit=ohio-bluefin-cli-migrate.service
+cli_copy=""
+if [ ! -x /usr/libexec/ohio-bluefin-cli-migrate ] && [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    cli_copy=$HOME/.config/systemd/user/$cli_unit
+fi
+if [ ! -x /usr/libexec/ohio-bluefin-cli-migrate ] && [ -z "$cli_copy" ]; then
+    fail "/usr/libexec/ohio-bluefin-cli-migrate is not installed"
+elif [ -n "$cli_copy" ] && ! { [ -s /var/tmp/ohio-bluefin-cli-migrate ] && [ -s "/var/tmp/$cli_unit" ]; }; then
+    fail "the installed payload predates ohio-bluefin-cli-migrate, and this checkout's hook and unit could not be copied to /var/tmp"
 else
-    cli_unit=ohio-bluefin-cli-migrate.service
+    if [ -n "$cli_copy" ]; then
+        echo "  note: the installed payload predates ohio-bluefin-cli-migrate; testing this checkout's copy, so its start at login is not proven here"
+        chmod 0755 /var/tmp/ohio-bluefin-cli-migrate
+        mkdir -p "${cli_copy%/*}"
+        sed 's#^ExecStart=/usr/libexec/#ExecStart=/var/tmp/#' "/var/tmp/$cli_unit" >"$cli_copy"
+        systemctl --user daemon-reload
+    fi
     brew_prefix=/home/linuxbrew/.linuxbrew
     cli_prop() { systemctl --user show "$cli_unit" -p "$1" --value; }
     # Wait up to 5 minutes for the unit to finish.
@@ -498,7 +519,9 @@ else
     # At login: nothing above started the unit, so a condition check on record
     # is the user manager's own.
     tried=$(cli_prop ConditionTimestampMonotonic)
-    if [ "${tried:-0}" = 0 ]; then
+    if [ -n "$cli_copy" ]; then
+        : # The copied unit was not there at login.
+    elif [ "${tried:-0}" = 0 ]; then
         fail "the user manager never tried to start $cli_unit in this login"
     elif [ "$(cli_prop ConditionResult)" = yes ]; then
         if ! cli_finished; then
@@ -587,6 +610,10 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "-c", "exec bash -xil 2>\"
             fail "$cli_unit left bluefin-cli from ${tap:-no tap}, not tuna-os/tap:"
             printf '%s\n' "$log" | sed 's/^/    | /'
         fi
+    fi
+    if [ -n "$cli_copy" ]; then
+        rm -f "$cli_copy"
+        systemctl --user daemon-reload
     fi
 fi
 

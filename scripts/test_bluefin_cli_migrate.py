@@ -6,6 +6,8 @@ import configparser
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -16,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "files/tuna/bluefin-cli-migrate/ohio-bluefin-cli-migrate"
 SERVICE = ROOT / "files/tuna/bluefin-cli-migrate/ohio-bluefin-cli-migrate.service"
 PROOF = ROOT / "scripts/system-proof.sh"
+DESKTOP_PROOF = ROOT / "scripts/desktop-fastfetch-proof.sh"
+PLAIN_WORKFLOW = ROOT / ".github/workflows/test-plain-install.yml"
 ELEMENT = ROOT / "elements/tuna/bluefin-cli-migrate.bst"
 
 OLD_TAP = "ublue-os/experimental-tap"
@@ -213,7 +217,8 @@ class BluefinCliMigrateTests(unittest.TestCase):
         self.assertEqual(self.migrate(), ([], ""))
 
 
-# What the proof section calls in the guest. `restart` runs the real hook.
+# What the proof section calls in the guest. `restart` runs the real hook: the
+# one named by a unit in the user's home once systemd has reloaded, else $HOOK.
 PROOF_STUBS = {
     "systemctl": """case "$*" in
 *ConditionTimestampMonotonic*) echo "$TRIED";;
@@ -221,7 +226,18 @@ PROOF_STUBS = {
 *ExecMainStatus*) echo "$MAIN_STATUS";;
 *Result*) echo success;;
 *is-active*) echo inactive; exit 3;;
-*restart*) "$PYTHON" -B "$HOOK" --prefix "$PREFIX" 2>"$HOME/journal";;
+*daemon-reload*)
+    echo reload >>"$HOME/reloads"
+    rm -f "$HOME/loaded"
+    unit=$HOME/.config/systemd/user/ohio-bluefin-cli-migrate.service
+    [ ! -e "$unit" ] || cp "$unit" "$HOME/loaded";;
+*restart*)
+    if [ -e "$HOME/loaded" ]; then
+        HOOK=$(sed -n 's/^ExecStart=\\([^ ]*\\) --wait-online$/\\1/p' "$HOME/loaded")
+        [ -x "$HOOK" ] || exit 1
+        cp "$HOME/loaded" "$HOME/used"
+    fi
+    "$PYTHON" -B "$HOOK" --prefix "$PREFIX" 2>"$HOME/journal";;
 esac
 """,
     "busctl": 'printf \'{"type":"a(sbbsi)","data":[["%s",false,false,"%s",-1]]}\' $UNMET\n',
@@ -255,6 +271,8 @@ class SystemProofTests(unittest.TestCase):
         self.home = Path(tmp.name) / "home"
         self.prefix = Path(tmp.name) / "linuxbrew"
         self.bin = Path(tmp.name) / "bin"
+        self.copies = Path(tmp.name) / "var-tmp"
+        self.copies.mkdir()
         for path in (self.home, self.prefix / "Cellar", self.prefix / "bin", self.bin):
             path.mkdir(parents=True)
         for name, body in PROOF_STUBS.items():
@@ -277,7 +295,7 @@ class SystemProofTests(unittest.TestCase):
         return text[start:text.index('echo "${fails} failure(s)"')]
 
     def prove(self, hook: Path = SCRIPT, **env: str) -> str:
-        section = self.section()
+        section = self.section().replace("/var/tmp", str(self.copies))
         for old, new in (
             ("/usr/libexec/ohio-bluefin-cli-migrate", str(hook)),
             ("/home/linuxbrew/.linuxbrew", str(self.prefix)),
@@ -321,14 +339,56 @@ class SystemProofTests(unittest.TestCase):
         self.assertIn("/usr/libexec/ohio-bluefin-cli-migrate", section)
         self.assertIn("ohio-bluefin-cli-migrate.service", section)
 
-    def test_payload_without_the_hook(self) -> None:
-        missing = self.home / "missing"
-        output = self.prove(missing, OHIO_SYSTEM_PROOF="optional")
-        self.assertIn(
-            "skipped: the installed payload predates ohio-bluefin-cli-migrate", output
-        )
+    def test_payload_without_the_hook_runs_the_copied_one(self) -> None:
+        for path in (SCRIPT, SERVICE):
+            shutil.copyfile(path, self.copies / path.name)
+        # TRIED=0: the copied unit was not there at login, and that is no failure.
+        output = self.prove(self.home / "missing", OHIO_SYSTEM_PROOF="optional", TRIED="0")
         self.assertIn("fails=0", output)
-        self.assertIn("FAIL:", self.prove(missing))
+        self.assertIn(
+            "note: the installed payload predates ohio-bluefin-cli-migrate; testing this "
+            "checkout's copy, so its start at login is not proven here",
+            output,
+        )
+        self.assertNotIn("at login: Result", output)
+        self.assertIn("moved the experimental-tap install to tuna-os/tap", output)
+        self.assertIn("exactly one greeting", output)
+        # Only the hook's path differs from the image's unit.
+        self.assertEqual(
+            (self.home / "used").read_text(encoding="utf-8"),
+            SERVICE.read_text(encoding="utf-8").replace(
+                "ExecStart=/usr/libexec/", f"ExecStart={self.copies}/"
+            ),
+        )
+        # Removed again, and systemd told so.
+        self.assertEqual(list((self.home / ".config/systemd/user").iterdir()), [])
+        self.assertEqual((self.home / "reloads").read_text(), "reload\nreload\n")
+        self.assertFalse((self.home / "loaded").exists())
+
+    def test_payload_without_the_hook_fails_without_the_copies(self) -> None:
+        missing = self.home / "missing"
+        for present in (None, SCRIPT, SERVICE):
+            with self.subTest(present=present and present.name):
+                for old in self.copies.iterdir():
+                    old.unlink()
+                if present:
+                    shutil.copyfile(present, self.copies / present.name)
+                output = self.prove(missing, OHIO_SYSTEM_PROOF="optional")
+                self.assertIn("could not be copied", output)
+                self.assertIn("fails=1", output)
+
+    def test_required_mode_fails_without_the_hook(self) -> None:
+        for path in (SCRIPT, SERVICE):
+            shutil.copyfile(path, self.copies / path.name)
+        output = self.prove(self.home / "missing", OHIO_SYSTEM_PROOF="required")
+        self.assertIn("is not installed", output)
+        self.assertIn("fails=1", output)
+
+    def test_host_copies_the_hook_and_its_service(self) -> None:
+        host = PROOF.read_text(encoding="utf-8").split("<<'GUEST'")[0]
+        for path in (SCRIPT, SERVICE):
+            self.assertRegex(host, rf"(?m)[ /]{re.escape(path.name)}(;| |$)")
+        self.assertIn("$HERE/../files/tuna/bluefin-cli-migrate/", host)
 
     def test_passes_on_a_moved_install_with_one_greeting(self) -> None:
         output = self.prove()
@@ -336,6 +396,8 @@ class SystemProofTests(unittest.TestCase):
         self.assertIn("moved the experimental-tap install to tuna-os/tap", output)
         self.assertIn("exactly one greeting", output)
         self.assertEqual((self.home / ".bashrc").read_text(), "# mine\n")
+        # The image's own unit is used: no copy is installed.
+        self.assertFalse((self.home / "reloads").exists())
 
     def test_fails_on_a_second_greeting(self) -> None:
         output = self.prove(INIT="bluefin-cli motd show")
@@ -373,6 +435,29 @@ class SystemProofTests(unittest.TestCase):
         output = self.prove(CONDITION="no")
         self.assertIn("skipped: the switched-machine case", output)
         self.assertIn("fails=0", output)
+
+
+class PlainInstallHarnessTests(unittest.TestCase):
+    """What lets the plain-install run reach the system proof."""
+
+    def test_desktop_proof_dismisses_the_welcome_dialog(self) -> None:
+        text = DESKTOP_PROOF.read_text(encoding="utf-8")
+        before, after = text.split("systemd-run --user", 1)
+        idle = before.index("gsettings set org.gnome.desktop.session idle-delay 0")
+        escape = before.index('monitor "sendkey esc"')
+        self.assertLess(before.index("\nsleep 20\n"), idle)
+        self.assertLess(idle, escape)
+        self.assertLess(escape, before.index('bash "$HERE/branding-proof.sh"'))
+        # Again after each failed OCR attempt.
+        self.assertRegex(after, r'monitor "sendkey esc"\n    sleep 5\ndone')
+
+    def test_system_proof_runs_after_an_unrelated_failure(self) -> None:
+        text = PLAIN_WORKFLOW.read_text(encoding="utf-8")
+        condition = re.search(r"\n        id: system_proof\n(?: +#.*\n)*        if: (.*)\n", text)
+        self.assertIsNotNone(condition)
+        self.assertEqual(
+            condition[1], "${{ !cancelled() && steps.plain_test.outcome == 'success' }}"
+        )
 
 
 if __name__ == "__main__":
