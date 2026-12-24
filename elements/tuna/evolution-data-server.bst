@@ -9,9 +9,14 @@
 # - 0002 adds the SASL mechanism OAUTHBEARER (RFC 7628), which the servers of
 #   that provider must offer; 3.62.2 has only XOAUTH2 (#372).
 # - 0003 uses it for the mail of "mail_oauth" accounts. Others keep XOAUTH2.
+# - 0004 sends the access token of such an account only to the https host and
+#   port of its CalDAV and CardDAV addresses, also after a redirect and for
+#   URLs found in the discovery (#371). Accounts of other types have no such
+#   limit set and work as in the release. `just test-eds-oauth-origins` tests
+#   it. Carried for as long as 0001 is.
 #
 # scripts/eds-mail-oauth-test.sh builds the release with the patches and runs
-# their tests.
+# the tests of 0002 and 0003.
 #
 # Keep the source, dependencies and options in step with upstream's element;
 # when gnome-build-meta moves evolution-data-server to a new release, rebase
