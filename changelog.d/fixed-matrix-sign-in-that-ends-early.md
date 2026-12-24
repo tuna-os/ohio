@@ -1,0 +1,1 @@
+Adding a Matrix account in Settings > Online Accounts now says what went wrong when the sign-in fails right at the start, instead of waiting for ever. Closing the dialog during a sign-in no longer makes Settings use freed memory, which could crash it.

@@ -61,6 +61,10 @@
 # - 0016 makes 0013's provider register as "Tuna Accounts", the name that the
 #   server's sign-in page shows (#387). The Matrix provider keeps its name.
 #   Ohio's own until it lands in the fork, as 0010.
+# - 0017 fixes two faults of a Matrix or OAuth mail sign-in that ends early:
+#   the dialog waited for ever when it failed right after it began, and
+#   Settings used freed memory when the person closed the dialog. Fixes of
+#   0002 and 0013, so they go into the fork.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
