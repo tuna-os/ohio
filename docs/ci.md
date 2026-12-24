@@ -7,7 +7,7 @@ disagrees with this page.
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `test.yml` | Every PR, pushes to `testing`, manual | The PR gates: shellcheck, yamllint, actionlint, Renovate config, `.bst` lint and `just` parsing. A PR that changes `patches/gvfs` also builds the unshipped Google Drive backend and runs its mock-server tests (`just test-gvfs-google-drive`) |
+| `test.yml` | Every PR, pushes to `testing`, manual | The PR gates: shellcheck, yamllint, actionlint, Renovate config, `.bst` lint and `just` parsing. A PR that changes `patches/gvfs` also builds the unshipped Google Drive backend and runs its mock-server tests (`just test-gvfs-google-drive`). A PR that changes `patches/gnome-online-accounts` builds GNOME Online Accounts and runs its sign-in tests (`just test-goa-providers`) and the tests of which accounts a sandboxed app gets credentials for (`just test-goa-caller-filter`), and runs the published Lifafa Flatpak in its real sandbox against the patched goa-daemon (`just test-goa-caller-filter-flatpak`). A PR that changes `patches/evolution-data-server` builds the parts of evolution-data-server that use an account's access token and tests which servers an OAuth mail account's token is sent to (`just test-eds-oauth-origins`) |
 | `validate.yml` | PRs and merge queue targeting `testing` | `just validate`: the unit tests and the default/NVIDIA BST graphs (the BuildStream graph gate) |
 | `codeql.yml` | PRs and pushes on `testing`, weekly | CodeQL over the Python scripts |
 | `scorecard.yml` | Pushes to `testing`, branch protection changes, weekly | OpenSSF Scorecard, uploaded to code scanning |
@@ -16,6 +16,7 @@ disagrees with this page.
 | `build-iso.yml` | After each build, PRs, manual, called by promotion | The live ISO and its boot gate |
 | `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system |
 | `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` in lockstep on `ohio` and `ohio-nvidia` by digest after both ISO and install gates |
+| `merge-dakota.yml` | Daily, manual | One pull request that merges Dakota's newest green `testing` build ([rules](../scripts/merge_dakota.py)). Merge it with a merge commit, never a squash. It leaves Ohio's workflows and signing files alone, and fails with a list of files when a conflict needs a person |
 | `track-bst-sources.yml`, `track-tuna-desktop.yml`, `follow-dakota.yml` | Daily | Pull requests that update `.bst` sources, Tuna Desktop and the Dakota junctions |
 
 The tracking workflows open their pull requests with the tuna-os `BOT_TOKEN`

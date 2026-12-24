@@ -18,6 +18,8 @@
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
 #     (files/dconf/10-tuna-blur);
+#   - tuna-identityd, its user unit and its D-Bus activation file are
+#     installed;
 #   - after the Tuna login, the boot transaction finished: no systemd job
 #     left (plymouth-quit-wait), multi-user.target and graphical.target
 #     active, the system not "starting", and Power Profiles answers on D-Bus;
@@ -165,6 +167,27 @@ if [ -z "$missing" ]; then
     ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, libldb, libdhash, libini_config, sssd, sssctl, sssd_kcm, pam_sss.so, pam_mkhomedir.so and goa-identity-service are installed, PAM and NSS are wired for sss, and root still resolves"
 elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
+else
+    fail "not installed:$missing"
+fi
+
+echo "Identity service (#385)"
+# tuna-identityd is D-Bus activated: the binary, its user unit and the
+# activation file must all be there.
+missing=""
+[ -x /usr/bin/tuna-identityd ] || missing="$missing /usr/bin/tuna-identityd"
+unit=/usr/lib/systemd/user/tuna-identityd.service
+activation=/usr/share/dbus-1/services/org.tunaos.Identity1.service
+for line in ExecStart=/usr/bin/tuna-identityd BusName=org.tunaos.Identity1; do
+    grep -qxF "$line" "$unit" 2>/dev/null || missing="$missing $unit:$line"
+done
+for line in Name=org.tunaos.Identity1 SystemdService=tuna-identityd.service; do
+    grep -qxF "$line" "$activation" 2>/dev/null || missing="$missing $activation:$line"
+done
+if [ -z "$missing" ]; then
+    ok "tuna-identityd, its user unit and its D-Bus activation file are installed"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates tuna-identityd (missing:$missing)"
 else
     fail "not installed:$missing"
 fi

@@ -5,9 +5,11 @@
 # fastfetch and default terminal, plus a screenshot of the bare desktop),
 # then open the default terminal, Blueshell, through xdg-terminal-exec running
 # fastfetch, screendump it through the QEMU monitor, and require tesseract to
-# read fastfetch back (scripts/fastfetch-ocr-match.sh) and the window to be
-# Blueshell's. A payload without Blueshell (a pull request installs :testing
-# before Blueshell merged) falls back to scripts/vte_term.py.
+# read fastfetch back (scripts/fastfetch-ocr-match.sh) and Blueshell's Flatpak
+# to be running. Blueshell is installed on first boot
+# (flatpak-preinstall.service), so the proof waits for it; when it never
+# arrives, scripts/vte_term.py still gives the screenshot and the proof fails.
+# A payload that does not declare Blueshell falls back without failing.
 #
 #   desktop-fastfetch-proof.sh <ssh_port> <monitor_socket> <user> <password> <out.png>
 #
@@ -38,31 +40,39 @@ done
 # Wallpaper, accent, fastfetch and default terminal, before any window opens.
 # Give the session time to draw its first frame for the desktop screenshot.
 sleep 20
-# Tuna's first-login "Welcome to Ohio" dialog covers the desktop and hides the
-# terminal from OCR, and an idle session blanks the display. Turn blanking
-# off, and press Escape, the dialog's Skip.
-# shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" 'export XDG_RUNTIME_DIR=/run/user/$(id -u)
-export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-gsettings set org.gnome.desktop.session idle-delay 0' ||
-    echo "::warning::could not turn off idle blanking in the test session"
-monitor "sendkey esc"
-sleep 2
 # A branding failure still lets the terminal proof run and take its
 # screenshot; the script fails at the end.
 BRANDING=0
 bash "$HERE/branding-proof.sh" "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" || BRANDING=$?
 
+APP=org.tunaos.blueshell
 BLUESHELL=0
-"${SSH[@]}" test -e /usr/share/applications/org.tunaos.blueshell.desktop && BLUESHELL=1
-[ "$BLUESHELL" = 1 ] || {
+PREINSTALL=0
+if "${SSH[@]}" test -e "/usr/share/flatpak/preinstall.d/${APP}.preinstall"; then
+    # The first-boot preinstall needs the network; give it up to 10 minutes.
+    echo "Waiting for the first-boot preinstall of ${APP}..."
+    for _ in $(seq 1 60); do
+        "${SSH[@]}" flatpak info --system "$APP" >/dev/null 2>&1 && { BLUESHELL=1; break; }
+        # A key press keeps the idle session from blanking before the screendump.
+        monitor "sendkey ctrl"
+        sleep 10
+    done
+    [ "$BLUESHELL" = 1 ] || {
+        PREINSTALL=1
+        echo "::error::the first-boot preinstall did not install ${APP} within 10 minutes: the installed system has no terminal; opening fastfetch in vte_term.py"
+        "${SSH[@]}" sudo journalctl -b --no-pager -n 30 -u flatpak-preinstall.service || true
+    }
+else
     echo "::warning::the installed payload has no Blueshell; opening fastfetch in vte_term.py"
+fi
+[ "$BLUESHELL" = 1 ] || {
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/vte_term.py" "${USER_NAME}@127.0.0.1:/var/tmp/vte_term.py"
 }
 
 # The terminal joins the auto-logged-in session through the user manager,
 # with the session's Wayland socket and desktop names. Blueshell opens the
-# way the keybinding and Run a Command open it, through xdg-terminal-exec.
+# way the keybinding and Run a Command open it, through xdg-terminal-exec,
+# which finds its desktop entry in the Flatpak exports.
 # The shell after fastfetch skips the rc files, whose login banner would
 # scroll fastfetch out of the window.
 # shellcheck disable=SC2016 # expanded by the guest shell
@@ -84,7 +94,8 @@ else
 fi
 systemd-run --user --collect --unit=ohio-e2e-fastfetch \
     -E WAYLAND_DISPLAY="$socket" -E XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-    -E XDG_CURRENT_DESKTOP="${desktop:-Tuna:GNOME}" "$@"
+    -E XDG_CURRENT_DESKTOP="${desktop:-Tuna:GNOME}" \
+    -E XDG_DATA_DIRS=/var/lib/flatpak/exports/share:/usr/local/share:/usr/share "$@"
 GUEST
 
 sleep 15
@@ -106,20 +117,24 @@ for attempt in $(seq 1 24); do
         if bash "$HERE/fastfetch-ocr-match.sh" "${WORK}/ocr.txt"; then
             echo "fastfetch read back from the desktop (attempt ${attempt})"
             if [ "$BLUESHELL" = 1 ]; then
-                # The window is Blueshell's, opened with its app id.
-                # shellcheck disable=SC2016 # expanded by the guest shell
-                "${SSH[@]}" 'pgrep -u "$(id -u)" -af ghostty' | tee "${WORK}/terminal.txt"
-                grep -q -- '--class=org.tunaos.blueshell' "${WORK}/terminal.txt" ||
+                # The terminal is Blueshell's Flatpak, by its app id.
+                "${SSH[@]}" flatpak ps --columns=application | tee "${WORK}/terminal.txt"
+                grep -qxF "$APP" "${WORK}/terminal.txt" ||
                     { echo "xdg-terminal-exec did not open Blueshell" >&2; exit 1; }
-                echo "OHIO_TERMINAL_OK terminal=org.tunaos.blueshell.desktop via=xdg-terminal-exec"
+                echo "OHIO_TERMINAL_OK terminal=${APP}.desktop via=xdg-terminal-exec"
+                # flatpak run moves the app to a scope of its own, which
+                # stopping the unit does not reach.
+                "${SSH[@]}" flatpak kill "$APP" >/dev/null 2>&1 || true
             fi
             "${SSH[@]}" 'systemctl --user stop ohio-e2e-fastfetch' >/dev/null 2>&1 || true
-            [ "$BRANDING" = 0 ] || echo "the branding proof failed; see $(dirname "$OUT")/branding-proof.log" >&2
-            exit "$BRANDING"
+            [ "$BRANDING" = 0 ] || {
+                echo "the branding proof failed; see $(dirname "$OUT")/branding-proof.log" >&2
+                grep FAIL "$(dirname "$OUT")/branding-proof.log" >&2 || true
+            }
+            [ "$PREINSTALL" = 0 ] || echo "Blueshell was not installed on first boot" >&2
+            exit $(( BRANDING || PREINSTALL ))
         fi
     done
-    # In case the welcome dialog opened late.
-    monitor "sendkey esc"
     sleep 5
 done
 echo "fastfetch output was not visible in $OUT; last OCR transcript:" >&2

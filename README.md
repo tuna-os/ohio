@@ -78,7 +78,8 @@ Switching an NVIDIA machine to the base `ghcr.io/tuna-os/ohio` image removes the
 
 ## What is different from Dakota
 
-Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
+Ohio follows `projectbluefin/dakota`: [merge-dakota](.github/workflows/merge-dakota.yml)
+opens a pull request with its newest green build every day. Its own changes:
 
 - **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` builds GNOME's core without them, and `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch. [track-tuna-desktop](.github/workflows/track-tuna-desktop.yml) bumps it.
 - **The login screen is Tuna's greeter on GDM's daemon** (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.

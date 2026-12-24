@@ -17,6 +17,12 @@ The brand comes from `tunaos.toml` in tuna-os/tunaOS: the
 at that commit and writes `files/branding/generated/`. Do not edit those
 files.
 
+A fix belongs in tunaOS. When Ohio needs one before tunaOS has it, put it in
+`branding/patches/` as a patch against `files/branding/generated/`;
+`scripts/render-branding.sh` applies it after rendering, and fails when it no
+longer applies. Send the same change to tunaOS, and delete the patch when the
+pin includes it.
+
 `scripts/test_branding.py` fails when they differ from the pinned
 config. It also runs `scripts/check-branding-hardcodes.sh`, which fails on
 a brand value outside the generated files.
@@ -101,9 +107,10 @@ resolve to the same app.
   albacore's bytes, the accent is the record's, plain `fastfetch` draws the
   lettermark and `<name> · part of <project>`, `verify-sibling-branding`
   passes, and `xdg-terminal-exec` picks
-  Blueshell. `scripts/desktop-fastfetch-proof.sh` then opens Blueshell
-  through `xdg-terminal-exec`, reads fastfetch back by OCR and checks the
-  window is Blueshell's. The run uploads `desktop-wallpaper.png`,
+  Blueshell. `scripts/desktop-fastfetch-proof.sh` then waits up to 10
+  minutes for the first-boot preinstall of Blueshell, opens it through
+  `xdg-terminal-exec`, reads fastfetch back by OCR and checks that the
+  `org.tunaos.blueshell` Flatpak is running. The run uploads `desktop-wallpaper.png`,
   `desktop-fastfetch.png` and `branding-proof.log` as the
   `plain-e2e-desktop-<channel>` artifact.
 - [test-luks-install](../.github/workflows/test-luks-install.yml) requires

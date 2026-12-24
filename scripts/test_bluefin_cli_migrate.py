@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "files/tuna/bluefin-cli-migrate/ohio-bluefin-cli-migrate"
 SERVICE = ROOT / "files/tuna/bluefin-cli-migrate/ohio-bluefin-cli-migrate.service"
 PROOF = ROOT / "scripts/system-proof.sh"
-DESKTOP_PROOF = ROOT / "scripts/desktop-fastfetch-proof.sh"
 PLAIN_WORKFLOW = ROOT / ".github/workflows/test-plain-install.yml"
 ELEMENT = ROOT / "elements/tuna/bluefin-cli-migrate.bst"
 
@@ -439,17 +438,6 @@ class SystemProofTests(unittest.TestCase):
 
 class PlainInstallHarnessTests(unittest.TestCase):
     """What lets the plain-install run reach the system proof."""
-
-    def test_desktop_proof_dismisses_the_welcome_dialog(self) -> None:
-        text = DESKTOP_PROOF.read_text(encoding="utf-8")
-        before, after = text.split("systemd-run --user", 1)
-        idle = before.index("gsettings set org.gnome.desktop.session idle-delay 0")
-        escape = before.index('monitor "sendkey esc"')
-        self.assertLess(before.index("\nsleep 20\n"), idle)
-        self.assertLess(idle, escape)
-        self.assertLess(escape, before.index('bash "$HERE/branding-proof.sh"'))
-        # Again after each failed OCR attempt.
-        self.assertRegex(after, r'monitor "sendkey esc"\n    sleep 5\ndone')
 
     def test_system_proof_runs_after_an_unrelated_failure(self) -> None:
         text = PLAIN_WORKFLOW.read_text(encoding="utf-8")

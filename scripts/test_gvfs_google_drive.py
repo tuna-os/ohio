@@ -65,6 +65,25 @@ class GvfsGoogleDriveTests(unittest.TestCase):
         self.assertNotIn("#endif", added[guard:reads[0]])
         self.assertEqual(added.count("-DGOOGLE_DRIVE_TEST_API'"), 1)
 
+    def test_the_backend_never_deletes_permanently_or_makes_up_file_ids(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        daemon = "\n".join(
+            line[1:]
+            for part in re.split(r"^diff --git ", text, flags=re.M)
+            if part.startswith("a/daemon/")
+            for line in part.splitlines()
+            if line.startswith("+") and not line.startswith("+++"))
+        self.assertIn("google_drive_client_trash", daemon)
+        self.assertNotRegex(daemon, r'SOUP_METHOD_DELETE|"DELETE"|files/trash')
+        self.assertIn("/files/generateIds", daemon)
+
+    def test_the_mock_server_tests_cover_writing(self) -> None:
+        added = added_lines()
+        for name in ("create", "replace", "new-folder", "rename", "trash", "write-duplicate-names",
+                     "move", "copy", "read-only", "write-google-docs", "upload-recovery",
+                     "interrupted-upload", "no-permanent-deletion", "no-token-in-log"):
+            self.assertIn(f'("/google-drive/{name}"', added)
+
 
 if __name__ == "__main__":
     unittest.main()
