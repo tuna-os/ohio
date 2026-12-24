@@ -1,0 +1,1030 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 18:00:00 +0000
+Subject: [PATCH] daemon: Remove accounts that belong together
+
+An account can have Group (a random UUID) and GroupAddress (what the group
+is called) in accounts.conf. goa-daemon exports such an account with
+org.gnome.OnlineAccounts.AccountGroup: the group's id and address, and
+RemoveFromGroup(whole_group).
+
+RemoveFromGroup removes the account, or all of its group, each through its
+own provider, so that each server is told to end its own sign-in. An
+unreachable server does not keep the account: after 20 seconds its answer
+is given up. The method returns the accounts whose server failed to end the
+sign-in, because a person can then do that on the server. To say so, the
+Matrix and OAuth mail providers now return the error that they only logged.
+If an administrator locked one member, nothing is removed.
+
+A sandboxed caller, or one that can not be identified, may not call
+RemoveFromGroup, whatever features it was granted.
+
+There is no shared credential: the group is a label.
+
+Upstream-Status: Inappropriate [used only by the address provider, which is carried only in TunaOS]
+Exit: drop it together with that provider.
+
+Assisted-by: Claude Code
+---
+ data/dbus-interfaces.xml                |  39 +++
+ src/daemon/goacallerfilter.c            |  49 ++-
+ src/daemon/goadaemon.c                  | 261 +++++++++++++++-
+ src/daemon/meson.build                  |  10 +
+ src/daemon/test-account-group-daemon.py | 378 ++++++++++++++++++++++++
+ src/daemon/test-caller-filter.c         |  34 +++
+ src/goabackend/goamailoauthprovider.c   |  17 +-
+ src/goabackend/goamatrixprovider.c      |  17 +-
+ 8 files changed, 790 insertions(+), 15 deletions(-)
+ create mode 100644 src/daemon/test-account-group-daemon.py
+
+diff --git a/data/dbus-interfaces.xml b/data/dbus-interfaces.xml
+index 1c7e610..471f668 100644
+--- a/data/dbus-interfaces.xml
++++ b/data/dbus-interfaces.xml
+@@ -703,6 +703,45 @@
+     <property name="AccountManagementUrl" type="s" access="read"/>
+   </interface>
+ 
++  <!--
++      org.gnome.OnlineAccounts.AccountGroup:
++      @since: 3.58.1-tuna
++
++      Implemented by accounts that were added together from one address.
++      Each stays a full account, with its own sign-in and credentials; the
++      group only says which belong together. It has at least one member.
++
++      Any host program can add an account and name a group, so the address is
++      a label, and says nothing about who runs the servers.
++
++      This interface is a TunaOS addition and is not in upstream GNOME
++      Online Accounts.
++  -->
++  <interface name="org.gnome.OnlineAccounts.AccountGroup">
++    <!-- GroupId: A random UUID that the accounts of the group share. -->
++    <property name="GroupId" type="s" access="read"/>
++
++    <!-- Address: The address that the group was added for, e.g. alice@example.org. -->
++    <property name="Address" type="s" access="read"/>
++
++    <!--
++        RemoveFromGroup:
++        @whole_group: %TRUE to remove all accounts of the group, %FALSE to remove only this one.
++        @not_revoked: The Id of each removed account whose server did not
++        confirm that the sign-in is over. It may still be valid there.
++
++        Removes accounts as #org.gnome.OnlineAccounts.Account.Remove does:
++        each one's provider ends its own sign-in on the server first. If one
++        of the accounts is locked, nothing is removed.
++
++        Sandboxed programs may not call this.
++      -->
++    <method name="RemoveFromGroup">
++      <arg name="whole_group" type="b" direction="in"/>
++      <arg name="not_revoked" type="as" direction="out"/>
++    </method>
++  </interface>
++
+   <!--
+       org.gnome.OnlineAccounts.Documents:
+ 
+diff --git a/src/daemon/goacallerfilter.c b/src/daemon/goacallerfilter.c
+index 52b0cf9..dea5877 100644
+--- a/src/daemon/goacallerfilter.c
++++ b/src/daemon/goacallerfilter.c
+@@ -74,6 +74,15 @@ static const struct
+   { IFACE "Ticketing", "GetTicket" },
+ };
+ 
++/* The methods that no sandboxed program may call, whatever it was granted. */
++static const struct
++{
++  const char *interface;
++  const char *method;
++} host_only[] = {
++  { IFACE "AccountGroup", "RemoveFromGroup" },
++};
++
+ /* What a grant can name, and the interface an account has while the feature
+  * is switched on.
+  */
+@@ -705,6 +714,39 @@ hands_out_credential (GDBusInterfaceSkeleton *interface, const char *method)
+   return FALSE;
+ }
+ 
++static gboolean
++is_host_only (GDBusInterfaceSkeleton *interface, const char *method)
++{
++  const char *name = g_dbus_interface_skeleton_get_info (interface)->name;
++
++  for (gsize i = 0; i < G_N_ELEMENTS (host_only); i++)
++    {
++      if (g_str_equal (name, host_only[i].interface) && g_str_equal (method, host_only[i].method))
++        return TRUE;
++    }
++  return FALSE;
++}
++
++static gboolean
++authorize_host_only (GoaCallerFilter       *self,
++                     GDBusMethodInvocation *invocation,
++                     const char            *account_id)
++{
++  const char *method = g_dbus_method_invocation_get_method_name (invocation);
++  g_autofree char *app_id = NULL;
++  g_autofree char *info = NULL;
++  g_autoptr(GError) error = NULL;
++
++  if (identify_caller (self, invocation, &app_id, &info, &error) && app_id == NULL)
++    return TRUE;
++
++  g_message ("Refused %s to call %s on %s%s%s", app_id != NULL ? app_id : "an unidentified caller",
++             method, account_id, error != NULL ? ": " : "", error != NULL ? error->message : "");
++  g_dbus_method_invocation_return_error (invocation, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED,
++                                         "A sandboxed program may not call %s", method);
++  return FALSE;
++}
++
+ /* Runs in a worker thread. */
+ static gboolean
+ on_authorize_method (GDBusObjectSkeleton    *object,
+@@ -718,11 +760,14 @@ on_authorize_method (GDBusObjectSkeleton    *object,
+   g_autofree char *info = NULL;
+   g_autoptr(GError) error = NULL;
+ 
++  account_id = strrchr (g_dbus_method_invocation_get_object_path (invocation), '/') + 1;
++
++  if (is_host_only (interface, g_dbus_method_invocation_get_method_name (invocation)))
++    return authorize_host_only (self, invocation, account_id);
++
+   if (!hands_out_credential (interface, g_dbus_method_invocation_get_method_name (invocation)))
+     return TRUE;
+ 
+-  account_id = strrchr (g_dbus_method_invocation_get_object_path (invocation), '/') + 1;
+-
+   if (!identify_caller (self, invocation, &app_id, &info, &error))
+     {
+       g_message ("Refused an unidentified caller the credentials of %s: %s", account_id, error->message);
+diff --git a/src/daemon/goadaemon.c b/src/daemon/goadaemon.c
+index 08f9feb..e9d1f9c 100644
+--- a/src/daemon/goadaemon.c
++++ b/src/daemon/goadaemon.c
+@@ -91,6 +91,11 @@ on_manager_handle_is_supported_provider (GoaManager             *manager,
+                                          const gchar            *provider_type,
+                                          gpointer                user_data);
+ 
++static gboolean on_group_handle_remove (GoaAccountGroup       *account_group,
++                                        GDBusMethodInvocation *invocation,
++                                        gboolean               whole_group,
++                                        gpointer               user_data);
++
+ static gboolean on_account_handle_remove (GoaAccount            *account,
+                                           GDBusMethodInvocation *invocation,
+                                           gpointer               user_data);
+@@ -624,6 +629,42 @@ add_config_file (GoaDaemon     *self,
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
++/* Exports the group of an account that was added by its address. */
++static void
++update_account_group (GoaDaemon         *self,
++                      GoaObjectSkeleton *object,
++                      const char        *group,
++                      GKeyFile          *key_file)
++{
++  g_autoptr(GoaAccountGroup) account_group = goa_object_get_account_group (GOA_OBJECT (object));
++  g_autofree char *id = g_key_file_get_string (key_file, group, "Group", NULL);
++  g_autofree char *address = g_key_file_get_string (key_file, group, "GroupAddress", NULL);
++
++  if (id == NULL || !g_uuid_string_is_valid (id) || address == NULL || *address == '\0')
++    {
++      if (account_group != NULL)
++        goa_object_skeleton_set_account_group (object, NULL);
++      return;
++    }
++
++  if (account_group == NULL)
++    {
++      account_group = goa_account_group_skeleton_new ();
++      goa_account_group_set_group_id (account_group, id);
++      goa_account_group_set_address (account_group, address);
++      g_signal_connect_object (account_group,
++                               "handle-remove-from-group",
++                               G_CALLBACK (on_group_handle_remove),
++                               self,
++                               G_CONNECT_DEFAULT);
++      goa_object_skeleton_set_account_group (object, account_group);
++      return;
++    }
++
++  goa_account_group_set_group_id (account_group, id);
++  goa_account_group_set_address (account_group, address);
++}
++
+ /* returns FALSE if object is not (or no longer) valid */
+ static gboolean
+ update_account_object (GoaDaemon           *self,
+@@ -704,6 +745,8 @@ update_account_object (GoaDaemon           *self,
+   serialized_icon = g_icon_to_string (icon);
+   goa_account_set_provider_icon (account, serialized_icon);
+ 
++  update_account_group (self, object, group, key_file);
++
+   ret = TRUE;
+ 
+  out:
+@@ -1379,6 +1422,18 @@ object_invocation_data_unref (ObjectInvocationData *data)
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
++/* A server that has no way to end a sign-in is nothing to warn about. */
++static void
++log_remove_error (const GError *error)
++{
++  g_log (G_LOG_DOMAIN,
++         g_error_matches (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED) ? G_LOG_LEVEL_DEBUG : G_LOG_LEVEL_WARNING,
++         "goa_provider_remove_account() failed: %s (%s, %d)",
++         error->message,
++         g_quark_to_string (error->domain),
++         error->code);
++}
++
+ /* The provider's remove_account() runs first, while the account's
+  * configuration and credentials still exist, so a provider can end the
+  * session on the server (e.g. revoke its OAuth tokens). Its failure is
+@@ -1406,10 +1461,7 @@ remove_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data
+   error= NULL;
+   if (!goa_provider_remove_account_finish (provider, res, &error))
+     {
+-      g_warning ("goa_provider_remove_account() failed: %s (%s, %d)",
+-                 error->message,
+-                 g_quark_to_string (error->domain),
+-                 error->code);
++      log_remove_error (error);
+       g_error_free (error);
+     }
+ 
+@@ -1531,6 +1583,207 @@ on_account_handle_remove (GoaAccount            *account,
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
++/* The accounts of a group all end their sign-ins at once, each through its
++ * own provider, and are then deleted together. GDBus gives up on a call after
++ * 25 seconds.
++ */
++#define GROUP_REMOVE_TIMEOUT_SECONDS 20
++
++typedef struct
++{
++  GoaDaemon *daemon;
++  GoaAccountGroup *account_group;
++  GDBusMethodInvocation *invocation;
++  GCancellable *cancellable;
++  guint timeout_id;
++  guint n_pending;
++  GPtrArray *objects;
++  GStrvBuilder *not_revoked;
++} RemoveGroupData;
++
++typedef struct
++{
++  RemoveGroupData *group;
++  GoaObject *object;
++} RemoveMemberData;
++
++static void
++remove_group_data_free (RemoveGroupData *data)
++{
++  g_clear_handle_id (&data->timeout_id, g_source_remove);
++  g_ptr_array_unref (data->objects);
++  g_strv_builder_unref (data->not_revoked);
++  g_object_unref (data->cancellable);
++  g_object_unref (data->account_group);
++  g_object_unref (data->daemon);
++  g_free (data);
++}
++
++static void
++remove_group_timeout_cb (gpointer user_data)
++{
++  RemoveGroupData *data = user_data;
++
++  data->timeout_id = 0;
++  g_cancellable_cancel (data->cancellable);
++}
++
++/* Every server has answered, or had its time. */
++static void
++remove_group_from_configuration (RemoveGroupData *data)
++{
++  GoaDaemon *self = data->daemon;
++  g_autoptr(GKeyFile) key_file = g_key_file_new ();
++  g_auto(GStrv) not_revoked = NULL;
++  gboolean notify = FALSE;
++  GError *error = NULL;
++
++  if (!g_key_file_load_from_file (key_file, self->home_conf_file_path, G_KEY_FILE_KEEP_COMMENTS, &error))
++    {
++      g_dbus_method_invocation_take_error (data->invocation, error);
++      return;
++    }
++
++  for (guint i = 0; i < data->objects->len; i++)
++    {
++      GoaAccount *account = goa_object_peek_account (data->objects->pdata[i]);
++      g_autofree char *group = g_strdup_printf ("Account %s", goa_account_get_id (account));
++
++      /* It can only fail for an account that somebody else has just removed. */
++      g_key_file_remove_group (key_file, group, NULL);
++    }
++
++  if (!g_key_file_save_to_file (key_file, self->home_conf_file_path, &error))
++    {
++      g_prefix_error (&error, "Error writing key-value-file %s: ", self->home_conf_file_path);
++      g_dbus_method_invocation_take_error (data->invocation, error);
++      return;
++    }
++
++  /* The accounts are gone now, so one keyring item that stays keeps none of
++   * the others.
++   */
++  for (guint i = 0; i < data->objects->len; i++)
++    {
++      GoaAccount *account = goa_object_peek_account (data->objects->pdata[i]);
++      g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (goa_account_get_provider_type (account));
++
++      if (error == NULL)
++        goa_utils_delete_credentials_for_account_sync (provider, account, NULL, &error);
++      else
++        goa_utils_delete_credentials_for_account_sync (provider, account, NULL, NULL);
++      notify = g_ptr_array_remove (self->accounts_needing_attention, account) || notify;
++    }
++
++  goa_daemon_reload_configuration (self);
++  if (notify)
++    goa_daemon_update_notification (self);
++
++  if (error != NULL)
++    {
++      g_dbus_method_invocation_take_error (data->invocation, error);
++      return;
++    }
++
++  not_revoked = g_strv_builder_end (data->not_revoked);
++  goa_account_group_complete_remove_from_group (data->account_group, data->invocation,
++                                                (const char * const *) not_revoked);
++}
++
++static void
++remove_group_member_cb (GObject      *source_object,
++                        GAsyncResult *res,
++                        gpointer      user_data)
++{
++  g_autofree RemoveMemberData *member = user_data;
++  g_autoptr(GoaObject) object = member->object;
++  RemoveGroupData *data = member->group;
++  g_autoptr(GError) error = NULL;
++
++  if (!goa_provider_remove_account_finish (GOA_PROVIDER (source_object), res, &error))
++    {
++      const char *id = goa_account_get_id (goa_object_peek_account (object));
++
++      log_remove_error (error);
++      g_strv_builder_add (data->not_revoked, id);
++    }
++
++  if (--data->n_pending == 0)
++    {
++      remove_group_from_configuration (data);
++      remove_group_data_free (data);
++    }
++}
++
++static gboolean
++on_group_handle_remove (GoaAccountGroup       *account_group,
++                        GDBusMethodInvocation *invocation,
++                        gboolean               whole_group,
++                        gpointer               user_data)
++{
++  GoaDaemon *self = GOA_DAEMON (user_data);
++  g_autolist(GDBusObject) objects = g_dbus_object_manager_get_objects (G_DBUS_OBJECT_MANAGER (self->object_manager));
++  g_autoptr(GPtrArray) members = g_ptr_array_new_with_free_func (g_object_unref);
++  RemoveGroupData *data;
++
++  for (GList *l = objects; l != NULL; l = l->next)
++    {
++      GoaObject *object = GOA_OBJECT (l->data);
++      GoaAccountGroup *other = goa_object_peek_account_group (object);
++      GoaAccount *account = goa_object_peek_account (object);
++
++      if (other == NULL || account == NULL)
++        continue;
++      if (other != account_group
++          && (!whole_group || g_ascii_strcasecmp (goa_account_group_get_group_id (other),
++                                                  goa_account_group_get_group_id (account_group)) != 0))
++        continue;
++
++      if (goa_account_get_is_locked (account))
++        {
++          g_dbus_method_invocation_return_error_literal (invocation,
++                                                         GOA_ERROR,
++                                                         GOA_ERROR_NOT_SUPPORTED,
++                                                         _("IsLocked property is set for account"));
++          return TRUE;
++        }
++      g_ptr_array_add (members, g_object_ref (object));
++    }
++
++  if (members->len == 0)
++    {
++      g_dbus_method_invocation_return_error_literal (invocation, GOA_ERROR, GOA_ERROR_FAILED,
++                                                     "The account has just been removed");
++      return TRUE;
++    }
++
++  data = g_new0 (RemoveGroupData, 1);
++  data->daemon = g_object_ref (self);
++  data->account_group = g_object_ref (account_group);
++  data->invocation = invocation;
++  data->cancellable = g_cancellable_new ();
++  data->objects = g_ptr_array_ref (members);
++  data->not_revoked = g_strv_builder_new ();
++  data->n_pending = members->len;
++  data->timeout_id = g_timeout_add_seconds_once (GROUP_REMOVE_TIMEOUT_SECONDS, remove_group_timeout_cb, data);
++
++  for (guint i = 0; i < members->len; i++)
++    {
++      GoaObject *object = members->pdata[i];
++      const char *type = goa_account_get_provider_type (goa_object_peek_account (object));
++      g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (type);
++      RemoveMemberData *member = g_new0 (RemoveMemberData, 1);
++
++      member->group = data;
++      member->object = g_object_ref (object);
++      goa_provider_remove_account (provider, object, data->cancellable, remove_group_member_cb, member);
++    }
++
++  return TRUE; /* invocation was handled */
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
+ #define NOTIFICATION_ACTION_FMT "('launch-panel', [<('online-accounts', @av [%s])>], @a{sv} {})"
+ 
+ static void
+diff --git a/src/daemon/meson.build b/src/daemon/meson.build
+index 70e6055..5848b0b 100644
+--- a/src/daemon/meson.build
++++ b/src/daemon/meson.build
+@@ -52,6 +52,16 @@ if enable_mail_oauth and python3.found()
+   )
+ endif
+ 
++# Skipped likewise. It needs two providers to make a group.
++if enable_matrix and enable_owncloud and python3.found()
++  test(
++    'account-group-daemon',
++    python3,
++    args: [files('test-account-group-daemon.py'), goa_daemon],
++    timeout: 240,
++  )
++endif
++
+ # The caller filter on a private bus, with a fake /proc. It needs dbus-daemon.
+ test_caller_filter = executable(
+   'test-caller-filter',
+diff --git a/src/daemon/test-account-group-daemon.py b/src/daemon/test-account-group-daemon.py
+new file mode 100644
+index 0000000..e4ae128
+--- /dev/null
++++ b/src/daemon/test-account-group-daemon.py
+@@ -0,0 +1,378 @@
++#!/usr/bin/env python3
++"""Accounts that were added together, in goa-daemon, against fake servers.
++
++Runs goa-daemon from the build tree on a private session bus with a private
++home directory and keyring. The accounts are added and then given a group
++with Manager.AddAccount, as the dialog does. With the OAuth mail provider in
++the build, each group has a mail account too.
++
++Usage: test-account-group-daemon.py GOA_DAEMON
++Exits with 77 (skipped) when dbus-run-session, gdbus or gnome-keyring-daemon
++is not installed.
++"""
++
++import base64
++import configparser
++import http.server
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++import urllib.parse
++
++TOOLS = ("dbus-run-session", "gdbus", "gnome-keyring-daemon")
++BUS_NAME = "org.gnome.OnlineAccounts"
++MANAGER = "/org/gnome/OnlineAccounts/Manager"
++ADDRESS = "alice@example.org"
++GROUP = "6f1f9a0e-1df5-4a24-93a5-6d4f3c1f2a10"
++OTHER_GROUP = "0b0a2c55-6c25-4b8f-8e53-0a6f8f0d9f11"
++BASIC = base64.b64encode(b"alice:s3cret-app-password").decode()
++
++# What ends each sign-in: (path, what the server was given).
++REVOKED = {
++    "matrix": [("/matrix/revoke", "s3cret-matrix-refresh"), ("/matrix/revoke", "s3cret-matrix-access")],
++    "owncloud": [("/ocs/v2.php/core/apppassword", BASIC)],
++    "mail_oauth": [("/mail/revoke", "s3cret-mail-refresh")],
++}
++
++
++class FakeServers(http.server.ThreadingHTTPServer):
++    """The three servers in one, told apart by the path."""
++
++    daemon_threads = True
++    block_on_close = False
++
++    def __init__(self):
++        self.lock = threading.Lock()
++        self.release = threading.Event()
++        self.broken = ()        # paths that answer 503
++        self.hanging = ()       # paths that never answer
++        self.revoked = []       # (path, token or password), in order
++        super().__init__(("127.0.0.1", 0), Handler)
++
++    @property
++    def url(self):
++        return f"http://127.0.0.1:{self.server_port}"
++
++
++class Handler(http.server.BaseHTTPRequestHandler):
++    def answer(self, credential):
++        server = self.server
++        with server.lock:
++            server.revoked.append((self.path, credential))
++        if self.path in server.hanging:
++            server.release.wait(60)
++            self.close_connection = True
++            return
++        self.send_response(503 if self.path in server.broken else 200)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", "2")
++        self.end_headers()
++        self.wfile.write(b"{}")
++
++    def do_POST(self):
++        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
++        self.answer(dict(urllib.parse.parse_qsl(body)).get("token"))
++
++    def do_DELETE(self):
++        authorization = self.headers.get("Authorization")
++        if authorization is None:
++            # The probe for a redirect to https, see goaowncloudprovider.c.
++            self.send_response(401)
++            self.send_header("Content-Length", "0")
++            self.end_headers()
++            return
++        self.answer(authorization.removeprefix("Basic "))
++
++    def log_message(self, *args):
++        pass
++
++
++def gdbus(path, method, *args):
++    return subprocess.run(
++        ["gdbus", "call", "--session", "--timeout", "25", "--dest", BUS_NAME,
++         "--object-path", path, "--method", method, *args],
++        capture_output=True, text=True)
++
++
++def call(path, method, *args):
++    result = gdbus(path, method, *args)
++    if result.returncode != 0:
++        raise AssertionError(f"{method} failed: {result.stderr}")
++    return result.stdout
++
++
++def config_path():
++    return os.path.join(os.environ["XDG_CONFIG_HOME"], "goa-1.0", "accounts.conf")
++
++
++def read_config():
++    config = configparser.RawConfigParser()
++    config.optionxform = str
++    config.read(config_path())
++    return {name.removeprefix("Account "): dict(config[name]) for name in config.sections()}
++
++
++def id_of(account):
++    return account.rsplit("/", 1)[1]
++
++
++class AccountGroupTest(unittest.TestCase):
++    def setUp(self):
++        self.log = tempfile.TemporaryFile("w+")
++        self.addCleanup(self.log.close)
++        self.server = FakeServers()
++        threading.Thread(target=self.server.serve_forever, daemon=True).start()
++        self.addCleanup(self.stop_server)
++        if os.path.exists(config_path()):
++            os.unlink(config_path())
++        self.start_daemon()
++        self.addCleanup(self.stop_daemon)
++        supported = call(MANAGER, f"{BUS_NAME}.Manager.IsSupportedProvider", "mail_oauth")
++        self.types = ["matrix", "owncloud"] + (["mail_oauth"] if "true" in supported else [])
++
++    def tearDown(self):
++        # In every test: tokens and passwords are in the keyring and nowhere else.
++        log = self.read_log()
++        with open(config_path()) as f:
++            config = f.read()
++        for secret in ("s3cret", BASIC):
++            self.assertNotIn(secret, log)
++            self.assertNotIn(secret, config)
++
++    def start_daemon(self):
++        env = dict(os.environ, G_MESSAGES_DEBUG="all", GIO_USE_PROXY_RESOLVER="dummy")
++        self.daemon = subprocess.Popen([DAEMON, "--replace"], env=env,
++                                       stdout=self.log, stderr=subprocess.STDOUT)
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20", BUS_NAME], check=True)
++
++    def stop_daemon(self):
++        self.daemon.terminate()
++        self.daemon.wait()
++
++    def stop_server(self):
++        self.server.release.set()
++        self.server.shutdown()
++        self.server.server_close()
++
++    def read_log(self):
++        self.log.seek(0)
++        return self.log.read()
++
++    def manager_add(self, provider_type, identity, credentials, details):
++        out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", provider_type, identity, identity,
++                   credentials, str(details))
++        return re.search(r"'(/[^']+)'", out).group(1)
++
++    def add_account(self, provider_type, **more):
++        url = self.server.url
++        tokens = ("{{'access_token': <'s3cret-{0}-access'>, 'refresh_token': <'s3cret-{0}-refresh'>, "
++                  "'access_token_expires_at': <int64 {1}>, 'access_token_lifetime': <int64 3600>}}")
++        expires_at = int((time.time() + 3600) * 1_000_000)
++        identity, credentials, details = {
++            "matrix": ("@alice:example.org", tokens.format("matrix", expires_at), {
++                "HomeserverUrl": f"{url}/matrix", "Issuer": f"{url}/matrix",
++                "TokenEndpoint": f"{url}/matrix/token", "RevocationEndpoint": f"{url}/matrix/revoke",
++                "AccountManagementUrl": "https://account.example.org/", "ClientId": "client-1",
++                "DeviceId": "TUNADEVICE", "ChatEnabled": "true"}),
++            "owncloud": ("alice", "{'password': <'s3cret-app-password'>}", {
++                "Uri": f"{url}/remote.php/webdav", "CalDavUri": f"{url}/remote.php/dav",
++                "CardDavUri": f"{url}/remote.php/dav", "AcceptSslErrors": "false",
++                "FilesEnabled": "true", "CalendarEnabled": "true", "ContactsEnabled": "true"}),
++            "mail_oauth": (ADDRESS, tokens.format("mail", expires_at), {
++                "Issuer": url, "TokenEndpoint": f"{url}/mail/token",
++                "RevocationEndpoint": f"{url}/mail/revoke", "ClientId": "client-1",
++                "Scope": "urn:ietf:params:oauth:scope:mail", "ImapHost": "imap.example.org",
++                "SmtpHost": "smtp.example.org", "MailEnabled": "true"}),
++        }[provider_type]
++        return self.manager_add(provider_type, identity, credentials, details | more)
++
++    def set_group(self, account, group=GROUP, address=ADDRESS):
++        """What the dialog does after each member's own sign-in."""
++        config = read_config()[id_of(account)]
++        path = self.manager_add(config["Provider"], config["Identity"], "{}",
++                                {"Id": id_of(account), "Group": group, "GroupAddress": address})
++        self.assertEqual(path, account)
++
++    def add_group(self, group=GROUP):
++        """One account of each type, by its type."""
++        accounts = {provider_type: self.add_account(provider_type) for provider_type in self.types}
++        for account in accounts.values():
++            self.set_group(account, group)
++        return accounts
++
++    def group_of(self, account):
++        result = gdbus(account, "org.freedesktop.DBus.Properties.GetAll", f"{BUS_NAME}.AccountGroup")
++        properties = dict(re.findall(r"'(\w+)': <'([^']*)'>", result.stdout))
++        return (properties["GroupId"], properties["Address"]) if properties else None
++
++    def remove(self, account, whole_group):
++        """The Ids that RemoveFromGroup says were not revoked."""
++        out = call(account, f"{BUS_NAME}.AccountGroup.RemoveFromGroup", str(whole_group).lower())
++        return sorted(re.findall(r"'([^']+)'", out))
++
++    def assert_accounts(self, accounts):
++        self.assertEqual(sorted(read_config()), sorted(id_of(account) for account in accounts))
++        objects = call("/org/gnome/OnlineAccounts", "org.freedesktop.DBus.ObjectManager.GetManagedObjects")
++        exported = set(re.findall(r"'(/org/gnome/OnlineAccounts/Accounts/[^']+)'", objects))
++        self.assertEqual(exported, set(accounts))
++
++    def keyring_items(self, provider_type, account):
++        key = f"{provider_type}:gen0:{id_of(account)}"
++        result = subprocess.run(
++            ["gdbus", "call", "--session", "--dest", "org.freedesktop.secrets",
++             "--object-path", "/org/freedesktop/secrets",
++             "--method", "org.freedesktop.Secret.Service.SearchItems",
++             str({"goa-identity": key})],
++            capture_output=True, text=True, check=True)
++        return re.findall(r"'(/[^']+)'", result.stdout)
++
++    # ------------------------------------------------------------------
++
++    def test_group_is_exported(self):
++        accounts = self.add_group()
++        lone = self.add_account("matrix")
++        for account in accounts.values():
++            self.assertEqual(self.group_of(account), (GROUP, ADDRESS))
++        self.assertIsNone(self.group_of(lone))
++        self.assertEqual({config.get("Group") for config in read_config().values()}, {GROUP, None})
++
++        # The group is only a label: the sign-ins are untouched.
++        for provider_type, account in accounts.items():
++            self.assertEqual(len(self.keyring_items(provider_type, account)), 1)
++        self.stop_daemon()
++        self.start_daemon()
++        for account in accounts.values():
++            self.assertEqual(self.group_of(account), (GROUP, ADDRESS))
++        self.assertEqual(self.server.revoked, [])
++
++    def test_group_that_is_not_valid(self):
++        account = self.add_account("matrix")
++        for group, address in (("", ADDRESS), ("not-a-uuid", ADDRESS), (GROUP, "")):
++            with self.subTest(group=group, address=address):
++                self.set_group(account, GROUP)
++                self.assertIsNotNone(self.group_of(account))
++                self.set_group(account, group, address)
++                self.assertIsNone(self.group_of(account))
++
++    def test_remove_one_member(self):
++        for provider_type in self.types:
++            with self.subTest(provider_type=provider_type):
++                accounts = self.add_group()
++                self.server.revoked.clear()
++                removed = accounts.pop(provider_type)
++                self.assertEqual(self.remove(removed, whole_group=False), [])
++                self.assertEqual(self.server.revoked, REVOKED[provider_type])
++                self.assertEqual(self.keyring_items(provider_type, removed), [])
++                self.assert_accounts(accounts.values())
++                for account in accounts.values():
++                    self.assertEqual(self.group_of(account), (GROUP, ADDRESS))
++                self.remove(next(iter(accounts.values())), whole_group=True)
++                self.assert_accounts([])
++
++    def test_remove_the_whole_group(self):
++        accounts = self.add_group()
++        others = [*self.add_group(OTHER_GROUP).values(), self.add_account("owncloud")]
++        self.assertEqual(self.remove(accounts["owncloud"], whole_group=True), [])
++        # Each through its own provider, with its own credential.
++        self.assertEqual(sorted(self.server.revoked), sorted(sum((REVOKED[t] for t in self.types), [])))
++        self.assert_accounts(others)
++        for provider_type, account in accounts.items():
++            self.assertEqual(self.keyring_items(provider_type, account), [])
++        self.assertNotIn("WARNING", self.read_log())
++
++    def test_account_remove_leaves_the_group(self):
++        accounts = self.add_group()
++        call(accounts.pop("matrix"), f"{BUS_NAME}.Account.Remove")
++        self.assertEqual(self.server.revoked, REVOKED["matrix"])
++        self.assert_accounts(accounts.values())
++
++    def test_revocation_that_fails(self):
++        # The accounts are gone all the same, and the caller hears which
++        # sign-ins may live on.
++        paths = {"matrix": "/matrix/revoke", "owncloud": "/ocs/v2.php/core/apppassword",
++                 "mail_oauth": "/mail/revoke"}
++        for provider_type in self.types:
++            for whole_group in (True, False):
++                with self.subTest(provider_type=provider_type, whole_group=whole_group):
++                    accounts = self.add_group()
++                    self.server.broken = (paths[provider_type],)
++                    not_revoked = self.remove(accounts[provider_type], whole_group)
++                    self.assertEqual(not_revoked, [id_of(accounts[provider_type])])
++                    self.assertEqual(self.keyring_items(provider_type, accounts[provider_type]), [])
++                    left = [] if whole_group else [a for t, a in accounts.items() if t != provider_type]
++                    self.assert_accounts(left)
++                    self.assertRegex(self.read_log(), "WARNING.*goa_provider_remove_account")
++                    self.server.broken = ()
++                    if left:
++                        self.assertEqual(self.remove(left[0], whole_group=True), [])
++
++    def test_server_without_a_revocation_endpoint(self):
++        account = self.add_account("matrix", RevocationEndpoint="")
++        self.set_group(account)
++        self.assertEqual(self.remove(account, whole_group=True), [id_of(account)])
++        self.assertNotIn("WARNING", self.read_log())
++        self.assert_accounts([])
++
++    def test_servers_that_never_answer(self):
++        # Before the caller's D-Bus timeout (25 seconds), for all of them.
++        accounts = self.add_group()
++        self.server.hanging = {path for revoked in REVOKED.values() for path, _ in revoked}
++        started = time.monotonic()
++        not_revoked = self.remove(accounts["matrix"], whole_group=True)
++        self.assertLess(time.monotonic() - started, 24)
++        self.assertEqual(not_revoked, sorted(id_of(account) for account in accounts.values()))
++        self.assert_accounts([])
++
++    def test_locked_member_keeps_the_group(self):
++        accounts = self.add_group()
++        for account in accounts.values():
++            config = read_config()[id_of(account)]
++            if config["Provider"] == "owncloud":
++                self.manager_add("owncloud", config["Identity"], "{}",
++                                 {"Id": id_of(account), "IsLocked": "true"})
++        result = gdbus(accounts["matrix"], f"{BUS_NAME}.AccountGroup.RemoveFromGroup", "true")
++        self.assertNotEqual(result.returncode, 0)
++        self.assertEqual(self.server.revoked, [])
++        self.assert_accounts(accounts.values())
++
++
++def run_in_private_session():
++    missing = [tool for tool in TOOLS if shutil.which(tool) is None]
++    if missing:
++        print("SKIP: not installed: " + ", ".join(missing))
++        return 77
++    with tempfile.TemporaryDirectory(prefix="goa-test-") as home:
++        env = dict(os.environ, GOA_TEST_PRIVATE_SESSION="1", HOME=home)
++        for name in ("CONFIG", "DATA", "CACHE", "STATE"):
++            env[f"XDG_{name}_HOME"] = os.path.join(home, name.lower())
++            os.mkdir(env[f"XDG_{name}_HOME"])
++        env["XDG_RUNTIME_DIR"] = os.path.join(home, "runtime")
++        os.mkdir(env["XDG_RUNTIME_DIR"], 0o700)
++        for name in ("DISPLAY", "WAYLAND_DISPLAY"):
++            env.pop(name, None)
++        return subprocess.run(["dbus-run-session", "--", sys.executable, __file__, DAEMON],
++                              env=env).returncode
++
++
++if __name__ == "__main__":
++    DAEMON = os.path.abspath(sys.argv.pop(1))
++    if "GOA_TEST_PRIVATE_SESSION" not in os.environ:
++        sys.exit(run_in_private_session())
++    keyring = subprocess.Popen(
++        ["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"],
++        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
++    keyring.stdin.write(b"test")
++    keyring.stdin.close()
++    try:
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20",
++                        "org.freedesktop.secrets"], check=True)
++        unittest.main(verbosity=2)
++    finally:
++        keyring.terminate()
++        keyring.wait()
+diff --git a/src/daemon/test-caller-filter.c b/src/daemon/test-caller-filter.c
+index bab06b7..dffb4fc 100644
+--- a/src/daemon/test-caller-filter.c
++++ b/src/daemon/test-caller-filter.c
+@@ -339,6 +339,16 @@ handle_ensure_credentials (GoaAccount *iface, GDBusMethodInvocation *invocation,
+   return TRUE;
+ }
+ 
++static gboolean
++handle_remove_from_group (GoaAccountGroup *iface, GDBusMethodInvocation *invocation, gboolean whole_group, Fixture *f)
++{
++  const char *not_revoked[] = { NULL };
++
++  g_atomic_int_inc (&f->handled);
++  goa_account_group_complete_remove_from_group (iface, invocation, not_revoked);
++  return TRUE;
++}
++
+ /* The interfaces of an account, by their short names. The filter is attached
+  * first, as goa-daemon does, so it covers interfaces that come later.
+  */
+@@ -363,6 +373,11 @@ add_account (Fixture *f, gboolean threaded, const char *first, ...)
+           goa_account_set_id (GOA_ACCOUNT (iface), strrchr (path, '/') + 1);
+           g_signal_connect (iface, "handle-ensure-credentials", G_CALLBACK (handle_ensure_credentials), f);
+         }
++      else if (g_str_equal (name, "AccountGroup"))
++        {
++          iface = G_DBUS_INTERFACE_SKELETON (goa_account_group_skeleton_new ());
++          g_signal_connect (iface, "handle-remove-from-group", G_CALLBACK (handle_remove_from_group), f);
++        }
+       else if (g_str_equal (name, "OAuth2Based"))
+         {
+           iface = G_DBUS_INTERFACE_SKELETON (goa_oauth2_based_skeleton_new ());
+@@ -527,6 +542,24 @@ test_unfiltered (Fixture *f, gconstpointer unused)
+   g_assert_nonnull (reply);
+ }
+ 
++/* No grant lets a sandboxed program remove a group of accounts. */
++static void
++test_group (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *path = add_account (f, FALSE, "Account", "AccountGroup", "PasswordBased", "Mail", NULL);
++
++  assert_allowed (f, path, "AccountGroup", "RemoveFromGroup", g_variant_new ("(b)", TRUE));
++
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=mail\n");
++  set_app (f, "org.example.App");
++  assert_allowed (f, path, "PasswordBased", "GetPassword", PASSWORD_ID);
++  assert_refused (f, path, "AccountGroup", "RemoveFromGroup", g_variant_new ("(b)", TRUE));
++  assert_refused (f, path, "AccountGroup", "RemoveFromGroup", g_variant_new ("(b)", FALSE));
++
++  set_flatpak_info (f, "garbage");
++  assert_refused (f, path, "AccountGroup", "RemoveFromGroup", g_variant_new ("(b)", TRUE));
++}
++
+ static void
+ test_unidentified (Fixture *f, gconstpointer unused)
+ {
+@@ -948,6 +981,7 @@ main (int argc, char *argv[])
+   ADD ("granted", NULL, setup, test_granted);
+   ADD ("no-grant", NULL, setup, test_no_grant);
+   ADD ("unfiltered", NULL, setup, test_unfiltered);
++  ADD ("group", NULL, setup, test_group);
+   ADD ("unidentified", NULL, setup, test_unidentified);
+   ADD ("impostor", NULL, setup, test_impostor);
+   ADD ("lifafa", "org.tunaos.lifafa", setup_installed, test_shipped);
+diff --git a/src/goabackend/goamailoauthprovider.c b/src/goabackend/goamailoauthprovider.c
+index 6da602a..77a179c 100644
+--- a/src/goabackend/goamailoauthprovider.c
++++ b/src/goabackend/goamailoauthprovider.c
+@@ -1174,8 +1174,9 @@ refresh_account (GoaProvider         *provider,
+ }
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+-/* Removal revokes the refresh token, and with it the access tokens. It never
+- * fails: an unreachable server must not keep an account the person removed.
++/* Removal revokes the refresh token, and with it the access tokens. Its
++ * failure is only reported: an unreachable server must not keep an account
++ * the person removed.
+  */
+ 
+ static gboolean
+@@ -1198,7 +1199,10 @@ revoke_sync (GoaProvider   *provider,
+   g_autoptr(GError) lookup_error = NULL;
+ 
+   if (!can_revoke (account))
+-    return TRUE;
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "The server has no revocation endpoint");
++      return FALSE;
++    }
+ 
+   credentials = goa_utils_lookup_credentials_sync (provider, object, cancellable, &lookup_error);
+   refresh_token = dup_refresh_token (state, credentials);
+@@ -1226,7 +1230,12 @@ remove_account_thread (GTask        *task,
+   if (!token_state_begin_removal (state))
+     g_debug ("A refresh is under way and will revoke the sign-in of the removed mail account");
+   else if (!revoke_sync (source_object, object, state, cancellable, &error))
+-    g_warning ("Revoking the sign-in of a removed mail account failed: %s", error->message);
++    {
++      /* goa-daemon logs it, and removes the account in any case. */
++      g_prefix_error (&error, "Revoking the sign-in of a removed mail account failed: ");
++      g_task_return_error (task, g_steal_pointer (&error));
++      return;
++    }
+ 
+   g_task_return_boolean (task, TRUE);
+ }
+diff --git a/src/goabackend/goamatrixprovider.c b/src/goabackend/goamatrixprovider.c
+index 6a1ef86..a950707 100644
+--- a/src/goabackend/goamatrixprovider.c
++++ b/src/goabackend/goamatrixprovider.c
+@@ -878,14 +878,15 @@ remove_account_thread (GTask        *task,
+   g_autofree char *endpoint = goa_util_lookup_keyfile_string (object, "RevocationEndpoint");
+   g_autofree char *client_id = goa_util_lookup_keyfile_string (object, "ClientId");
+   g_autoptr(GError) error = NULL;
++  g_autoptr(GError) failed = NULL;
+   const char *hints[] = { "refresh_token", "access_token" };
+ 
+   credentials = goa_utils_lookup_credentials_sync (provider, object, cancellable, &error);
+   if (credentials == NULL || endpoint == NULL || endpoint[0] == '\0')
+     {
+-      g_debug ("Matrix account removed without revoking: %s",
+-               error != NULL ? error->message : "no revocation endpoint");
+-      g_task_return_boolean (task, TRUE);
++      g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                               "Matrix account removed without revoking: %s",
++                               error != NULL ? error->message : "no revocation endpoint");
+       return;
+     }
+ 
+@@ -897,12 +898,18 @@ remove_account_thread (GTask        *task,
+         continue;
+       if (!goa_matrix_revoke (session, endpoint, client_id, token, hints[i], cancellable, &error))
+         {
+-          g_warning ("Revoking the Matrix %s failed: %s", hints[i], error->message);
++          g_prefix_error (&error, "Revoking the Matrix %s failed: ", hints[i]);
++          if (failed == NULL)
++            failed = g_steal_pointer (&error);
+           g_clear_error (&error);
+         }
+     }
+ 
+-  g_task_return_boolean (task, TRUE);
++  /* goa-daemon logs it, and removes the account in any case. */
++  if (failed != NULL)
++    g_task_return_error (task, g_steal_pointer (&failed));
++  else
++    g_task_return_boolean (task, TRUE);
+ }
+ 
+ static void
