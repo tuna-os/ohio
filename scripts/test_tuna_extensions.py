@@ -32,7 +32,7 @@ PORTS = {
 }
 # Tuna extensions Ohio turns on though Dakota does not (owner decisions).
 # Tailscale (#235): it shows nothing without a running tailscaled.
-OHIO_EXTRAS = {"org.tuna.extensions.Tailscale"}
+OHIO_EXTRAS = {"org.tuna.extensions.Tailscale", "org.tuna.extensions.BudsLink"}
 BUILT_IN_OR_NATIVE = {
     "caffeine@patapon.info",
     "appindicatorsupport@rgcjonas.gmail.com",

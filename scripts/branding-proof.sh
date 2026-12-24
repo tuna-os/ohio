@@ -21,7 +21,8 @@
 #
 # OHIO_BRANDING_PROOF=optional skips the assertions, with a warning, when the
 # installed payload predates Ohio's branding (a pull request installs
-# :testing). Needs sshpass, socat and imagemagick on the host.
+# :testing). Needs sshpass, socat and imagemagick on the host, and passwordless
+# sudo for the user (desktop-proof-prepare.sh).
 set -euo pipefail
 
 PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT_DIR=${5:?}
@@ -134,8 +135,10 @@ done
 if grep -qi 'projectbluefin' /usr/lib/os-release; then fail "os-release names projectbluefin"; fi
 
 # The image's own branding contract against tunaos.toml (verify-sibling-branding,
-# which tunaos-sibling-branding.service also runs at boot).
-if verdict=$(/usr/libexec/tunaos/verify-sibling-branding 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
+# which tunaos-sibling-branding.service also runs at boot). As root, like that
+# service: systemd mounts the ESP for root only, and the check fails when the
+# ESP is mounted and no boot entry is readable.
+if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
 else printf '%s\n' "$verdict" | sed 's/^/    | /'; fail "$(printf '%s\n' "$verdict" | tail -1)"; fi
 
 if [ "$fails" -eq 0 ]; then echo "OHIO_BRANDING_OK wallpaper=$WALLPAPER accent=${SIBLING_GNOME_ACCENT} terminal=org.tunaos.blueshell.desktop"

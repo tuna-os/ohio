@@ -34,6 +34,10 @@ export OCI_IMAGE_REVISION := env("OCI_IMAGE_REVISION", "")
 # Empty means the export date, the same value written to os-release.
 export OCI_IMAGE_VERSION := env("OCI_IMAGE_VERSION", "")
 
+# Keyless signing identity. Must match COSIGN_IDENTITY_REGEXP in
+# rollback-stable.yml and build-iso.yml.
+cosign_identity := '^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$'
+
 # ── BuildStream wrapper ──────────────────────────────────────────────
 # Runs any bst command inside the bst2 container via podman.
 # CPU baseline comes from project.conf: x86_64-v3 on x86_64, unchanged on ARM.
@@ -143,24 +147,26 @@ update-sources *FLAGS:
 validate:
     python3 -m unittest scripts.test_adcli_build
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
-    python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources scripts.test_sbom_diff
+    python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_merge_dakota scripts.test_update_sources scripts.test_sbom_diff
     python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_eds_override scripts.test_gtk_override scripts.test_gvfs_google_drive scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_incus_packaging
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_initramfs_list scripts.test_gdm_custom_migrate
     python3 -m unittest scripts.test_luks_unlock
-    python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
-    python3 -m unittest scripts.test_stable_release scripts.test_auto_promote
-    python3 -m unittest scripts.test_render_card
+    python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow
     python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
     python3 -m unittest scripts.test_nsswitch_sss scripts.test_sssd_build
     python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate
-    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof
+    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare
     python3 -m unittest scripts.test_mimeapps_migrate
     python3 -m unittest scripts.test_systemd_links_migrate
     python3 -m unittest scripts.test_nvidia_migrate
+    python3 -m unittest scripts.test_gaming_session
+    python3 -m unittest scripts.test_migrate_var_home_passwd
+    python3 -m unittest scripts.test_just_overrides
+    python3 -m unittest scripts.test_validate_coverage
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
@@ -1068,8 +1074,7 @@ verify image_ref="":
         STATUS=1
     else
         cosign verify \
-            --certificate-identity-regexp \
-                '^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(main|gh-readonly-queue/main/.+)$' \
+            --certificate-identity-regexp '{{cosign_identity}}' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${IMAGE}" && echo "PASS: signature valid" || { echo "FAIL: signature check failed"; STATUS=1; }
     fi

@@ -37,8 +37,10 @@
 # - 0013 adds the OAuth mail provider on top of 0011 (#359), behind the
 #   meson option mail_oauth. The option is off by default and stays off here,
 #   so the image has no such provider; `just test-goa-providers` turns it on
-#   for its goa-daemon test. evolution-data-server knows the provider type
-#   through Ohio's patch to it (tuna/evolution-data-server.bst, #368).
+#   for its goa-daemon test, and the project option goa_mail_oauth for a test
+#   image that must not be published (docs/build.md). evolution-data-server
+#   knows the provider type through Ohio's patch to it
+#   (tuna/evolution-data-server.bst, #368).
 #   Ohio's own until it lands in the fork, as 0010.
 # - 0014 lets a sandboxed app get credentials only for accounts with a
 #   feature it was granted, and refuses a caller it cannot identify (#361,
@@ -56,6 +58,9 @@
 #   the Calendar and Contacts interfaces, and the OAuth scopes and resource
 #   values for them. It needs 0013 and is off in the image with it. Ohio's
 #   own until it lands in the fork, as 0010.
+# - 0016 makes 0013's provider register as "Tuna Accounts", the name that the
+#   server's sign-in page shows (#387). The Matrix provider keeps its name.
+#   Ohio's own until it lands in the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
@@ -104,6 +109,12 @@ variables:
   # default can't drop it silently (#116).
   meson-local: >-
     -Dkerberos=true
+  # Test builds only (docs/build.md). The test scripts read the image's
+  # options above by their indentation, so keep these deeper.
+  (?):
+  - goa_mail_oauth == true:
+      meson-local: >-
+        -Dkerberos=true -Dmail_oauth=true
 
 config:
   build-commands:

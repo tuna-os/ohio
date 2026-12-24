@@ -11,11 +11,10 @@ Exit: never; Ohio-only.
 
 --- a/system_files/bluefin/etc/bazaar/bazaar.yaml
 +++ b/system_files/bluefin/etc/bazaar/bazaar.yaml
-@@ -162,3 +162,26 @@ hooks:
-             string: "Open Control Center"
+@@ -165,6 +165,29 @@ hooks:
              style: suggested
      shell: exec python3 /run/host/etc/bazaar/hooks.py
-+
+ 
 +  # Tuna Desktop runs no GNOME Shell extensions: its own Extensions app
 +  # (tuna-extensions) replaces the extension managers. Hook script:
 +  # /etc/bazaar/tuna-hooks.sh (tuna-os/ohio elements/tuna/bazaar.bst).
@@ -38,3 +37,7 @@ Exit: never; Ohio-only.
 +            string: "Open Extensions"
 +            style: suggested
 +    shell: exec sh /run/host/etc/bazaar/tuna-hooks.sh
++
+   # Flathub's MEGAsync is end-of-life; FlatPark ships the maintained build under
+   # the same app ID, so a blocklist entry would hide both. Redirect the install.
+   - id: megasync
