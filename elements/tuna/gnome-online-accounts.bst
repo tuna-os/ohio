@@ -65,6 +65,12 @@
 #   the dialog waited for ever when it failed right after it began, and
 #   Settings used freed memory when the person closed the dialog. Fixes of
 #   0002 and 0013, so they go into the fork.
+# - 0018 adds the client of tuta-helper, from the unofficial Tuta SDK
+#   (#399): it keeps one helper and the session of a Tuta account. Only its
+#   test is built, against a fake helper; `just test-goa-providers` runs it.
+#   There is no provider and no helper in the image. Offering the unofficial
+#   SDK is a maintainer's decision, after a security review. Ohio's own until
+#   it lands in the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
