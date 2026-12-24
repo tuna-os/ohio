@@ -90,6 +90,18 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn('"chat-message-new-symbolic"', text)
         self.assertIn("goa_matrix_refresh_margin (lifetime)", text)
 
+    def test_discovery_is_carried_and_tested_in_the_build(self) -> None:
+        # Discovery from one address (#357): a library and its unit tests.
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("+++ b/src/goabackend/goadiscovery.c\n", text)
+        self.assertIn("\n+test('discovery', test_discovery,", text)
+        # A build only runs the tests its element names. The fake https
+        # servers need GIO's TLS backend; without it the test is skipped.
+        element = ELEMENT.read_text()
+        self.assertRegex(element, r"(?m)^      meson test -C %\{build-dir\} .*\bdiscovery matrix-auth$")
+        build_depends = element.split("\nbuild-depends:\n")[1].split("\ndepends:\n")[0]
+        self.assertIn("- gnome-build-meta.bst:sdk/glib-networking.bst\n", build_depends)
+
     def test_removing_a_nextcloud_account_deletes_its_app_password(self) -> None:
         # Login Flow v2's app password stayed valid on the server (#358). The
         # patch carries its own goa-daemon test against a fake server.
@@ -99,8 +111,8 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn("+++ b/src/daemon/test-nextcloud-remove.py\n", text)
 
     def test_the_mail_oauth_protocol_half_is_carried_but_not_shipped(self) -> None:
-        # draft-ietf-mailmaint-oauth-public (#359). Until the provider lands,
-        # the module is compiled into its own test only.
+        # draft-ietf-mailmaint-oauth-public (#359). On its own, the module is
+        # compiled into its test only.
         patch = next(PATCHES.glob("0011-*.patch")).read_text()
         for name in ("goamailoauth.c", "goamailoauth.h", "test-mail-oauth.c"):
             self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
@@ -108,10 +120,27 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertNotRegex(patch, r"(?m)^\+  'goamailoauth\.c',$")
         self.assertIn("# - 0011 ", ELEMENT.read_text())
 
+    def test_the_mail_oauth_provider_is_carried_but_off(self) -> None:
+        # It touches sign-in, and evolution-data-server does not know its
+        # type yet, so turning it on is a decision of its own (#359).
+        patch = next(PATCHES.glob("0013-*.patch")).read_text()
+        self.assertIn("+++ b/src/goabackend/goamailoauthprovider.c\n", patch)
+        self.assertIn("+++ b/src/daemon/test-mail-oauth-daemon.py\n", patch)
+        self.assertRegex(patch, r"(?m)^\+option\('mail_oauth', type: 'boolean', value: false,")
+        self.assertRegex(
+            patch,
+            r"(?m)^\+if enable_mail_oauth\n"
+            r"\+  libgoa_backend_sources \+= files\('goamailoauth\.c', 'goamailoauthprovider\.c'\)\n"
+            r"\+endif$",
+        )
+        element = ELEMENT.read_text()
+        self.assertIn("# - 0013 ", element)
+        self.assertNotIn("-Dmail_oauth", element)
+
     def test_sandboxed_apps_get_credentials_by_grant_only(self) -> None:
         # The caller filter (#361). Its own tests cover what it decides; this
         # covers that goa-daemon uses it, and what Ohio grants.
-        patch = next(PATCHES.glob("0012-*.patch")).read_text()
+        patch = next(PATCHES.glob("0014-*.patch")).read_text()
         self.assertIn("+++ b/src/daemon/goacallerfilter.c\n", patch)
         self.assertIn("+test('caller-filter', test_caller_filter,", patch)
         self.assertIn('+  self->caller_filter = goa_caller_filter_new ("/proc", ADMIN_GRANTS_DIR, SHIPPED_GRANTS_DIR);\n', patch)
@@ -142,28 +171,66 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         for app, features in grants.items():
             self.assertNotIn("chat", features, app)
             self.assertIn(f"+    'sandbox-grants.d/{app}.conf',\n", patch)
-        self.assertIn("# - 0012 ", ELEMENT.read_text())
+        self.assertIn("# - 0014 ", ELEMENT.read_text())
 
     def test_ci_runs_the_caller_filter_tests(self) -> None:
+        # Both build what the image builds: the whole queue, with no fuzz.
+        source = (ROOT / "scripts/goa-patched-source.sh").read_text()
+        self.assertIn("--fuzz=0", source)
         script = (ROOT / "scripts/goa-caller-filter-test.sh").read_text()
         self.assertRegex(script, r"(?m)^meson test .* caller-filter$")
-        self.assertIn("--fuzz=0", script)
+        self.assertIn('. "$root/scripts/goa-patched-source.sh"\n', script)
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         self.assertIn("run: scripts/goa-caller-filter-test.sh\n", workflow)
         self.assertIn("goa_filter: ${{ steps.classify.outputs.goa_filter }}\n", workflow)
         self.assertIn('echo "goa_filter=$goa_filter"\n', workflow)
         self.assertIn(
             "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"
-            "|scripts/goa-caller-filter-test.sh) goa_filter=true",
+            "|scripts/goa-patched-source.sh|scripts/goa-caller-filter-test.sh"
+            "|scripts/goa-caller-filter-flatpak-test.sh) goa_filter=true",
             workflow,
+        )
+
+    def test_ci_runs_the_published_lifafa_against_the_filter(self) -> None:
+        # The other tests of the filter imitate Flatpak. This one is the real
+        # sandbox, D-Bus proxy and package, so it must not be weakened.
+        script = (ROOT / "scripts/goa-caller-filter-flatpak-test.sh").read_text()
+        self.assertIn('. "$root/scripts/goa-patched-source.sh"\n', script)
+        self.assertIn("app=org.tunaos.lifafa\n", script)
+        self.assertIn("https://tuna-os.github.io/lifafa/repo/", script)
+        self.assertIn("--gpg-import=", script)
+        self.assertIn('flatpak run --user --command=gdbus "$app" call --session', script)
+        for weaker in ("no-gpg-verify", "-name=", "--socket", "--filesystem", "flatpak override"):
+            self.assertNotIn(weaker, script)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        job = workflow.split("\n  goa-caller-filter-flatpak:\n")[1]
+        job = re.split(r"\n  (?=\S)", job)[0]
+        self.assertIn("name: GNOME Online Accounts caller filter (Flatpak)\n", job)
+        self.assertIn("needs.changes.outputs.goa_filter == 'true'", job)
+        self.assertIn("persist-credentials: false\n", job)
+        self.assertIn("run: scripts/goa-caller-filter-flatpak-test.sh\n", job)
+        self.assertNotIn("secrets.", job)
+        self.assertNotIn("permissions:", job)
+        self.assertNotIn("continue-on-error", job)
+        justfile = (ROOT / "Justfile").read_text()
+        self.assertIn(
+            "\ntest-goa-caller-filter-flatpak:\n    scripts/goa-caller-filter-flatpak-test.sh\n", justfile
         )
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth$")
+        self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth mail-oauth-daemon$")
+        # The image's options leave the provider out; the test build has it.
+        self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
+        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true$')
+        # Meson calls a skipped daemon test a success; CI has the tools for it.
+        self.assertIn('"result": "SKIP"', script)
         self.assertIn("--fuzz=0", script)
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         self.assertIn("run: scripts/goa-provider-test.sh\n", workflow)
+        job = workflow.split("\n  goa-providers:\n")[1]
+        for package in ("dbus-daemon", "gnome-keyring", "libglib2.0-bin"):
+            self.assertRegex(job, rf"\s{re.escape(package)}\s")
         self.assertIn(
             "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"
             "|scripts/goa-provider-test.sh) goa=true",

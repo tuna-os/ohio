@@ -1,0 +1,2574 @@
+From 7521940c06775c385aa7767ac8bc9c870340d801 Mon Sep 17 00:00:00 2001
+From: hive-lite <hive-lite@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:41:15 +0000
+Subject: [PATCH] goabackend: Add an OAuth mail provider, off by default
+
+The provider for goamailoauth.c: a mail account on a server that
+implements draft-ietf-mailmaint-oauth-public-08. The meson option
+mail_oauth builds it and is false by default, so nothing changes without
+it.
+
+- The person types the address, the issuer and the IMAP and SMTP hosts.
+  The profile does not return a user name, so the typed address is not
+  verified against the server: who signs in as somebody else gets an
+  account with the wrong address, which the mail servers then refuse.
+- Mail and OAuth2Based are on D-Bus as for the Google provider, with
+  implicit TLS. smtp-auth-xoauth2 is set because consumers recognise an
+  account with a token by it. The draft requires SASL OAUTHBEARER, so a
+  consumer must choose OAUTHBEARER from the server's capabilities.
+- GetAccessToken refreshes, one at a time per account, and stores the
+  rotated refresh token before it returns the access token. When the
+  keyring does not take it, the daemon remembers it for the next refresh
+  or the removal, and returns no access token. Only a refused
+  grant or a forgotten client asks for a new sign-in. For the latter,
+  goamatrixauth.c now reads invalid_client with a 400 as it already read a
+  401; draft section 4.5 asks for that.
+- Removing the account revokes the refresh token, within ten seconds and
+  without ever failing the removal. The server may already have replaced
+  the token when a refresh is under way, so the removal waits five seconds
+  for it. A refresh that takes longer stores nothing, and revokes the token
+  it ends up with itself.
+- Endpoints from the key file are checked again before a token is sent.
+
+goamailoauth.c now decides which hosts may see an access token (sections
+5.2 and 7.1), before it registers a client. With protected_resources in
+the metadata, each mail host must be listed. Without it, each must share
+the issuer's registrable domain. The draft never permits an IP address or
+localhost by that rule; here one is accepted when it is the issuer's own
+host. The authorization request has one resource parameter per distinct
+host. The token and refresh requests have none: it is optional there
+(sections 6.1 and 6.3), and without it the token is for all of them.
+
+goa-daemon is tested against a fake authorization server. The dialog has
+no automated test.
+
+Consumers: evolution-data-server 3.62.2, which the gnome-build-meta that
+Ohio uses builds, maps a fixed list of provider types to backends in
+gnome_online_accounts_get_backend_name(). mail_oauth is not in it, so
+gnome_online_accounts_account_added_cb() creates no collection: no CalDAV,
+no CardDAV and no Evolution mail account. That needs a change there, and
+calendar and contacts are not part of this provider.
+
+https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08
+
+Upstream-Status: Inappropriate [builds on the Matrix provider, which is carried only here]
+Exit: drop it when GOA has a provider for this profile.
+
+Assisted-by: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ meson.build                           |    6 +
+ meson_options.txt                     |    2 +
+ src/daemon/meson.build                |   10 +
+ src/daemon/test-mail-oauth-daemon.py  |  467 ++++++++++
+ src/goabackend/goamailoauth.c         |  238 ++++-
+ src/goabackend/goamailoauth.h         |   13 +
+ src/goabackend/goamailoauthprovider.c | 1152 +++++++++++++++++++++++++
+ src/goabackend/goamailoauthprovider.h |   26 +
+ src/goabackend/goamatrixauth.c        |    6 +-
+ src/goabackend/goaprovider.c          |    7 +
+ src/goabackend/meson.build            |    6 +-
+ src/goabackend/test-mail-oauth.c      |  267 +++++-
+ 12 files changed, 2188 insertions(+), 12 deletions(-)
+ create mode 100644 src/daemon/test-mail-oauth-daemon.py
+ create mode 100644 src/goabackend/goamailoauthprovider.c
+ create mode 100644 src/goabackend/goamailoauthprovider.h
+
+diff --git a/meson.build b/meson.build
+index 152e34c..534ecc2 100644
+--- a/meson.build
++++ b/meson.build
+@@ -213,6 +213,11 @@ config_h.set_quoted('GOA_MATRIX_NAME', 'matrix')
+ enable_matrix = get_option('matrix')
+ config_h.set('GOA_MATRIX_ENABLED', enable_matrix)
+ 
++# Mail with OAuth for open public clients (TunaOS addition)
++config_h.set_quoted('GOA_MAIL_OAUTH_NAME', 'mail_oauth')
++enable_mail_oauth = get_option('mail_oauth')
++config_h.set('GOA_MAIL_OAUTH_ENABLED', enable_mail_oauth)
++
+ # Microsoft Graph API account
+ config_h.set_quoted('GOA_MS_GRAPH_NAME', 'ms_graph')
+ 
+@@ -290,6 +295,7 @@ summary({
+     'WebDAV': enable_webdav,
+     'Microsoft 365': enable_ms_graph,
+     'Matrix': enable_matrix,
++    'Mail (OAuth)': enable_mail_oauth,
+   },
+   bool_yn: true,
+   section: 'Providers',
+diff --git a/meson_options.txt b/meson_options.txt
+index d11656b..c91cc3a 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -19,6 +19,8 @@ option('webdav', type: 'boolean', value: true, description: 'Enable WebDAV provi
+ 
+ option('matrix', type: 'boolean', value: true, description: 'Enable Matrix provider (TunaOS)')
+ 
++option('mail_oauth', type: 'boolean', value: false, description: 'Enable OAuth mail provider (TunaOS)')
++
+ option('ms_graph', type: 'boolean', value: true, description: 'Enable Microsoft 365 provider')
+ option('ms_graph_client_id', type: 'string', value: 'b155a604-3c31-4079-93b0-6bb6aa9d5464', description: 'Microsoft 365 client id')
+ 
+diff --git a/src/daemon/meson.build b/src/daemon/meson.build
+index 0e8c7e3..3a3acd2 100644
+--- a/src/daemon/meson.build
++++ b/src/daemon/meson.build
+@@ -38,3 +38,13 @@ if enable_owncloud and python3.found()
+     timeout: 120,
+   )
+ endif
++
++# Skipped likewise.
++if enable_mail_oauth and python3.found()
++  test(
++    'mail-oauth-daemon',
++    python3,
++    args: [files('test-mail-oauth-daemon.py'), goa_daemon],
++    timeout: 240,
++  )
++endif
+diff --git a/src/daemon/test-mail-oauth-daemon.py b/src/daemon/test-mail-oauth-daemon.py
+new file mode 100644
+index 0000000..84ae6ba
+--- /dev/null
++++ b/src/daemon/test-mail-oauth-daemon.py
+@@ -0,0 +1,467 @@
++#!/usr/bin/env python3
++"""An OAuth mail account in goa-daemon, against a fake authorization server.
++
++Runs goa-daemon from the build tree on a private session bus with a private
++home directory and keyring, and adds accounts with Manager.AddAccount as the
++dialog does after a sign-in. The sign-in itself has no test here: the
++protocol is covered by test-mail-oauth.c, and the dialog needs GTK.
++
++Usage: test-mail-oauth-daemon.py GOA_DAEMON
++Exits with 77 (skipped) when dbus-run-session, gdbus or gnome-keyring-daemon
++is not installed.
++"""
++
++import concurrent.futures
++import http.server
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++import urllib.parse
++
++TOOLS = ("dbus-run-session", "gdbus", "gnome-keyring-daemon")
++BUS_NAME = "org.gnome.OnlineAccounts"
++MANAGER = "/org/gnome/OnlineAccounts/Manager"
++ADDRESS = "alice@example.org"
++CLIENT_ID = "client-1"
++NOT_AUTHORIZED = "org.gnome.OnlineAccounts.Error.NotAuthorized"
++
++
++class FakeServer(http.server.ThreadingHTTPServer):
++    """The token and revocation endpoints. Each refresh token works once."""
++
++    daemon_threads = True
++    block_on_close = False
++
++    def __init__(self):
++        self.lock = threading.Lock()
++        self.release = threading.Event()
++        self.hang = False
++        self.hold = None        # a path whose answers wait for release
++        self.delay = 0
++        self.expires_in = 3600
++        self.before_answer = None
++        self.serial = 0
++        self.refresh_token = "s3cret-refresh-0"
++        self.requests = []      # (path, form), in order
++        self.revoked = []
++        super().__init__(("127.0.0.1", 0), Handler)
++
++    @property
++    def url(self):
++        return f"http://127.0.0.1:{self.server_port}"
++
++    def paths(self):
++        return [path for path, _ in self.requests]
++
++    def token(self, form):
++        if (form.get("grant_type") != "refresh_token" or form.get("client_id") != CLIENT_ID
++                or form.get("refresh_token") != self.refresh_token):
++            return 400, {"error": "invalid_grant"}
++        self.serial += 1
++        self.refresh_token = f"s3cret-refresh-{self.serial}"
++        return 200, {"access_token": f"s3cret-access-{self.serial}", "token_type": "Bearer",
++                     "expires_in": self.expires_in, "refresh_token": self.refresh_token,
++                     "scope": "urn:ietf:params:oauth:scope:mail"}
++
++    def revoke(self, form):
++        self.revoked.append(form.get("token"))
++        if form.get("token") == self.refresh_token:
++            self.refresh_token = None
++        return 200, {}
++
++
++class Handler(http.server.BaseHTTPRequestHandler):
++    def do_POST(self):
++        server = self.server
++        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
++        form = dict(urllib.parse.parse_qsl(body))
++        with server.lock:
++            server.requests.append((self.path, form))
++            if not server.hang:
++                status, answer = {"/token": server.token, "/revoke": server.revoke}[self.path](form)
++        if server.hang:
++            server.release.wait(60)
++            self.close_connection = True
++            return
++        time.sleep(server.delay)
++        if self.path == server.hold:
++            server.release.wait(60)
++        if server.before_answer:
++            server.before_answer()
++        payload = json.dumps(answer).encode()
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(payload)))
++        self.end_headers()
++        self.wfile.write(payload)
++
++    def log_message(self, *args):
++        pass
++
++
++def gdbus(path, method, *args):
++    return subprocess.run(
++        ["gdbus", "call", "--session", "--timeout", "25", "--dest", BUS_NAME,
++         "--object-path", path, "--method", method, *args],
++        capture_output=True, text=True)
++
++
++def call(path, method, *args):
++    result = gdbus(path, method, *args)
++    if result.returncode != 0:
++        raise AssertionError(f"{method} failed: {result.stderr}")
++    return result.stdout
++
++
++def config_path():
++    return os.path.join(os.environ["XDG_CONFIG_HOME"], "goa-1.0", "accounts.conf")
++
++
++def read_config():
++    with open(config_path()) as f:
++        return f.read()
++
++
++class MailOAuthDaemonTest(unittest.TestCase):
++    def setUp(self):
++        self.log = tempfile.TemporaryFile("w+")
++        self.addCleanup(self.log.close)
++        self.server = FakeServer()
++        threading.Thread(target=self.server.serve_forever, daemon=True).start()
++        self.addCleanup(self.stop_server)
++        self.start_daemon()
++        self.addCleanup(self.stop_daemon)
++
++    def tearDown(self):
++        # In every test: tokens are in the keyring and nowhere else.
++        self.assertNotIn("s3cret", self.read_log())
++        self.assertNotIn("s3cret", read_config())
++
++    def start_daemon(self):
++        env = dict(os.environ, G_MESSAGES_DEBUG="all", GIO_USE_PROXY_RESOLVER="dummy")
++        self.daemon = subprocess.Popen([DAEMON, "--replace"], env=env,
++                                       stdout=self.log, stderr=subprocess.STDOUT)
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20", BUS_NAME], check=True)
++
++    def stop_daemon(self):
++        self.daemon.terminate()
++        self.daemon.wait()
++
++    def stop_server(self):
++        self.server.release.set()
++        self.server.shutdown()
++        self.server.server_close()
++
++    def read_log(self):
++        self.log.seek(0)
++        return self.log.read()
++
++    def add_account(self, expired=True, **details):
++        """What the dialog sends after a sign-in; None leaves a detail out."""
++        expires_at = int((time.time() + (-60 if expired else 3600)) * 1_000_000)
++        credentials = (f"{{'access_token': <'s3cret-access-0'>, 'refresh_token': <'s3cret-refresh-0'>, "
++                       f"'access_token_expires_at': <int64 {expires_at}>, "
++                       f"'access_token_lifetime': <int64 3600>}}")
++        details = {
++            "Issuer": self.server.url,
++            "TokenEndpoint": f"{self.server.url}/token",
++            "RevocationEndpoint": f"{self.server.url}/revoke",
++            "Scope": "urn:ietf:params:oauth:scope:mail",
++            "ClientId": CLIENT_ID,
++            "ImapHost": "imap.example.org",
++            "SmtpHost": "smtp.example.org",
++            "MailEnabled": "true",
++        } | details
++        details = {key: value for key, value in details.items() if value is not None}
++        out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "mail_oauth", ADDRESS, ADDRESS,
++                   credentials, str(details))
++        return re.search(r"'(/[^']+)'", out).group(1)
++
++    def get_access_token(self, account):
++        out = call(account, f"{BUS_NAME}.OAuth2Based.GetAccessToken")
++        token, expires_in = re.fullmatch(r"\('([^']+)', (\d+)\)\n", out).groups()
++        return token, int(expires_in)
++
++    def get_access_token_error(self, account):
++        result = gdbus(account, f"{BUS_NAME}.OAuth2Based.GetAccessToken")
++        self.assertNotEqual(result.returncode, 0, result.stdout)
++        self.assertEqual(result.stdout, "")
++        self.assertNotIn("s3cret", result.stderr)
++        return result.stderr
++
++    def properties(self, account, interface):
++        out = call(account, "org.freedesktop.DBus.Properties.GetAll", f"{BUS_NAME}.{interface}")
++        return dict(re.findall(r"'(\w+)': <'?([^'>]*)'?>", out))
++
++    def has_mail(self, account):
++        return gdbus(account, "org.freedesktop.DBus.Properties.Get",
++                     f"{BUS_NAME}.Mail", "EmailAddress").returncode == 0
++
++    def remove_account(self, account):
++        call(account, f"{BUS_NAME}.Account.Remove")
++        self.assertNotIn(account.rsplit("/", 1)[1], read_config())
++        objects = call("/org/gnome/OnlineAccounts",
++                       "org.freedesktop.DBus.ObjectManager.GetManagedObjects")
++        self.assertNotIn(account, objects)
++        return self.read_log()
++
++    def wait_until(self, condition):
++        deadline = time.monotonic() + 10
++        while not condition() and time.monotonic() < deadline:
++            time.sleep(0.05)
++        self.assertTrue(condition())
++
++    def keyring_items(self, account):
++        """What the keyring has for the account, locked or not."""
++        key = f"mail_oauth:gen0:{account.rsplit('/', 1)[1]}"
++        result = subprocess.run(
++            ["gdbus", "call", "--session", "--dest", "org.freedesktop.secrets",
++             "--object-path", "/org/freedesktop/secrets",
++             "--method", "org.freedesktop.Secret.Service.SearchItems",
++             str({"goa-identity": key})],
++            capture_output=True, text=True, check=True)
++        return re.findall(r"'(/[^']+)'", result.stdout)
++
++    # ------------------------------------------------------------------
++
++    def test_properties(self):
++        account = self.add_account(expired=False)
++        mail = self.properties(account, "Mail")
++        expected = {
++            "EmailAddress": ADDRESS, "Name": ADDRESS,
++            "ImapSupported": "true", "ImapHost": "imap.example.org", "ImapUserName": ADDRESS,
++            "ImapUseSsl": "true", "ImapUseTls": "false", "ImapAcceptSslErrors": "false",
++            "SmtpSupported": "true", "SmtpHost": "smtp.example.org", "SmtpUserName": ADDRESS,
++            "SmtpUseSsl": "true", "SmtpUseTls": "false", "SmtpAcceptSslErrors": "false",
++            "SmtpUseAuth": "true", "SmtpAuthXoauth2": "true",
++        }
++        self.assertEqual({key: mail.get(key) for key in expected}, expected)
++
++        oauth2 = self.properties(account, "OAuth2Based")
++        self.assertEqual((oauth2["ClientId"], oauth2["ClientSecret"]), (CLIENT_ID, ""))
++        self.assertEqual(self.properties(account, "Account")["ProviderType"], "mail_oauth")
++
++    def test_mail_switch(self):
++        account = self.add_account(expired=False)
++        self.assertTrue(self.has_mail(account))
++        for disabled in (True, False):
++            call(account, "org.freedesktop.DBus.Properties.Set", f"{BUS_NAME}.Account",
++                 "MailDisabled", f"<{str(disabled).lower()}>")
++            deadline = time.monotonic() + 10
++            while self.has_mail(account) == disabled and time.monotonic() < deadline:
++                time.sleep(0.1)
++            self.assertEqual(self.has_mail(account), not disabled)
++            self.assertIn(f"MailEnabled={str(not disabled).lower()}\n", read_config())
++
++    def test_fresh_token_is_not_refreshed(self):
++        account = self.add_account(expired=False)
++        token, expires_in = self.get_access_token(account)
++        self.assertEqual(token, "s3cret-access-0")
++        self.assertGreater(expires_in, 3000)
++        call(account, f"{BUS_NAME}.Account.EnsureCredentials")
++        self.assertEqual(self.server.requests, [])
++
++    def test_refresh_uses_the_rotated_token(self):
++        self.server.expires_in = 1      # so every call refreshes
++        account = self.add_account()
++        tokens = [self.get_access_token(account)[0] for _ in range(2)]
++        self.stop_daemon()
++        self.start_daemon()
++        tokens.append(self.get_access_token(account)[0])
++
++        # The daemon may have refreshed on its own too. The server takes a
++        # refresh token once, so an old one would have failed.
++        self.assertEqual(len(set(tokens)), 3)
++        self.assertNotIn("s3cret-access-0", tokens)
++        self.assertEqual([form["refresh_token"] for _, form in self.server.requests],
++                         [f"s3cret-refresh-{i}" for i in range(len(self.server.requests))])
++
++    def test_one_refresh_at_a_time(self):
++        self.server.delay = 1
++        account = self.add_account()
++        with concurrent.futures.ThreadPoolExecutor(4) as pool:
++            tokens = list(pool.map(self.get_access_token, [account] * 4))
++        self.assertEqual({token for token, _ in tokens}, {"s3cret-access-1"})
++        self.assertEqual(self.server.paths(), ["/token"])
++
++    def test_invalid_grant_asks_for_a_new_sign_in(self):
++        account = self.add_account()
++        self.server.refresh_token = None
++        self.assertIn(NOT_AUTHORIZED, self.get_access_token_error(account))
++        result = gdbus(account, f"{BUS_NAME}.Account.EnsureCredentials")
++        self.assertIn(NOT_AUTHORIZED, result.stderr)
++        self.assertEqual(self.properties(account, "Account")["AttentionNeeded"], "true")
++
++    def test_network_error_does_not(self):
++        with FakeServer() as closed:
++            url = closed.url
++        account = self.add_account(Issuer=url, TokenEndpoint=f"{url}/token")
++        self.assertNotIn(NOT_AUTHORIZED, self.get_access_token_error(account))
++        result = gdbus(account, f"{BUS_NAME}.Account.EnsureCredentials")
++        self.assertNotEqual(result.returncode, 0)
++        self.assertEqual(self.properties(account, "Account")["AttentionNeeded"], "false")
++
++    @unittest.skipIf(os.geteuid() == 0, "root can write to a read-only directory")
++    def test_rotated_token_that_cannot_be_stored(self):
++        # The caller gets no access token, and the daemon keeps the refresh
++        # token: the one in the keyring is dead.
++        account = self.fail_to_store()
++        self.assertEqual(self.get_access_token(account)[0], "s3cret-access-2")
++        self.assertEqual([form["refresh_token"] for _, form in self.server.requests],
++                         ["s3cret-refresh-0", "s3cret-refresh-1"])
++        self.remove_account(account)
++        self.assertEqual(self.server.revoked, ["s3cret-refresh-2"])
++
++    @unittest.skipIf(os.geteuid() == 0, "root can write to a read-only directory")
++    def test_remove_revokes_a_token_that_was_not_stored(self):
++        self.remove_account(self.fail_to_store())
++        self.assertEqual(self.server.revoked, ["s3cret-refresh-1"])
++        self.assertIsNone(self.server.refresh_token)
++
++    def fail_to_store(self):
++        keyrings = os.path.join(os.environ["XDG_DATA_HOME"], "keyrings")
++        account = self.add_account()
++        self.server.before_answer = lambda: os.chmod(keyrings, 0o500)
++        try:
++            error = self.get_access_token_error(account)
++        finally:
++            self.server.before_answer = None
++            os.chmod(keyrings, 0o700)
++        self.assertEqual(self.server.paths(), ["/token"])
++        self.assertIn("store credentials", error)
++        self.assertNotIn(NOT_AUTHORIZED, error)
++        return account
++
++    def test_unsafe_endpoints_get_no_token(self):
++        # http, even on the loopback interface, needs a loopback http issuer.
++        account = self.add_account(Issuer="https://auth.example.org")
++        self.assertIn("no secure address", self.get_access_token_error(account))
++        log = self.remove_account(account)
++        self.assertRegex(log, "WARNING.*no secure address")
++        self.assertEqual(self.server.requests, [])
++
++    def test_remove_revokes_the_refresh_token(self):
++        account = self.add_account()
++        self.get_access_token(account)
++        log = self.remove_account(account)
++        self.assertEqual(self.server.revoked, ["s3cret-refresh-1"])
++        path, form = self.server.requests[-1]
++        self.assertEqual((path, form["client_id"], form["token_type_hint"]),
++                         ("/revoke", CLIENT_ID, "refresh_token"))
++        self.assertNotRegex(log, "WARNING.*Revoking")
++
++    def test_remove_waits_for_a_refresh(self):
++        self.server.delay = 2
++        account = self.add_account()
++        with concurrent.futures.ThreadPoolExecutor(1) as pool:
++            refresh = pool.submit(gdbus, account, f"{BUS_NAME}.OAuth2Based.GetAccessToken")
++            self.wait_until(lambda: self.server.requests)
++            self.remove_account(account)
++            refresh.result()
++        self.assertEqual(self.server.revoked, ["s3cret-refresh-1"])
++
++    def remove_during_a_stuck_refresh(self, let_go):
++        """Removes the account while the refresh waits for its answer for
++        longer than Remove does, then lets the refresh go on."""
++        account = self.add_account()
++        self.assertEqual(len(self.keyring_items(account)), 1)
++        with concurrent.futures.ThreadPoolExecutor(2) as pool:
++            refresh = pool.submit(gdbus, account, f"{BUS_NAME}.OAuth2Based.GetAccessToken")
++            self.wait_until(lambda: self.server.requests)
++            queued = pool.submit(gdbus, account, f"{BUS_NAME}.OAuth2Based.GetAccessToken")
++            started = time.monotonic()
++            self.remove_account(account)
++            self.assertLess(time.monotonic() - started, 20)
++            # Not the token in the keyring: the server may have replaced it.
++            self.assertEqual(self.server.paths(), ["/token"])
++            let_go()
++            for result in (refresh.result(), queued.result()):
++                self.assertNotEqual(result.returncode, 0)
++                self.assertNotIn("s3cret", result.stdout + result.stderr)
++        self.wait_until(lambda: self.server.revoked)
++        self.assertEqual(self.server.paths(), ["/token", "/revoke"])
++        self.assertEqual(self.keyring_items(account), [])
++
++    def test_remove_does_not_wait_for_a_stuck_refresh(self):
++        # The server has replaced the token, and its answer comes late.
++        self.server.hold = "/token"
++        self.remove_during_a_stuck_refresh(self.server.release.set)
++        self.assertEqual(self.server.revoked, ["s3cret-refresh-1"])
++        self.assertIsNone(self.server.refresh_token)
++
++    def test_remove_during_a_refresh_that_fails(self):
++        def drop_the_request():
++            self.server.hang = False
++            self.server.release.set()
++
++        self.server.hang = True
++        self.remove_during_a_stuck_refresh(drop_the_request)
++        self.assertEqual(self.server.revoked, ["s3cret-refresh-0"])
++        self.assertIsNone(self.server.refresh_token)
++
++    def test_remove_without_a_revocation_endpoint(self):
++        for endpoint in ("", None):
++            with self.subTest(endpoint=endpoint):
++                log = self.remove_account(self.add_account(expired=False, RevocationEndpoint=endpoint))
++                self.assertNotRegex(log, "WARNING.*Revoking")
++        self.assertEqual(self.server.requests, [])
++
++    def test_remove_when_the_server_is_down(self):
++        with FakeServer() as closed:
++            url = closed.url
++        log = self.remove_account(self.add_account(expired=False, Issuer=url,
++                                                   RevocationEndpoint=f"{url}/revoke"))
++        self.assertRegex(log, "WARNING.*Revoking")
++
++    def test_remove_when_the_server_hangs(self):
++        # Remove has to return before the caller's D-Bus timeout (25 seconds).
++        account = self.add_account(expired=False)
++        self.server.hang = True
++        started = time.monotonic()
++        log = self.remove_account(account)
++        self.assertLess(time.monotonic() - started, 20)
++        self.assertEqual(self.server.paths(), ["/revoke"])
++        self.assertRegex(log, "WARNING.*Revoking")
++
++
++def run_in_private_session():
++    missing = [tool for tool in TOOLS if shutil.which(tool) is None]
++    if missing:
++        print("SKIP: not installed: " + ", ".join(missing))
++        return 77
++    with tempfile.TemporaryDirectory(prefix="goa-test-") as home:
++        env = dict(os.environ, GOA_TEST_PRIVATE_SESSION="1", HOME=home)
++        for name in ("CONFIG", "DATA", "CACHE", "STATE"):
++            env[f"XDG_{name}_HOME"] = os.path.join(home, name.lower())
++            os.mkdir(env[f"XDG_{name}_HOME"])
++        env["XDG_RUNTIME_DIR"] = os.path.join(home, "runtime")
++        os.mkdir(env["XDG_RUNTIME_DIR"], 0o700)
++        for name in ("DISPLAY", "WAYLAND_DISPLAY"):
++            env.pop(name, None)
++        return subprocess.run(["dbus-run-session", "--", sys.executable, __file__, DAEMON],
++                              env=env).returncode
++
++
++if __name__ == "__main__":
++    DAEMON = os.path.abspath(sys.argv.pop(1))
++    if "GOA_TEST_PRIVATE_SESSION" not in os.environ:
++        sys.exit(run_in_private_session())
++    keyring = subprocess.Popen(
++        ["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"],
++        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
++    keyring.stdin.write(b"test")
++    keyring.stdin.close()
++    try:
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20",
++                        "org.freedesktop.secrets"], check=True)
++        unittest.main(verbosity=2)
++    finally:
++        keyring.terminate()
++        keyring.wait()
+diff --git a/src/goabackend/goamailoauth.c b/src/goabackend/goamailoauth.c
+index 7a218fc..17eb1ef 100644
+--- a/src/goabackend/goamailoauth.c
++++ b/src/goabackend/goamailoauth.c
+@@ -42,6 +42,7 @@ goa_mail_oauth_server_free (GoaMailOAuthServer *server)
+   g_free (server->registration_endpoint);
+   g_free (server->revocation_endpoint);
+   g_free (server->scope);
++  g_strfreev (server->protected_resources);
+   g_free (server);
+ }
+ 
+@@ -235,6 +236,15 @@ set_invalid_issuer (GError     **error,
+   return FALSE;
+ }
+ 
++/* Plain http only when the caller itself named a loopback http issuer. */
++gboolean
++goa_mail_oauth_endpoint_is_safe (const char *issuer,
++                                 const char *endpoint)
++{
++  return issuer != NULL && issuer_is_valid (issuer)
++         && goa_matrix_endpoint_is_safe (endpoint, !goa_matrix_endpoint_is_safe (issuer, FALSE));
++}
++
+ static char *
+ dup_safe_endpoint (JsonObject *metadata,
+                    const char *member,
+@@ -245,6 +255,35 @@ dup_safe_endpoint (JsonObject *metadata,
+   return goa_matrix_endpoint_is_safe (uri, allow_loopback_http) ? g_strdup (uri) : NULL;
+ }
+ 
++/* The strings of the protected_resources array, or NULL when the member is
++ * absent. A member that is not an array lists nothing: it must not fall
++ * back to the rule for servers without a list.
++ */
++static char **
++dup_protected_resources (JsonObject *metadata)
++{
++  JsonNode *node = json_object_get_member (metadata, "protected_resources");
++  g_autoptr(GStrvBuilder) resources = g_strv_builder_new ();
++
++  if (node == NULL)
++    return NULL;
++
++  if (JSON_NODE_HOLDS_ARRAY (node))
++    {
++      JsonArray *array = json_node_get_array (node);
++
++      for (guint i = 0; i < json_array_get_length (array); i++)
++        {
++          JsonNode *element = json_array_get_element (array, i);
++
++          if (JSON_NODE_HOLDS_VALUE (element) && json_node_get_value_type (element) == G_TYPE_STRING)
++            g_strv_builder_add (resources, json_node_get_string (element));
++        }
++    }
++
++  return g_strv_builder_end (resources);
++}
++
+ /* Checks what section 3.4 of the draft has a client check. */
+ GoaMailOAuthServer *
+ goa_mail_oauth_server_new_from_metadata (const char  *issuer,
+@@ -312,6 +351,7 @@ goa_mail_oauth_server_new_from_metadata (const char  *issuer,
+   server->scope = g_strdup (array_has (metadata, "scopes_supported", SCOPE_OFFLINE_ACCESS)
+                             ? GOA_MAIL_OAUTH_SCOPE " " SCOPE_OFFLINE_ACCESS
+                             : GOA_MAIL_OAUTH_SCOPE);
++  server->protected_resources = dup_protected_resources (metadata);
+ 
+   return g_steal_pointer (&server);
+ }
+@@ -370,6 +410,173 @@ goa_mail_oauth_discover (const char    *issuer,
+   return NULL;
+ }
+ 
++/* ---------------------------------------------------------------------------------------------------- */
++/* Resource servers */
++
++/* The one spelling of a bare host name or IP address: lower case, A-labels,
++ * no brackets. NULL for anything else, such as a URL or a host with a port.
++ */
++static char *
++canonical_host (const char *input)
++{
++  g_autofree char *trimmed = NULL;
++  g_autofree char *host = NULL;
++  g_autofree char *lower = NULL;
++  g_auto(GStrv) labels = NULL;
++  gsize length;
++  guint n_labels;
++
++  if (input == NULL || !g_utf8_validate (input, -1, NULL))
++    return NULL;
++
++  trimmed = g_strstrip (g_strdup (input));
++  length = strlen (trimmed);
++  if (length > 2 && trimmed[0] == '[' && trimmed[length - 1] == ']')
++    {
++      trimmed[length - 1] = '\0';
++      memmove (trimmed, trimmed + 1, length - 1);
++      if (strchr (trimmed, ':') == NULL)
++        return NULL;
++    }
++
++  if (g_hostname_is_ip_address (trimmed))
++    {
++      g_autoptr(GInetAddress) address = NULL;
++
++      /* A zone, as in fe80::1%eth0, means something on this machine only. */
++      if (strchr (trimmed, '%') != NULL)
++        return NULL;
++      address = g_inet_address_new_from_string (trimmed);
++      return address != NULL ? g_inet_address_to_string (address) : NULL;
++    }
++
++  host = g_hostname_to_ascii (trimmed);
++  if (host == NULL || strlen (host) > 253)
++    return NULL;
++  lower = g_ascii_strdown (host, -1);
++
++  labels = g_strsplit (lower, ".", -1);
++  n_labels = g_strv_length (labels);
++  for (guint i = 0; i < n_labels; i++)
++    {
++      gsize label_length = strlen (labels[i]);
++
++      if (label_length == 0 || label_length > 63
++          || labels[i][0] == '-' || labels[i][label_length - 1] == '-'
++          || strspn (labels[i], "abcdefghijklmnopqrstuvwxyz0123456789-") != label_length)
++        return NULL;
++    }
++
++  /* No top-level domain starts with a digit, but the old ways to write an
++   * IPv4 address, such as 127.1, end with a label that does.
++   */
++  if (n_labels == 0 || g_ascii_isdigit (labels[n_labels - 1][0]))
++    return NULL;
++
++  return g_steal_pointer (&lower);
++}
++
++char *
++goa_mail_oauth_host_from_input (const char  *input,
++                                GError     **error)
++{
++  char *host = canonical_host (input);
++
++  if (host == NULL)
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++                 _("“%s” is not the name of a mail server, such as imap.example.org"),
++                 input != NULL ? input : "");
++  return host;
++}
++
++/* The value of the resource parameter for the mail server @host, or NULL
++ * when it is not a resource server of @server. @host is canonical.
++ */
++static const char *
++resource_for_host (const GoaMailOAuthServer *server,
++                   const char               *host)
++{
++  g_autoptr(GUri) issuer = NULL;
++  g_autofree char *issuer_host = NULL;
++  const char *domain;
++  const char *issuer_domain;
++
++  /* A server that lists its resources lists all of them. */
++  if (server->protected_resources != NULL)
++    {
++      for (gsize i = 0; server->protected_resources[i] != NULL; i++)
++        {
++          g_autofree char *entry = canonical_host (server->protected_resources[i]);
++
++          if (g_strcmp0 (entry, host) == 0)
++            return server->protected_resources[i];
++        }
++      return NULL;
++    }
++
++  issuer = g_uri_parse (server->issuer, G_URI_FLAGS_NONE, NULL);
++  issuer_host = issuer != NULL ? canonical_host (g_uri_get_host (issuer)) : NULL;
++  if (issuer_host == NULL)
++    return NULL;
++
++  /* These have no registrable domain. The draft permits none of them; the
++   * issuer's own host is as trusted as the issuer.
++   */
++  if (g_hostname_is_ip_address (host) || g_str_equal (host, "localhost"))
++    return g_str_equal (host, issuer_host) ? host : NULL;
++
++  /* NULL for a name without a dot, a public suffix, and a name under a
++   * top-level domain that is not on the Public Suffix List.
++   */
++  domain = soup_tld_get_base_domain (host, NULL);
++  issuer_domain = soup_tld_get_base_domain (issuer_host, NULL);
++  if (domain == NULL || issuer_domain == NULL || !g_str_equal (domain, issuer_domain))
++    return NULL;
++  return host;
++}
++
++/* Returns the distinct resource values for @mail_hosts. When one of them is
++ * not a resource server of @server, none is returned: an access token must
++ * not go there.
++ */
++char **
++goa_mail_oauth_server_dup_resources (const GoaMailOAuthServer  *server,
++                                     const char * const        *mail_hosts,
++                                     GError                   **error)
++{
++  g_autoptr(GPtrArray) resources = g_ptr_array_new_with_free_func (g_free);
++
++  if (mail_hosts == NULL || mail_hosts[0] == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++                   _("No mail server was given"));
++      return NULL;
++    }
++
++  for (gsize i = 0; mail_hosts[i] != NULL; i++)
++    {
++      g_autofree char *host = goa_mail_oauth_host_from_input (mail_hosts[i], error);
++      const char *resource;
++
++      if (host == NULL)
++        return NULL;
++
++      resource = resource_for_host (server, host);
++      if (resource == NULL)
++        {
++          g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                       _("The sign-in service %s is not the one for the mail server %s"),
++                       server->issuer, host);
++          return NULL;
++        }
++      if (!g_ptr_array_find_with_equal_func (resources, resource, g_str_equal, NULL))
++        g_ptr_array_add (resources, g_strdup (resource));
++    }
++
++  g_ptr_array_add (resources, NULL);
++  return (char **) g_ptr_array_free (g_steal_pointer (&resources), FALSE);
++}
++
+ /* ---------------------------------------------------------------------------------------------------- */
+ /* Registration (RFC 7591) */
+ 
+@@ -486,10 +693,12 @@ build_authorization_uri (const GoaMailOAuthServer *server,
+                          const char               *redirect_uri,
+                          const char               *state,
+                          const char               *code_challenge,
+-                         const char               *login_hint)
++                         const char               *login_hint,
++                         const char * const       *resources)
+ {
+   g_autoptr(GHashTable) query = g_hash_table_new (g_str_hash, g_str_equal);
+   g_autofree char *encoded = NULL;
++  GString *uri;
+ 
+   g_hash_table_insert (query, (gpointer) "response_type", (gpointer) "code");
+   g_hash_table_insert (query, (gpointer) "client_id", (gpointer) client_id);
+@@ -504,20 +713,36 @@ build_authorization_uri (const GoaMailOAuthServer *server,
+     g_hash_table_insert (query, (gpointer) "login_hint", (gpointer) login_hint);
+   encoded = soup_form_encode_hash (query);
+ 
+-  return g_strconcat (server->authorization_endpoint,
+-                      strchr (server->authorization_endpoint, '?') ? "&" : "?",
+-                      encoded,
+-                      NULL);
++  uri = g_string_new (server->authorization_endpoint);
++  g_string_append_c (uri, strchr (server->authorization_endpoint, '?') ? '&' : '?');
++  g_string_append (uri, encoded);
++  /* One per resource (RFC 8707), which a hash table cannot hold. The token
++   * requests need none: the token is then for all of these.
++   */
++  for (gsize i = 0; resources[i] != NULL; i++)
++    {
++      g_autofree char *resource = soup_form_encode ("resource", resources[i], NULL);
++
++      g_string_append_printf (uri, "&%s", resource);
++    }
++  return g_string_free (uri, FALSE);
+ }
+ 
++/* @mail_hosts are the hosts that will get the access token. */
+ GoaMailOAuthSignIn *
+ goa_mail_oauth_sign_in_new (const GoaMailOAuthServer  *server,
++                            const char * const        *mail_hosts,
+                             const char                *login_hint,
+                             GCancellable              *cancellable,
+                             GError                   **error)
+ {
+   g_autoptr(GoaMailOAuthSignIn) self = g_new0 (GoaMailOAuthSignIn, 1);
+   g_autofree char *code_challenge = NULL;
++  g_auto(GStrv) resources = NULL;
++
++  resources = goa_mail_oauth_server_dup_resources (server, mail_hosts, error);
++  if (resources == NULL)
++    return NULL;
+ 
+   self->issuer = g_strdup (server->issuer);
+   self->token_endpoint = g_strdup (server->token_endpoint);
+@@ -537,7 +762,8 @@ goa_mail_oauth_sign_in_new (const GoaMailOAuthServer  *server,
+ 
+   self->authorization_uri = build_authorization_uri (server, self->client_id,
+                                                      goa_matrix_loopback_get_redirect_uri (self->loopback),
+-                                                     self->state, code_challenge, login_hint);
++                                                     self->state, code_challenge, login_hint,
++                                                     (const char * const *) resources);
+   return g_steal_pointer (&self);
+ }
+ 
+diff --git a/src/goabackend/goamailoauth.h b/src/goabackend/goamailoauth.h
+index 5245684..027feed 100644
+--- a/src/goabackend/goamailoauth.h
++++ b/src/goabackend/goamailoauth.h
+@@ -37,6 +37,7 @@ typedef struct
+   char *registration_endpoint;
+   char *revocation_endpoint;     /* nullable */
+   char *scope;                   /* what to register and ask for */
++  char **protected_resources;    /* nullable: NULL when the metadata has none */
+ } GoaMailOAuthServer;
+ 
+ void                goa_mail_oauth_server_free     (GoaMailOAuthServer *server);
+@@ -50,12 +51,24 @@ GoaMailOAuthServer *goa_mail_oauth_discover        (const char               *is
+                                                     GCancellable             *cancellable,
+                                                     GError                  **error);
+ 
++/* Which hosts may see an access token (sections 5.2 and 7.1 of the draft). */
++char               *goa_mail_oauth_host_from_input (const char               *input,
++                                                    GError                  **error);
++char              **goa_mail_oauth_server_dup_resources (const GoaMailOAuthServer *server,
++                                                    const char * const       *mail_hosts,
++                                                    GError                  **error);
++
++/* For an endpoint that comes from the caller's own storage. */
++gboolean            goa_mail_oauth_endpoint_is_safe (const char              *issuer,
++                                                    const char               *endpoint);
++
+ /* One sign-in: a fresh client registration, state, PKCE verifier and
+  * loopback listener. Open the authorization URI in the browser, then finish.
+  */
+ typedef struct _GoaMailOAuthSignIn GoaMailOAuthSignIn;
+ 
+ GoaMailOAuthSignIn *goa_mail_oauth_sign_in_new     (const GoaMailOAuthServer *server,
++                                                    const char * const       *mail_hosts,
+                                                     const char               *login_hint,
+                                                     GCancellable             *cancellable,
+                                                     GError                  **error);
+diff --git a/src/goabackend/goamailoauthprovider.c b/src/goabackend/goamailoauthprovider.c
+new file mode 100644
+index 0000000..dcfa26d
+--- /dev/null
++++ b/src/goabackend/goamailoauthprovider.c
+@@ -0,0 +1,1152 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * A mail account on a server that implements the OAuth profile for open
++ * public clients (draft-ietf-mailmaint-oauth-public). The protocol is in
++ * goamailoauth.c; this is the account: the dialog, the tokens in the
++ * keyring, and org.gnome.OnlineAccounts.Mail and .OAuth2Based.
++ *
++ * - The person types the address, the issuer and the mail hosts. The profile
++ *   has no way to ask who signed in, so the address is not verified.
++ * - Tokens are only in the keyring. The account's key file has the endpoints
++ *   they may be sent to, and those are checked again before each use.
++ * - GetAccessToken refreshes; removing the account revokes. A refresh that
++ *   takes longer than the removal can wait does the revocation itself.
++ *
++ * TunaOS addition (tuna-os/ohio#359); not in upstream GOA.
++ */
++
++#include "config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "goamailoauth.h"
++#include "goaprovider.h"
++#include "goaproviderdialog.h"
++#include "goautils.h"
++
++#include "goamailoauthprovider.h"
++
++/* Sign-in waits this long for the browser to come back. */
++#define SIGN_IN_TIMEOUT_SECONDS (10 * 60)
++/* Account.Remove waits for the revocation, and its caller gives up after
++ * the 25 seconds of a D-Bus call.
++ */
++#define REVOKE_TIMEOUT_SECONDS 10
++/* Of those, this long for a refresh that is under way. */
++#define REVOKE_WAIT_SECONDS 5
++
++struct _GoaMailOAuthProvider
++{
++  GoaProvider parent_instance;
++};
++
++G_DEFINE_TYPE_WITH_CODE (GoaMailOAuthProvider, goa_mail_oauth_provider, GOA_TYPE_PROVIDER,
++                         goa_provider_ensure_extension_points_registered ();
++                         g_io_extension_point_implement (GOA_PROVIDER_EXTENSION_POINT_NAME,
++                                                         g_define_type_id,
++                                                         GOA_MAIL_OAUTH_NAME,
++                                                         0));
++
++G_LOCK_DEFINE_STATIC (token_state_create);
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static const gchar *
++get_provider_type (GoaProvider *provider)
++{
++  return GOA_MAIL_OAUTH_NAME;
++}
++
++static gchar *
++get_provider_name (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_strdup (_("Mail (OAuth)"));
++}
++
++static GoaProviderGroup
++get_provider_group (GoaProvider *provider)
++{
++  return GOA_PROVIDER_GROUP_MAIL;
++}
++
++static GoaProviderFeatures
++get_provider_features (GoaProvider *provider)
++{
++  return GOA_PROVIDER_FEATURE_MAIL;
++}
++
++static GIcon *
++get_provider_icon (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_themed_icon_new_with_default_fallbacks ("mail-unread-symbolic");
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Tokens: one refresh at a time per account, in goa-daemon.
++ *
++ * A server that rotates refresh tokens ends the old one when it answers a
++ * refresh, so during a refresh nobody knows which token is the live one.
++ * Whoever revokes has to come after it. The removal waits for a short while;
++ * after that it leaves the revocation to the refresh.
++ */
++
++typedef struct
++{
++  GMutex lock;
++  GCond changed;
++  gboolean busy;            /* somebody uses the tokens */
++  gboolean removed;         /* the account is going away: no new refresh */
++  gboolean handed_over;     /* whoever is busy has to revoke */
++
++  /* For the busy one, or the removal after it. A rotated refresh token that
++   * the keyring did not take, and the one there that it replaces.
++   */
++  char *unsaved;
++  char *superseded;
++} TokenState;
++
++static void
++token_state_free (gpointer data)
++{
++  TokenState *state = data;
++
++  g_mutex_clear (&state->lock);
++  g_cond_clear (&state->changed);
++  g_free (state->unsaved);
++  g_free (state->superseded);
++  g_free (state);
++}
++
++static TokenState *
++token_state_for (GoaObject *object)
++{
++  TokenState *state;
++
++  G_LOCK (token_state_create);
++  state = g_object_get_data (G_OBJECT (object), "goa-mail-oauth-token-state");
++  if (state == NULL)
++    {
++      state = g_new0 (TokenState, 1);
++      g_mutex_init (&state->lock);
++      g_cond_init (&state->changed);
++      g_object_set_data_full (G_OBJECT (object), "goa-mail-oauth-token-state", state, token_state_free);
++    }
++  G_UNLOCK (token_state_create);
++
++  return state;
++}
++
++/* FALSE when the account is being removed. */
++static gboolean
++token_state_begin (TokenState *state)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&state->lock);
++
++  while (state->busy && !state->removed)
++    g_cond_wait (&state->changed, &state->lock);
++  if (state->removed)
++    return FALSE;
++
++  state->busy = TRUE;
++  return TRUE;
++}
++
++static gboolean
++token_state_is_handed_over (TokenState *state)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&state->lock);
++
++  return state->handed_over;
++}
++
++/* FALSE when the removal did not wait, and the caller has to revoke. */
++static gboolean
++token_state_end (TokenState *state)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&state->lock);
++
++  state->busy = FALSE;
++  g_cond_broadcast (&state->changed);
++  return !state->handed_over;
++}
++
++/* Stops new refreshes, for good. FALSE when one is still under way after
++ * REVOKE_WAIT_SECONDS; that one revokes then.
++ */
++static gboolean
++token_state_begin_removal (TokenState *state)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&state->lock);
++  gint64 deadline = g_get_monotonic_time () + REVOKE_WAIT_SECONDS * G_TIME_SPAN_SECOND;
++
++  state->removed = TRUE;
++  g_cond_broadcast (&state->changed);
++  while (state->busy)
++    {
++      if (!g_cond_wait_until (&state->changed, &state->lock, deadline) && state->busy)
++        {
++          state->handed_over = TRUE;
++          return FALSE;
++        }
++    }
++  return TRUE;
++}
++
++/* The live refresh token, or NULL. @credentials is NULL when the keyring
++ * cannot be read.
++ */
++static char *
++dup_refresh_token (TokenState *state,
++                   GVariant   *credentials)
++{
++  g_autofree char *refresh_token = NULL;
++
++  if (credentials != NULL)
++    g_variant_lookup (credentials, "refresh_token", "s", &refresh_token);
++  /* After a new sign-in the keyring has another one, and that is right. */
++  if (state->unsaved != NULL
++      && (credentials == NULL || g_strcmp0 (refresh_token, state->superseded) == 0))
++    return g_strdup (state->unsaved);
++  return g_steal_pointer (&refresh_token);
++}
++
++/* The account's part of the key file that says where tokens may go. */
++typedef struct
++{
++  char *issuer;
++  char *token_endpoint;
++  char *revocation_endpoint;
++  char *client_id;
++} AccountServer;
++
++static AccountServer *
++account_server_new (GoaObject *object)
++{
++  AccountServer *server = g_new0 (AccountServer, 1);
++
++  server->issuer = goa_util_lookup_keyfile_string (object, "Issuer");
++  server->token_endpoint = goa_util_lookup_keyfile_string (object, "TokenEndpoint");
++  server->revocation_endpoint = goa_util_lookup_keyfile_string (object, "RevocationEndpoint");
++  server->client_id = goa_util_lookup_keyfile_string (object, "ClientId");
++  return server;
++}
++
++static void
++account_server_free (AccountServer *server)
++{
++  g_free (server->issuer);
++  g_free (server->token_endpoint);
++  g_free (server->revocation_endpoint);
++  g_free (server->client_id);
++  g_free (server);
++}
++
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (AccountServer, account_server_free)
++
++static GVariant *
++build_credentials (const GoaMatrixTokens *tokens)
++{
++  GVariantBuilder builder;
++
++  g_variant_builder_init (&builder, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&builder, "{sv}", "access_token", g_variant_new_string (tokens->access_token));
++  if (tokens->expires_in > 0)
++    {
++      g_variant_builder_add (&builder, "{sv}", "access_token_expires_at",
++                             g_variant_new_int64 (goa_utils_convert_duration_sec_to_abs_usec (tokens->expires_in)));
++      g_variant_builder_add (&builder, "{sv}", "access_token_lifetime", g_variant_new_int64 (tokens->expires_in));
++    }
++  g_variant_builder_add (&builder, "{sv}", "refresh_token", g_variant_new_string (tokens->refresh_token));
++
++  return g_variant_builder_end (&builder);
++}
++
++/* Settings asks for a new sign-in on this error, and on no other. */
++static void
++not_authorized (GError **error)
++{
++  if (error != NULL && *error != NULL)
++    {
++      (*error)->domain = GOA_ERROR;
++      (*error)->code = GOA_ERROR_NOT_AUTHORIZED;
++    }
++}
++
++static GoaMatrixTokens *
++refresh_tokens (const AccountServer  *account,
++                const char           *refresh_token,
++                GCancellable         *cancellable,
++                GError              **error)
++{
++  const GoaMailOAuthServer server = { .issuer = account->issuer, .token_endpoint = account->token_endpoint };
++  GoaMatrixTokens *tokens;
++
++  if (account->client_id == NULL || !goa_mail_oauth_endpoint_is_safe (account->issuer, account->token_endpoint))
++    {
++      g_set_error (error, GOA_ERROR, GOA_ERROR_FAILED,
++                   _("The account has no secure address to refresh its access token"));
++      return NULL;
++    }
++
++  tokens = goa_mail_oauth_refresh (&server, account->client_id, refresh_token, cancellable, error);
++  /* The session is gone and the person must sign in. */
++  if (tokens == NULL && error != NULL && g_error_matches (*error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
++    not_authorized (error);
++  return tokens;
++}
++
++static gboolean
++revoke_token (const AccountServer  *account,
++              const char           *refresh_token,
++              GCancellable         *cancellable,
++              GError              **error)
++{
++  const GoaMailOAuthServer server = { .issuer = account->issuer,
++                                      .revocation_endpoint = account->revocation_endpoint };
++
++  if (account->client_id == NULL || !goa_mail_oauth_endpoint_is_safe (account->issuer, account->revocation_endpoint))
++    {
++      g_set_error (error, GOA_ERROR, GOA_ERROR_FAILED,
++                   _("The account has no secure address to revoke its sign-in"));
++      return FALSE;
++    }
++
++  return goa_mail_oauth_revoke (&server, account->client_id, refresh_token, cancellable, error);
++}
++
++static gboolean
++can_revoke (const AccountServer *account)
++{
++  if (account->revocation_endpoint != NULL && *account->revocation_endpoint != '\0')
++    return TRUE;
++
++  g_debug ("The mail account's server has no way to revoke a sign-in");
++  return FALSE;
++}
++
++/* With the tokens to itself. @out_refresh_token is the live one at the end,
++ * also when this fails.
++ */
++static char *
++get_access_token_busy (GoaProvider          *provider,
++                       GoaObject            *object,
++                       TokenState           *state,
++                       const AccountServer  *account,
++                       char                **out_refresh_token,
++                       gint                 *out_expires_in,
++                       GCancellable         *cancellable,
++                       GError              **error)
++{
++  g_autoptr(GVariant) credentials = NULL;
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++  g_autofree char *access_token = NULL;
++  g_autofree char *stored_refresh_token = NULL;
++  gint64 expires_at = 0;
++  gint64 lifetime = 0;
++  gint expires_in = 0;
++
++  credentials = goa_utils_lookup_credentials_sync (provider, object, cancellable, error);
++  *out_refresh_token = dup_refresh_token (state, credentials);
++  if (credentials == NULL)
++    {
++      not_authorized (error);
++      return NULL;
++    }
++
++  g_variant_lookup (credentials, "access_token", "s", &access_token);
++  g_variant_lookup (credentials, "refresh_token", "s", &stored_refresh_token);
++  if (g_variant_lookup (credentials, "access_token_expires_at", "x", &expires_at))
++    expires_in = goa_utils_convert_abs_usec_to_duration_sec (expires_at);
++  g_variant_lookup (credentials, "access_token_lifetime", "x", &lifetime);
++
++  /* A token with no expiry, or with time left, is used as it is. */
++  if (access_token != NULL && (expires_at == 0 || expires_in > goa_matrix_refresh_margin (lifetime)))
++    {
++      *out_expires_in = expires_in;
++      return g_steal_pointer (&access_token);
++    }
++
++  if (*out_refresh_token == NULL)
++    {
++      g_set_error (error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED,
++                   _("The access token expired and cannot be refreshed"));
++      return NULL;
++    }
++
++  tokens = refresh_tokens (account, *out_refresh_token, cancellable, error);
++  if (tokens == NULL)
++    return NULL;
++
++  g_free (*out_refresh_token);
++  *out_refresh_token = g_strdup (tokens->refresh_token);
++
++  /* The keyring has nothing of a removed account any more. */
++  if (token_state_is_handed_over (state))
++    return NULL;
++
++  /* The server may have ended the old refresh token, so the new one has to
++   * be safe before anybody uses the access token that came with it. When it
++   * is not, remember it: the next refresh or the removal needs it.
++   */
++  g_clear_pointer (&state->unsaved, g_free);
++  g_clear_pointer (&state->superseded, g_free);
++  if (!goa_utils_store_credentials_for_object_sync (provider, object, build_credentials (tokens),
++                                                    cancellable, error))
++    {
++      state->unsaved = g_strdup (tokens->refresh_token);
++      state->superseded = g_steal_pointer (&stored_refresh_token);
++      return NULL;
++    }
++
++  *out_expires_in = (gint) CLAMP (tokens->expires_in, 0, G_MAXINT);
++  return g_steal_pointer (&tokens->access_token);
++}
++
++/* The account was removed meanwhile, and the removal left this to us. */
++static void
++finish_removal (GoaProvider         *provider,
++                GoaObject           *object,
++                const AccountServer *account,
++                const char          *refresh_token)
++{
++  g_autoptr(GError) delete_error = NULL;
++  g_autoptr(GError) revoke_error = NULL;
++
++  /* They may have been stored just after the removal deleted them. */
++  if (!goa_utils_delete_credentials_for_account_sync (provider, goa_object_peek_account (object), NULL, &delete_error))
++    g_warning ("Deleting the tokens of a removed mail account failed: %s", delete_error->message);
++
++  if (refresh_token != NULL && can_revoke (account)
++      && !revoke_token (account, refresh_token, NULL, &revoke_error))
++    g_warning ("Revoking the sign-in of a removed mail account failed: %s", revoke_error->message);
++}
++
++static char *
++get_access_token_sync (GoaProvider   *provider,
++                       GoaObject     *object,
++                       gint          *out_expires_in,
++                       GCancellable  *cancellable,
++                       GError       **error)
++{
++  TokenState *state = token_state_for (object);
++  g_autoptr(AccountServer) account = NULL;
++  g_autofree char *access_token = NULL;
++  g_autofree char *refresh_token = NULL;
++
++  if (token_state_begin (state))
++    {
++      /* First, because a removal that does not wait deletes it. */
++      account = account_server_new (object);
++      access_token = get_access_token_busy (provider, object, state, account, &refresh_token,
++                                            out_expires_in, cancellable, error);
++      if (token_state_end (state))
++        return g_steal_pointer (&access_token);
++
++      finish_removal (provider, object, account, refresh_token);
++      g_clear_error (error);
++    }
++
++  /* Not GOA_ERROR_NOT_AUTHORIZED: there is nothing left to sign in to. */
++  g_set_error (error, GOA_ERROR, GOA_ERROR_FAILED, _("The account was removed"));
++  return NULL;
++}
++
++/* This does not ask the mail servers: a token they refuse early shows up
++ * when a mail app connects.
++ */
++static gboolean
++ensure_credentials_sync (GoaProvider   *provider,
++                         GoaObject     *object,
++                         gint          *out_expires_in,
++                         GCancellable  *cancellable,
++                         GError       **error)
++{
++  gint expires_in = 0;
++  g_autofree char *access_token = get_access_token_sync (provider, object, &expires_in, cancellable, error);
++
++  if (access_token == NULL)
++    return FALSE;
++
++  if (out_expires_in != NULL)
++    *out_expires_in = expires_in;
++  return TRUE;
++}
++
++/* Runs in a thread of its own, per D-Bus call. */
++static gboolean
++on_handle_get_access_token (GoaOAuth2Based        *interface,
++                            GDBusMethodInvocation *invocation,
++                            gpointer               user_data)
++{
++  /* A reference, because the account may be removed meanwhile. */
++  g_autoptr(GDBusObject) object = g_dbus_interface_dup_object (G_DBUS_INTERFACE (interface));
++  g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (GOA_MAIL_OAUTH_NAME);
++  g_autofree char *access_token = NULL;
++  GError *error = NULL;
++  gint expires_in = 0;
++
++  if (object == NULL)
++    {
++      g_dbus_method_invocation_return_error (invocation, GOA_ERROR, GOA_ERROR_FAILED,
++                                             _("The account was removed"));
++      return TRUE;
++    }
++
++  access_token = get_access_token_sync (provider, GOA_OBJECT (object), &expires_in, NULL, &error);
++  if (access_token == NULL)
++    g_dbus_method_invocation_take_error (invocation, error);
++  else
++    goa_oauth2_based_complete_get_access_token (interface, invocation, access_token, expires_in);
++
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static gboolean
++build_object (GoaProvider         *provider,
++              GoaObjectSkeleton   *object,
++              GKeyFile            *key_file,
++              const gchar         *group,
++              GDBusConnection     *connection,
++              gboolean             just_added,
++              GError             **error)
++{
++  g_autoptr(GoaAccount) account = NULL;
++  g_autoptr(GoaOAuth2Based) oauth2_based = NULL;
++  g_autoptr(GoaMail) mail = NULL;
++  g_autoptr(GKeyFile) goa_conf = NULL;
++  g_autofree char *client_id = NULL;
++  gboolean mail_enabled;
++
++  if (!GOA_PROVIDER_CLASS (goa_mail_oauth_provider_parent_class)->build_object (provider, object, key_file, group,
++                                                                                connection, just_added, error))
++    return FALSE;
++
++  account = goa_object_get_account (GOA_OBJECT (object));
++
++  /* org.gnome.OnlineAccounts.OAuth2Based: GetAccessToken refreshes. */
++  client_id = g_key_file_get_string (key_file, group, "ClientId", NULL);
++  oauth2_based = goa_object_get_oauth2_based (GOA_OBJECT (object));
++  if (oauth2_based == NULL)
++    {
++      oauth2_based = goa_oauth2_based_skeleton_new ();
++      g_dbus_interface_skeleton_set_flags (G_DBUS_INTERFACE_SKELETON (oauth2_based),
++                                           G_DBUS_INTERFACE_SKELETON_FLAGS_HANDLE_METHOD_INVOCATIONS_IN_THREAD);
++      g_signal_connect (oauth2_based, "handle-get-access-token",
++                        G_CALLBACK (on_handle_get_access_token), NULL);
++      goa_object_skeleton_set_oauth2_based (object, oauth2_based);
++    }
++  goa_oauth2_based_set_client_id (oauth2_based, client_id != NULL ? client_id : "");
++  goa_oauth2_based_set_client_secret (oauth2_based, "");
++
++  /* org.gnome.OnlineAccounts.Mail */
++  goa_conf = goa_util_open_goa_conf ();
++  mail_enabled = goa_util_provider_feature_is_enabled (goa_conf, GOA_MAIL_OAUTH_NAME, GOA_PROVIDER_FEATURE_MAIL)
++                 && g_key_file_get_boolean (key_file, group, "MailEnabled", NULL);
++  mail = goa_object_get_mail (GOA_OBJECT (object));
++  if (mail_enabled && mail == NULL)
++    {
++      g_autofree char *imap_host = g_key_file_get_string (key_file, group, "ImapHost", NULL);
++      g_autofree char *smtp_host = g_key_file_get_string (key_file, group, "SmtpHost", NULL);
++      const char *address = goa_account_get_identity (account);
++
++      /* TLS from the first byte, on ports 993 and 465. smtp-auth-xoauth2 is
++       * how mail apps recognise an account that has a token and no
++       * password; the servers of this profile want SASL OAUTHBEARER.
++       */
++      mail = goa_mail_skeleton_new ();
++      g_object_set (mail,
++                    "name",                   goa_account_get_presentation_identity (account),
++                    "email-address",          address,
++                    "imap-supported",         TRUE,
++                    "imap-host",              imap_host != NULL ? imap_host : "",
++                    "imap-user-name",         address,
++                    "imap-use-ssl",           TRUE,
++                    "imap-use-tls",           FALSE,
++                    "imap-accept-ssl-errors", FALSE,
++                    "smtp-supported",         TRUE,
++                    "smtp-host",              smtp_host != NULL ? smtp_host : "",
++                    "smtp-user-name",         address,
++                    "smtp-use-auth",          TRUE,
++                    "smtp-auth-xoauth2",      TRUE,
++                    "smtp-use-ssl",           TRUE,
++                    "smtp-use-tls",           FALSE,
++                    "smtp-accept-ssl-errors", FALSE,
++                    NULL);
++      goa_object_skeleton_set_mail (object, mail);
++    }
++  else if (!mail_enabled && mail != NULL)
++    goa_object_skeleton_set_mail (object, NULL);
++
++  if (just_added)
++    {
++      goa_account_set_mail_disabled (account, !mail_enabled);
++      g_signal_connect (account, "notify::mail-disabled",
++                        G_CALLBACK (goa_util_account_notify_property_cb),
++                        (gpointer) "MailEnabled");
++    }
++
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Sign-in, in a worker thread */
++
++typedef struct
++{
++  char *address;
++  char *issuer;
++  char *imap_host;
++  char *smtp_host;
++
++  /* results */
++  GoaMailOAuthServer *server;
++  GoaMatrixTokens *tokens;
++  char *client_id;
++} SignIn;
++
++static void
++sign_in_free (gpointer data)
++{
++  SignIn *self = data;
++
++  g_free (self->address);
++  g_free (self->issuer);
++  g_free (self->imap_host);
++  g_free (self->smtp_host);
++  goa_mail_oauth_server_free (self->server);
++  goa_matrix_tokens_free (self->tokens);
++  g_free (self->client_id);
++  g_free (self);
++}
++
++static gboolean
++launch_uri_in_main (gpointer data)
++{
++  g_autofree char *uri = data;
++
++  g_app_info_launch_default_for_uri_async (uri, NULL, NULL, NULL, NULL);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++sign_in_thread (GTask        *task,
++                gpointer      source_object,
++                gpointer      task_data,
++                GCancellable *cancellable)
++{
++  SignIn *data = task_data;
++  const char *hosts[] = { data->imap_host, data->smtp_host, NULL };
++  g_autoptr(GoaMailOAuthSignIn) flow = NULL;
++  GError *error = NULL;
++
++  data->server = goa_mail_oauth_discover (data->issuer, cancellable, &error);
++  if (data->server == NULL)
++    goto fail;
++
++  /* This refuses hosts that do not belong to the server, before anything
++   * is registered or shown.
++   */
++  flow = goa_mail_oauth_sign_in_new (data->server, hosts, data->address, cancellable, &error);
++  if (flow == NULL)
++    goto fail;
++
++  g_main_context_invoke (NULL, launch_uri_in_main,
++                         g_strdup (goa_mail_oauth_sign_in_get_authorization_uri (flow)));
++
++  data->tokens = goa_mail_oauth_sign_in_finish (flow, SIGN_IN_TIMEOUT_SECONDS, cancellable, &error);
++  if (data->tokens == NULL)
++    goto fail;
++
++  data->client_id = g_strdup (goa_mail_oauth_sign_in_get_client_id (flow));
++  g_task_return_boolean (task, TRUE);
++  return;
++
++ fail:
++  g_task_return_error (task, error);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The dialog */
++
++typedef struct
++{
++  GoaProviderDialog *dialog;
++  GoaClient *client;
++  GoaObject *object;        /* re-authentication only */
++  GCancellable *cancellable;
++  GtkWidget *address;
++  GtkWidget *issuer;
++  GtkWidget *imap_host;
++  GtkWidget *smtp_host;
++} AccountData;
++
++static void
++account_data_free (gpointer user_data)
++{
++  AccountData *data = user_data;
++
++  g_cancellable_cancel (data->cancellable);
++  g_clear_object (&data->cancellable);
++  g_clear_object (&data->client);
++  g_clear_object (&data->object);
++  g_free (data);
++}
++
++static char *
++dup_entry_text (GtkWidget *entry)
++{
++  return g_strstrip (g_strdup (gtk_editable_get_text (GTK_EDITABLE (entry))));
++}
++
++/* What the person typed, or NULL when it cannot be right. */
++static SignIn *
++sign_in_new_from_entries (AccountData *data)
++{
++  g_autofree char *address = dup_entry_text (data->address);
++  g_autofree char *issuer = dup_entry_text (data->issuer);
++  g_autofree char *imap_host = goa_mail_oauth_host_from_input (gtk_editable_get_text (GTK_EDITABLE (data->imap_host)), NULL);
++  g_autofree char *smtp_host = goa_mail_oauth_host_from_input (gtk_editable_get_text (GTK_EDITABLE (data->smtp_host)), NULL);
++  SignIn *sign_in;
++
++  if (!goa_utils_parse_email_address (address, NULL, NULL)
++      || !goa_mail_oauth_endpoint_is_safe (issuer, issuer)
++      || imap_host == NULL || smtp_host == NULL)
++    return NULL;
++
++  sign_in = g_new0 (SignIn, 1);
++  sign_in->address = g_steal_pointer (&address);
++  sign_in->issuer = g_steal_pointer (&issuer);
++  sign_in->imap_host = g_steal_pointer (&imap_host);
++  sign_in->smtp_host = g_steal_pointer (&smtp_host);
++  return sign_in;
++}
++
++static void
++on_entry_changed (GtkEditable *editable,
++                  AccountData *data)
++{
++  SignIn *sign_in = sign_in_new_from_entries (data);
++
++  goa_provider_dialog_set_state (data->dialog, sign_in != NULL ? GOA_DIALOG_READY : GOA_DIALOG_IDLE);
++  g_clear_pointer (&sign_in, sign_in_free);
++}
++
++static void
++fill_entry (GtkWidget  *entry,
++            const char *text)
++{
++  gtk_editable_set_text (GTK_EDITABLE (entry), text != NULL ? text : "");
++  gtk_editable_set_editable (GTK_EDITABLE (entry), FALSE);
++}
++
++static void
++create_account_details_ui (AccountData *data)
++{
++  GoaProviderDialog *dialog = data->dialog;
++  GtkWidget *group;
++
++  goa_provider_dialog_add_page (dialog,
++                                _("Mail (OAuth)"),
++                                _("Sign in to a mail server that supports open sign-in. Its sign-in page "
++                                  "opens in your web browser."));
++
++  group = goa_provider_dialog_add_group (dialog, NULL);
++  data->address = goa_provider_dialog_add_entry (dialog, group, _("_Email Address"));
++  data->issuer = goa_provider_dialog_add_entry (dialog, group, _("Sign-in _Service"));
++  goa_provider_dialog_add_description (dialog, data->issuer,
++                                       _("The address your mail provider gives, for example https://auth.example.org"));
++
++  group = goa_provider_dialog_add_group (dialog, NULL);
++  data->imap_host = goa_provider_dialog_add_entry (dialog, group, _("_IMAP Server"));
++  data->smtp_host = goa_provider_dialog_add_entry (dialog, group, _("S_MTP Server"));
++
++  if (data->object != NULL)
++    {
++      /* The same account, so none of this can change. */
++      g_autofree char *issuer = goa_util_lookup_keyfile_string (data->object, "Issuer");
++      g_autofree char *imap_host = goa_util_lookup_keyfile_string (data->object, "ImapHost");
++      g_autofree char *smtp_host = goa_util_lookup_keyfile_string (data->object, "SmtpHost");
++
++      fill_entry (data->address, goa_account_get_identity (goa_object_peek_account (data->object)));
++      fill_entry (data->issuer, issuer);
++      fill_entry (data->imap_host, imap_host);
++      fill_entry (data->smtp_host, smtp_host);
++      on_entry_changed (NULL, data);
++      return;
++    }
++
++  g_signal_connect (data->address, "changed", G_CALLBACK (on_entry_changed), data);
++  g_signal_connect (data->issuer, "changed", G_CALLBACK (on_entry_changed), data);
++  g_signal_connect (data->imap_host, "changed", G_CALLBACK (on_entry_changed), data);
++  g_signal_connect (data->smtp_host, "changed", G_CALLBACK (on_entry_changed), data);
++}
++
++static const char *
++revocation_endpoint_or_empty (const GoaMailOAuthServer *server)
++{
++  return server->revocation_endpoint != NULL ? server->revocation_endpoint : "";
++}
++
++static GVariant *
++build_details (SignIn *sign_in)
++{
++  GVariantBuilder details;
++
++  g_variant_builder_init (&details, G_VARIANT_TYPE ("a{ss}"));
++  g_variant_builder_add (&details, "{ss}", "Issuer", sign_in->server->issuer);
++  g_variant_builder_add (&details, "{ss}", "TokenEndpoint", sign_in->server->token_endpoint);
++  g_variant_builder_add (&details, "{ss}", "RevocationEndpoint", revocation_endpoint_or_empty (sign_in->server));
++  g_variant_builder_add (&details, "{ss}", "Scope", sign_in->server->scope);
++  g_variant_builder_add (&details, "{ss}", "ClientId", sign_in->client_id);
++  g_variant_builder_add (&details, "{ss}", "ImapHost", sign_in->imap_host);
++  g_variant_builder_add (&details, "{ss}", "SmtpHost", sign_in->smtp_host);
++  g_variant_builder_add (&details, "{ss}", "MailEnabled", "true");
++  return g_variant_builder_end (&details);
++}
++
++static void
++start_sign_in (GTask               *task,
++               SignIn              *sign_in,
++               GAsyncReadyCallback  callback)
++{
++  AccountData *data = g_task_get_task_data (task);
++  g_autoptr(GTask) worker = NULL;
++
++  worker = g_task_new (g_task_get_source_object (task), data->cancellable, callback, g_object_ref (task));
++  g_task_set_task_data (worker, sign_in, sign_in_free);
++  g_task_run_in_thread (worker, sign_in_thread);
++}
++
++static void
++add_account_credentials_cb (GoaManager   *manager,
++                            GAsyncResult *res,
++                            gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *object_path = NULL;
++  GDBusObject *object;
++  GError *error = NULL;
++
++  if (!goa_manager_call_add_account_finish (manager, &object_path, res, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  object = g_dbus_object_manager_get_object (goa_client_get_object_manager (data->client), object_path);
++  goa_provider_task_return_account (task, GOA_OBJECT (object));
++}
++
++static void
++add_account_sign_in_cb (GObject      *source,
++                        GAsyncResult *result,
++                        gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GoaProvider *provider = g_task_get_source_object (task);
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in = g_task_get_task_data (G_TASK (result));
++  g_autoptr(GError) error = NULL;
++
++  if (!g_task_propagate_boolean (G_TASK (result), &error))
++    {
++      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++        goa_provider_dialog_report_error (data->dialog, error);
++      return;
++    }
++
++  goa_manager_call_add_account (goa_client_get_manager (data->client),
++                                goa_provider_get_provider_type (provider),
++                                sign_in->address,
++                                sign_in->address,
++                                build_credentials (sign_in->tokens),
++                                build_details (sign_in),
++                                data->cancellable,
++                                (GAsyncReadyCallback) add_account_credentials_cb,
++                                g_object_ref (task));
++}
++
++static void
++add_account_action_cb (GoaProviderDialog *dialog,
++                       GParamSpec        *pspec,
++                       GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in;
++  GError *error = NULL;
++
++  if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_DONE)
++    g_cancellable_cancel (data->cancellable);
++  if (goa_provider_dialog_get_state (dialog) != GOA_DIALOG_BUSY)
++    return;
++
++  sign_in = sign_in_new_from_entries (data);
++  g_return_if_fail (sign_in != NULL);
++
++  if (!goa_utils_check_duplicate (data->client, sign_in->address, sign_in->address, GOA_MAIL_OAUTH_NAME,
++                                  (GoaPeekInterfaceFunc) goa_object_peek_oauth2_based, &error))
++    {
++      sign_in_free (sign_in);
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  start_sign_in (task, sign_in, add_account_sign_in_cb);
++}
++
++static void
++add_account (GoaProvider         *provider,
++             GoaClient           *client,
++             GtkWidget           *parent,
++             GCancellable        *cancellable,
++             GAsyncReadyCallback  callback,
++             gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->client = g_object_ref (client);
++  data->cancellable = g_cancellable_new ();
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, add_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Re-authentication: the same address, issuer and hosts, with a new client
++ * registration and new tokens.
++ */
++
++static void
++refresh_account_ensure_cb (GoaAccount   *account,
++                           GAsyncResult *result,
++                           gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GError *error = NULL;
++
++  if (!goa_account_call_ensure_credentials_finish (account, NULL, result, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  g_task_return_boolean (task, TRUE);
++}
++
++static void
++refresh_account_sign_in_cb (GObject      *source,
++                            GAsyncResult *result,
++                            gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GoaProvider *provider = g_task_get_source_object (task);
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in = g_task_get_task_data (G_TASK (result));
++  GoaAccount *account = goa_object_peek_account (data->object);
++  g_autoptr(GError) error = NULL;
++
++  if (!g_task_propagate_boolean (G_TASK (result), &error))
++    {
++      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++        goa_provider_dialog_report_error (data->dialog, error);
++      return;
++    }
++
++  /* The tokens first: when that fails, the account is as it was. Until the
++   * client id follows, nothing refreshes, because the access token is new.
++   */
++  if (!goa_utils_store_credentials_for_object_sync (provider, data->object, build_credentials (sign_in->tokens),
++                                                    data->cancellable, &error))
++    {
++      goa_provider_task_return_error (task, g_steal_pointer (&error));
++      return;
++    }
++
++  goa_utils_keyfile_set_string (account, "TokenEndpoint", sign_in->server->token_endpoint);
++  goa_utils_keyfile_set_string (account, "RevocationEndpoint", revocation_endpoint_or_empty (sign_in->server));
++  goa_utils_keyfile_set_string (account, "Scope", sign_in->server->scope);
++  goa_utils_keyfile_set_string (account, "ClientId", sign_in->client_id);
++
++  goa_account_call_ensure_credentials (account, data->cancellable,
++                                       (GAsyncReadyCallback) refresh_account_ensure_cb,
++                                       g_steal_pointer (&task));
++}
++
++static void
++refresh_account_action_cb (GoaProviderDialog *dialog,
++                           GParamSpec        *pspec,
++                           GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in;
++
++  if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_DONE)
++    g_cancellable_cancel (data->cancellable);
++  if (goa_provider_dialog_get_state (dialog) != GOA_DIALOG_BUSY)
++    return;
++
++  sign_in = sign_in_new_from_entries (data);
++  g_return_if_fail (sign_in != NULL);
++  start_sign_in (task, sign_in, refresh_account_sign_in_cb);
++}
++
++static void
++refresh_account (GoaProvider         *provider,
++                 GoaClient           *client,
++                 GoaObject           *object,
++                 GtkWidget           *parent,
++                 GCancellable        *cancellable,
++                 GAsyncReadyCallback  callback,
++                 gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->client = g_object_ref (client);
++  data->object = g_object_ref (object);
++  data->cancellable = g_cancellable_new ();
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, refresh_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (refresh_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Removal revokes the refresh token, and with it the access tokens. It never
++ * fails: an unreachable server must not keep an account the person removed.
++ */
++
++static gboolean
++revoke_timeout_cb (gpointer user_data)
++{
++  g_cancellable_cancel (user_data);
++  return G_SOURCE_REMOVE;
++}
++
++static gboolean
++revoke_sync (GoaProvider   *provider,
++             GoaObject     *object,
++             TokenState    *state,
++             GCancellable  *cancellable,
++             GError       **error)
++{
++  g_autoptr(AccountServer) account = account_server_new (object);
++  g_autoptr(GVariant) credentials = NULL;
++  g_autofree char *refresh_token = NULL;
++  g_autoptr(GError) lookup_error = NULL;
++
++  if (!can_revoke (account))
++    return TRUE;
++
++  credentials = goa_utils_lookup_credentials_sync (provider, object, cancellable, &lookup_error);
++  refresh_token = dup_refresh_token (state, credentials);
++  if (refresh_token == NULL)
++    {
++      if (credentials != NULL)
++        return TRUE;
++      g_propagate_error (error, g_steal_pointer (&lookup_error));
++      return FALSE;
++    }
++
++  return revoke_token (account, refresh_token, cancellable, error);
++}
++
++static void
++remove_account_thread (GTask        *task,
++                       gpointer      source_object,
++                       gpointer      task_data,
++                       GCancellable *cancellable)
++{
++  GoaObject *object = task_data;
++  TokenState *state = token_state_for (object);
++  g_autoptr(GError) error = NULL;
++
++  if (!token_state_begin_removal (state))
++    g_debug ("A refresh is under way and will revoke the sign-in of the removed mail account");
++  else if (!revoke_sync (source_object, object, state, cancellable, &error))
++    g_warning ("Revoking the sign-in of a removed mail account failed: %s", error->message);
++
++  g_task_return_boolean (task, TRUE);
++}
++
++static void
++remove_account (GoaProvider          *provider,
++                GoaObject            *object,
++                GCancellable         *cancellable,
++                GAsyncReadyCallback   callback,
++                gpointer              user_data)
++{
++  /* For the whole of it, the keyring too. @cancellable would add nothing
++   * to a wait this short.
++   */
++  g_autoptr(GCancellable) timeout = g_cancellable_new ();
++  g_autoptr(GTask) task = g_task_new (provider, timeout, callback, user_data);
++
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, remove_account);
++  g_task_set_task_data (task, g_object_ref (object), g_object_unref);
++  /* Harmless when the revocation is done before. */
++  g_timeout_add_seconds_full (G_PRIORITY_DEFAULT, REVOKE_TIMEOUT_SECONDS, revoke_timeout_cb,
++                              g_object_ref (timeout), g_object_unref);
++  g_task_run_in_thread (task, remove_account_thread);
++}
++
++static gboolean
++remove_account_finish (GoaProvider   *provider,
++                       GAsyncResult  *result,
++                       GError       **error)
++{
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++goa_mail_oauth_provider_init (GoaMailOAuthProvider *self)
++{
++}
++
++static void
++goa_mail_oauth_provider_class_init (GoaMailOAuthProviderClass *klass)
++{
++  GoaProviderClass *provider_class = GOA_PROVIDER_CLASS (klass);
++
++  provider_class->get_provider_type       = get_provider_type;
++  provider_class->get_provider_name       = get_provider_name;
++  provider_class->get_provider_group      = get_provider_group;
++  provider_class->get_provider_features   = get_provider_features;
++  provider_class->get_provider_icon       = get_provider_icon;
++  provider_class->build_object            = build_object;
++  provider_class->ensure_credentials_sync = ensure_credentials_sync;
++  provider_class->add_account             = add_account;
++  provider_class->refresh_account         = refresh_account;
++  provider_class->remove_account          = remove_account;
++  provider_class->remove_account_finish   = remove_account_finish;
++}
+diff --git a/src/goabackend/goamailoauthprovider.h b/src/goabackend/goamailoauthprovider.h
+new file mode 100644
+index 0000000..7dd3cb6
+--- /dev/null
++++ b/src/goabackend/goamailoauthprovider.h
+@@ -0,0 +1,26 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#if !defined (__GOA_BACKEND_INSIDE_GOA_BACKEND_H__) && !defined (GOA_BACKEND_COMPILATION)
++#error "Only <goabackend/goabackend.h> can be included directly."
++#endif
++
++#ifndef __GOA_MAIL_OAUTH_PROVIDER_H__
++#define __GOA_MAIL_OAUTH_PROVIDER_H__
++
++#include <glib-object.h>
++
++#include "goaprovider-priv.h"
++
++G_BEGIN_DECLS
++
++#define GOA_TYPE_MAIL_OAUTH_PROVIDER (goa_mail_oauth_provider_get_type ())
++G_DECLARE_FINAL_TYPE (GoaMailOAuthProvider, goa_mail_oauth_provider, GOA, MAIL_OAUTH_PROVIDER, GoaProvider);
++
++G_END_DECLS
++
++#endif /* __GOA_MAIL_OAUTH_PROVIDER_H__ */
+diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
+index 03f7109..6897a3d 100644
+--- a/src/goabackend/goamatrixauth.c
++++ b/src/goabackend/goamatrixauth.c
+@@ -217,8 +217,10 @@ set_oauth_error (GError     **error,
+   g_autofree char *description = object ? dup_string_member (object, "error_description") : NULL;
+   int domain_code = G_IO_ERROR_FAILED;
+ 
+-  /* invalid_grant is the one that means "sign in again". */
+-  if (g_strcmp0 (code, "invalid_grant") == 0 || status == 401)
++  /* These mean "sign in again": the grant is gone, or the server forgot the
++   * client, which it may say with a 400 instead of a 401.
++   */
++  if (g_strcmp0 (code, "invalid_grant") == 0 || g_strcmp0 (code, "invalid_client") == 0 || status == 401)
+     domain_code = G_IO_ERROR_PERMISSION_DENIED;
+ 
+   g_set_error (error, G_IO_ERROR, domain_code,
+diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
+index 79ed7c4..979fdc3 100644
+--- a/src/goabackend/goaprovider.c
++++ b/src/goabackend/goaprovider.c
+@@ -31,6 +31,10 @@
+ #include "goamsgraphprovider.h"
+ #include "goamatrixprovider.h"
+ 
++#ifdef GOA_MAIL_OAUTH_ENABLED
++#include "goamailoauthprovider.h"
++#endif
++
+ #ifdef GOA_FEDORA_ENABLED
+ #include "goafedoraprovider.h"
+ #endif
+@@ -1202,6 +1206,9 @@ static struct
+ #endif
+ #ifdef GOA_MATRIX_ENABLED
+   { GOA_MATRIX_NAME, goa_matrix_provider_get_type },
++#endif
++#ifdef GOA_MAIL_OAUTH_ENABLED
++  { GOA_MAIL_OAUTH_NAME, goa_mail_oauth_provider_get_type },
+ #endif
+   { NULL, NULL }
+ };
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index e0c0813..a1ae466 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -100,6 +100,10 @@ if enable_fedora or enable_kerberos
+   deps += [gcr_dep]
+ endif
+ 
++if enable_mail_oauth
++  libgoa_backend_sources += files('goamailoauth.c', 'goamailoauthprovider.c')
++endif
++
+ libgoa_backend = shared_library(
+   goa_backend_api_name,
+   libgoa_backend_sources,
+@@ -132,7 +136,7 @@ test_matrix_auth = executable(
+ test('matrix-auth', test_matrix_auth, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
+ # The mail provider's protocol half, against a fake authorization server.
+-# It joins libgoa_backend_sources together with the provider.
++# Built whether or not the provider is.
+ test_mail_oauth = executable(
+   'test-mail-oauth',
+   files('test-mail-oauth.c', 'goamailoauth.c', 'goamatrixauth.c'),
+diff --git a/src/goabackend/test-mail-oauth.c b/src/goabackend/test-mail-oauth.c
+index db1cdaa..b8715c5 100644
+--- a/src/goabackend/test-mail-oauth.c
++++ b/src/goabackend/test-mail-oauth.c
+@@ -42,6 +42,7 @@ typedef struct
+   const char   *granted_scope;
+   const char   *token_type;
+   const char   *redirect_path;      /* answer 307 here */
++  const char   *token_error;        /* the token endpoint's only answer */
+   IssMode       iss_mode;
+   gboolean      deny;
+   gboolean      forge_first;        /* a foreign response arrives first */
+@@ -54,10 +55,12 @@ typedef struct
+   char         *query_scope;
+   char         *query_prompt;
+   char         *query_login_hint;
++  char         *query_resources;    /* in order, separated by spaces */
+   char         *refresh_token;      /* the one valid now */
+   guint         serial;
+   guint         token_requests;
+   guint         redirected_requests;
++  guint         registrations;
+ } Fake;
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+@@ -131,6 +134,7 @@ handle_register (Fake              *fake,
+   g_autofree char *seen = NULL;
+   g_autofree char *response = NULL;
+ 
++  fake->registrations++;
+   g_assert_cmpstr (soup_message_headers_get_content_type (soup_server_message_get_request_headers (msg), NULL),
+                    ==, "application/json");
+   g_assert_cmpstr (json_object_get_string_member (request, "token_endpoint_auth_method"), ==, "none");
+@@ -152,6 +156,28 @@ handle_register (Fake              *fake,
+   respond_json (msg, 201, response);
+ }
+ 
++/* Every value of @name in a query or form, in order, separated by spaces.
++ * soup_form_decode() keeps only one.
++ */
++static char *
++all_values (const char *encoded,
++            const char *name)
++{
++  GString *values = g_string_new (NULL);
++  GUriParamsIter iter;
++  char *key, *value;
++
++  g_uri_params_iter_init (&iter, encoded, -1, "&", G_URI_PARAMS_WWW_FORM);
++  while (g_uri_params_iter_next (&iter, &key, &value, NULL))
++    {
++      if (g_str_equal (key, name))
++        g_string_append_printf (values, "%s%s", values->len > 0 ? " " : "", value);
++      g_free (key);
++      g_free (value);
++    }
++  return g_string_free (values, FALSE);
++}
++
+ static void
+ handle_authorize (Fake              *fake,
+                   SoupServerMessage *msg,
+@@ -175,6 +201,8 @@ handle_authorize (Fake              *fake,
+   fake->query_prompt = g_strdup (g_hash_table_lookup (query, "prompt"));
+   g_free (fake->query_login_hint);
+   fake->query_login_hint = g_strdup (g_hash_table_lookup (query, "login_hint"));
++  g_free (fake->query_resources);
++  fake->query_resources = all_values (g_uri_get_query (soup_server_message_get_uri (msg)), "resource");
+ 
+   location = g_string_new (fake->redirect_uri);
+   g_string_append_printf (location, "?%s&state=%s",
+@@ -243,6 +271,17 @@ handle_token (Fake              *fake,
+   g_autofree char *json = NULL;
+ 
+   fake->token_requests++;
++  /* Optional here (sections 6.1 and 6.3 of the draft): without it, the
++   * token is for every resource that was authorized.
++   */
++  g_assert_false (g_hash_table_contains (form, "resource"));
++  if (fake->token_error != NULL)
++    {
++      g_autofree char *refusal = g_strdup_printf ("{\"error\":\"%s\"}", fake->token_error);
++
++      respond_json (msg, 400, refusal);
++      return;
++    }
+   if (!grant_is_valid (fake, form))
+     {
+       respond_json (msg, 400, "{\"error\":\"invalid_grant\"}");
+@@ -411,6 +450,7 @@ fake_free (Fake *fake)
+   g_free (fake->query_scope);
+   g_free (fake->query_prompt);
+   g_free (fake->query_login_hint);
++  g_free (fake->query_resources);
+   g_free (fake->refresh_token);
+   g_free (fake);
+ }
+@@ -445,11 +485,13 @@ discover (Fake *fake)
+ }
+ 
+ static GoaMatrixTokens *
+-sign_in (Fake    *fake,
+-         GError **error)
++sign_in_with_hosts (Fake               *fake,
++                    const char * const *hosts,
++                    GError            **error)
+ {
+   g_autoptr(GoaMailOAuthServer) server = discover (fake);
+-  g_autoptr(GoaMailOAuthSignIn) flow = goa_mail_oauth_sign_in_new (server, "alice@example.org", NULL, error);
++  g_autoptr(GoaMailOAuthSignIn) flow = goa_mail_oauth_sign_in_new (server, hosts, "alice@example.org",
++                                                                     NULL, error);
+   g_autofree char *page = NULL;
+   gboolean good = !fake->deny && fake->iss_mode == ISS_RIGHT;
+ 
+@@ -475,6 +517,16 @@ sign_in (Fake    *fake,
+   return goa_mail_oauth_sign_in_finish (flow, 10, NULL, error);
+ }
+ 
++static GoaMatrixTokens *
++sign_in (Fake    *fake,
++         GError **error)
++{
++  /* The fake issuer is an IP address, so the mail hosts are the same one. */
++  const char *hosts[] = { "127.0.0.1", "127.0.0.1", NULL };
++
++  return sign_in_with_hosts (fake, hosts, error);
++}
++
+ static GoaMatrixTokens *
+ sign_in_ok (Fake *fake)
+ {
+@@ -746,6 +798,189 @@ test_https_issuer_needs_https_endpoints (void)
+   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+ }
+ 
++/* ---------------------------------------------------------------------------------------------------- */
++/* Resource servers (sections 5.2 and 7.1 of the draft) */
++
++static void
++test_host_from_input (void)
++{
++  struct { const char *input; const char *host; } valid[] = {
++    { "imap.example.org", "imap.example.org" },
++    { " IMAP.Example.ORG ", "imap.example.org" },
++    { "imap.b\303\274cher.org", "imap.xn--bcher-kva.org" },
++    { "IMAP.XN--BCHER-KVA.org", "imap.xn--bcher-kva.org" },
++    { "mail", "mail" },
++    { "localhost", "localhost" },
++    { "127.0.0.1", "127.0.0.1" },
++    { "::1", "::1" },
++    { "[2001:DB8:0::1]", "2001:db8::1" },
++  };
++  const char *invalid[] = {
++    NULL, "", " ", "https://imap.example.org", "imap.example.org/", "imap.example.org/inbox",
++    "alice@imap.example.org", "imap.example.org:993", "[::1]:993", "[imap.example.org]", "[::1",
++    "imap example.org", "imap.example.org?x", "imap.example.org#x", "imap%2eexample.org",
++    "imap..example.org", ".example.org", "example.org.", "-imap.example.org", "imap-.example.org",
++    "imap.example.org\nevil", "imap\\example.org", "1.2.3", "0x7f.1", "imap.example.org,evil.org",
++    "imap.\377.org", "fe80::1%eth0",
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (valid); i++)
++    {
++      g_autoptr(GError) error = NULL;
++      g_autofree char *host = goa_mail_oauth_host_from_input (valid[i].input, &error);
++
++      g_assert_no_error (error);
++      g_assert_cmpstr (host, ==, valid[i].host);
++    }
++  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      g_assert_null (goa_mail_oauth_host_from_input (invalid[i], &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++    }
++}
++
++static void
++test_resources (void)
++{
++  const struct {
++    const char *issuer;
++    const char *protected_resources;    /* NULL when absent */
++    const char *imap, *smtp;
++    const char *resources;              /* NULL when refused */
++  } cases[] = {
++    /* Listed: the entry itself is the value. */
++    { "https://auth.example.net", "[\"imap.example.org\",\"smtp.example.org\"]",
++      "imap.example.org", "smtp.example.org", "imap.example.org smtp.example.org" },
++    { "https://auth.example.net", "[\"https://dav.example.org\",7,null,\"Mail.B\303\274cher.org\"]",
++      "mail.xn--bcher-kva.org", "MAIL.b\303\274cher.org", "Mail.B\303\274cher.org" },
++    { "https://auth.example.net", "[\"192.0.2.1\"]", "192.0.2.1", "192.0.2.1", "192.0.2.1" },
++    /* Not listed, also when the domain is the issuer's. */
++    { "https://auth.example.org", "[\"imap.example.org\"]", "imap.example.org", "smtp.example.org", NULL },
++    { "https://auth.example.org", "[]", "imap.example.org", "imap.example.org", NULL },
++    { "https://auth.example.org", "\"imap.example.org\"", "imap.example.org", "imap.example.org", NULL },
++    { "https://auth.example.org", "null", "imap.example.org", "imap.example.org", NULL },
++    { "https://auth.example.org", "[\"example.org\",\"https://imap.example.org\",\"imap.example.org:993\"]",
++      "imap.example.org", "imap.example.org", NULL },
++    /* No list: the same registrable domain. */
++    { "https://auth.example.org", NULL, "imap.example.org", "smtp.example.org",
++      "imap.example.org smtp.example.org" },
++    { "https://Auth.Example.org/acme", NULL, "mail.example.org", "MAIL.example.org", "mail.example.org" },
++    { "https://example.co.uk", NULL, "mail.example.co.uk", "mail.example.co.uk", "mail.example.co.uk" },
++    { "https://auth.b\303\274cher.org", NULL, "mail.xn--bcher-kva.org", "mail.b\303\274cher.org",
++      "mail.xn--bcher-kva.org" },
++    { "https://auth.example.org", NULL, "imap.example.org", "smtp.example.net", NULL },
++    { "https://auth.example.org", NULL, "imap.evil-example.org", "imap.example.org", NULL },
++    { "https://auth.example.org", NULL, "auth.example.org.evil.net", "imap.example.org", NULL },
++    /* A public suffix is nobody's domain. */
++    { "https://auth.co.uk", NULL, "mail.co.uk", "mail.co.uk", NULL },
++    { "https://alice.github.io", NULL, "mallory.github.io", "mallory.github.io", NULL },
++    { "https://co.uk", NULL, "co.uk", "co.uk", NULL },
++    { "https://auth.corp.internal", NULL, "mail.corp.internal", "mail.corp.internal", NULL },
++    { "https://auth", NULL, "auth", "auth", NULL },
++    /* An address has no domain: only the same one will do. */
++    { "https://192.0.2.1", NULL, "192.0.2.1", "192.0.2.1", "192.0.2.1" },
++    { "https://192.0.2.1", NULL, "192.0.2.1", "192.0.2.2", NULL },
++    { "https://192.0.2.1", NULL, "mail.example.org", "192.0.2.1", NULL },
++    { "https://[2001:db8::1]", NULL, "2001:DB8::1", "[2001:db8:0::1]", "2001:db8::1" },
++    { "http://localhost:8080", NULL, "localhost", "localhost", "localhost" },
++    { "http://localhost:8080", NULL, "127.0.0.1", "localhost", NULL },
++    { "https://auth.example.org", NULL, "imap.example.org:993", "imap.example.org", NULL },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      Fake fake = { .override_member = cases[i].protected_resources != NULL ? "protected_resources" : NULL,
++                    .override_json = cases[i].protected_resources };
++      const char *hosts[] = { cases[i].imap, cases[i].smtp, NULL };
++      g_autoptr(JsonObject) metadata = build_metadata (&fake, cases[i].issuer, cases[i].issuer);
++      g_autoptr(GoaMailOAuthServer) server = NULL;
++      g_auto(GStrv) resources = NULL;
++      g_autofree char *joined = NULL;
++      g_autoptr(GError) error = NULL;
++
++      g_test_message ("%s %s: %s %s", cases[i].issuer, cases[i].protected_resources, hosts[0], hosts[1]);
++      server = goa_mail_oauth_server_new_from_metadata (cases[i].issuer, metadata, &error);
++      g_assert_no_error (error);
++
++      resources = goa_mail_oauth_server_dup_resources (server, hosts, &error);
++      if (cases[i].resources == NULL)
++        {
++          g_assert_null (resources);
++          g_assert_nonnull (error);
++          continue;
++        }
++      g_assert_no_error (error);
++      joined = g_strjoinv (" ", resources);
++      g_assert_cmpstr (joined, ==, cases[i].resources);
++    }
++}
++
++static void
++test_resources_are_sent (void)
++{
++  const char *two[] = { "imap.example.org", "SMTP.example.org", NULL };
++  const char *same[] = { "imap.example.org", "IMAP.example.org", NULL };
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GoaMatrixTokens) first = NULL;
++  g_autoptr(GoaMatrixTokens) second = NULL;
++
++  fake->override_member = "protected_resources";
++  fake->override_json = "[\"smtp.example.org\",\"imap.example.org\"]";
++  first = sign_in_with_hosts (fake, two, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (fake->query_resources, ==, "imap.example.org smtp.example.org");
++
++  second = sign_in_with_hosts (fake, same, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (fake->query_resources, ==, "imap.example.org");
++}
++
++/* A host the server has no say over ends the sign-in before the server or
++ * the browser hears of it.
++ */
++static void
++test_foreign_host_registers_nothing (void)
++{
++  const char *hosts[] = { "127.0.0.1", "smtp.example.org", NULL };
++  const char *none[] = { NULL };
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMailOAuthServer) server = discover (fake);
++  g_autoptr(GError) error = NULL;
++
++  g_assert_null (goa_mail_oauth_sign_in_new (server, hosts, NULL, NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++  g_assert_nonnull (strstr (error->message, "smtp.example.org"));
++  g_clear_error (&error);
++
++  g_assert_null (goa_mail_oauth_sign_in_new (server, none, NULL, NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++  g_assert_cmpuint (fake->registrations, ==, 0);
++}
++
++/* What a provider asks before it uses an endpoint from its own storage. */
++static void
++test_stored_endpoints (void)
++{
++  const struct { const char *issuer; const char *endpoint; gboolean safe; } cases[] = {
++    { "https://auth.example.org", "https://auth.example.org/token", TRUE },
++    { "https://auth.example.org", "http://auth.example.org/token", FALSE },
++    { "https://auth.example.org", "http://127.0.0.1:8080/token", FALSE },
++    { "http://127.0.0.1:8080", "http://127.0.0.1:8080/token", TRUE },
++    { "http://127.0.0.1:8080", "http://auth.example.org/token", FALSE },
++    { "http://auth.example.org", "https://auth.example.org/token", FALSE },
++    { "https://auth.example.org", "", FALSE },
++    { "https://auth.example.org", NULL, FALSE },
++    { NULL, "https://auth.example.org/token", FALSE },
++    { NULL, "http://127.0.0.1:8080/token", FALSE },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    g_assert_cmpint (goa_mail_oauth_endpoint_is_safe (cases[i].issuer, cases[i].endpoint), ==, cases[i].safe);
++}
++
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
+ static void
+@@ -827,6 +1062,26 @@ test_refresh_keeps_the_old_token (void)
+   g_assert_cmpstr (second->refresh_token, ==, "refresh-1");
+ }
+ 
++/* Section 4.5 of the draft: a client id the server no longer knows needs a
++ * new registration, so a new sign-in.
++ */
++static void
++test_refresh_with_a_forgotten_client (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMailOAuthServer) server = discover (fake);
++  g_autoptr(GError) error = NULL;
++
++  fake->token_error = "invalid_client";
++  g_assert_null (goa_mail_oauth_refresh (server, CLIENT_ID, "refresh-1", NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++  g_clear_error (&error);
++
++  fake->token_error = "temporarily_unavailable";
++  g_assert_null (goa_mail_oauth_refresh (server, CLIENT_ID, "refresh-1", NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_FAILED);
++}
++
+ static void
+ test_revoke (void)
+ {
+@@ -860,9 +1115,15 @@ main (int   argc,
+   g_test_add_func ("/mail-oauth/metadata/requirements", test_metadata_requirements);
+   g_test_add_func ("/mail-oauth/metadata/unsafe-endpoints", test_unsafe_endpoints);
+   g_test_add_func ("/mail-oauth/metadata/https-issuer", test_https_issuer_needs_https_endpoints);
++  g_test_add_func ("/mail-oauth/resources/host-from-input", test_host_from_input);
++  g_test_add_func ("/mail-oauth/resources/values", test_resources);
++  g_test_add_func ("/mail-oauth/resources/sent", test_resources_are_sent);
++  g_test_add_func ("/mail-oauth/resources/foreign-host", test_foreign_host_registers_nothing);
++  g_test_add_func ("/mail-oauth/stored-endpoints", test_stored_endpoints);
+   g_test_add_func ("/mail-oauth/redirects-are-not-followed", test_redirects_are_not_followed);
+   g_test_add_func ("/mail-oauth/refresh/rotates", test_refresh_rotates);
+   g_test_add_func ("/mail-oauth/refresh/keeps-the-old-token", test_refresh_keeps_the_old_token);
++  g_test_add_func ("/mail-oauth/refresh/forgotten-client", test_refresh_with_a_forgotten_client);
+   g_test_add_func ("/mail-oauth/revoke", test_revoke);
+ 
+   return g_test_run ();
+-- 
+2.56.1
+

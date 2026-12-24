@@ -27,19 +27,33 @@
 #   account is removed (#358). It needs 0003 and no other patch. Written
 #   here, not in the fork yet: add it to tuna/3.58 before the next export.
 # - 0011 adds the protocol half of an OAuth sign-in to mail servers that
-#   implement draft-ietf-mailmaint-oauth-public (#359). Only its test is
-#   built from it, so no provider appears; `just test-goa-providers` runs it.
-#   It needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
-# - 0012 lets a sandboxed app get credentials only for accounts with a
+#   implement draft-ietf-mailmaint-oauth-public (#359). 0013's provider uses
+#   it; here only its test is built. `just test-goa-providers` runs it. It
+#   needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
+# - 0012 adds a library that finds the Matrix, mail, calendar, contacts and
+#   Nextcloud services of one address (tuna-desktop
+#   docs/design/accounts-sso.md, #1692). Nothing calls it yet. Written here
+#   (#357): add it to the fork before the next export, or that drops it.
+# - 0013 adds the OAuth mail provider on top of 0011 (#359), behind the
+#   meson option mail_oauth. The option is off by default and stays off here,
+#   so the image has no such provider; `just test-goa-providers` turns it on
+#   for its goa-daemon test. evolution-data-server 3.62.2, which Ohio's
+#   gnome-build-meta builds, gives a provider type it does not know no
+#   sources at all: no calendar, no contacts and no Evolution mail account.
+#   Its GOA module has to learn mail_oauth before the option is of use there.
+#   Ohio's own until it lands in the fork, as 0010.
+# - 0014 lets a sandboxed app get credentials only for accounts with a
 #   feature it was granted, and refuses a caller it cannot identify (#361,
 #   tuna-desktop docs/design/accounts-sso.md). Host processes are unaffected.
 #   The grants are in /usr/share/goa-1.0/sandbox-grants.d; a file of the same
 #   name in /etc/goa-1.0/sandbox-grants.d replaces one. An app id proves
 #   nothing, so each grant has the key its publisher signs the Flatpak with
 #   (GPGKey, as in a .flatpakrepo), and gpgv checks it: update the grant when
-#   a publisher changes keys. `just test-goa-caller-filter` runs its tests. It starts here, as 0005 and 0007
-#   did: add it to tuna/3.58 before the next export. Drop it when apps use the
-#   accounts portal in place of --talk-name=org.gnome.OnlineAccounts.
+#   a publisher changes keys. `just test-goa-caller-filter` runs its tests,
+#   and `just test-goa-caller-filter-flatpak` runs the published Lifafa
+#   against it. It starts here, as 0005 and 0007 did: add it to tuna/3.58
+#   before the next export. Drop it when apps use the accounts portal in
+#   place of --talk-name=org.gnome.OnlineAccounts.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
@@ -62,6 +76,8 @@ sources:
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
 - gnome-build-meta.bst:sdk/gi-docgen.bst
+# GIO's TLS backend, for the fake https servers of 0012's test.
+- gnome-build-meta.bst:sdk/glib-networking.bst
 - gnome-build-meta.bst:sdk/gobject-introspection.bst
 - gnome-build-meta.bst:sdk/vala.bst
 - freedesktop-sdk.bst:components/docbook-xsl.bst
@@ -75,7 +91,7 @@ depends:
 - gnome-build-meta.bst:sdk/libsecret.bst
 - gnome-build-meta.bst:sdk/libsoup.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
-# gpgv, which goa-daemon runs (patch 0012).
+# gpgv, which goa-daemon runs (patch 0014).
 - freedesktop-sdk.bst:components/gnupg.bst
 - freedesktop-sdk.bst:components/keyutils.bst
 - freedesktop-sdk.bst:components/krb5.bst
@@ -86,3 +102,11 @@ variables:
   # default can't drop it silently (#116).
   meson-local: >-
     -Dkerberos=true
+
+config:
+  build-commands:
+    (>):
+    # The carried patches' own tests: fake servers on the loopback interface,
+    # no display or session bus.
+    - |
+      meson test -C %{build-dir} --no-rebuild --print-errorlogs discovery matrix-auth
