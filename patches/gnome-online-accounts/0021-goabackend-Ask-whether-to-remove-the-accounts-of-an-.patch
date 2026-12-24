@@ -1,0 +1,1615 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 18:00:00 +0000
+Subject: [PATCH] goabackend: Ask whether to remove the accounts of an
+ address together
+
+Removing an account that was added with others asks whether to remove only
+that one or all of them. Afterwards the dialog lists the accounts whose
+server did not confirm that the sign-in has ended, with a link to the page
+where a person can end it.
+
+test-address-dialog.py runs these dialogs, and those of the address
+provider, on a display, session bus and network of its own, against fake
+servers.
+
+Upstream-Status: Inappropriate [used only by the address provider, which is carried only in TunaOS]
+Exit: drop it together with that provider.
+
+Assisted-by: Claude Code
+---
+ src/daemon/meson.build             |  25 ++
+ src/daemon/test-address-dialog.c   | 382 ++++++++++++++++
+ src/daemon/test-address-dialog.py  | 679 +++++++++++++++++++++++++++++
+ src/daemon/test-address-network.c  | 238 ++++++++++
+ src/goabackend/goaproviderdialog.c | 203 ++++++++-
+ 5 files changed, 1521 insertions(+), 6 deletions(-)
+ create mode 100644 src/daemon/test-address-dialog.c
+ create mode 100644 src/daemon/test-address-dialog.py
+ create mode 100644 src/daemon/test-address-network.c
+
+diff --git a/src/daemon/meson.build b/src/daemon/meson.build
+index 5848b0b..4746db9 100644
+--- a/src/daemon/meson.build
++++ b/src/daemon/meson.build
+@@ -62,6 +62,31 @@ if enable_matrix and enable_owncloud and python3.found()
+   )
+ endif
+ 
++# The dialogs of goaaddressprovider.c, on a display and a network of their
++# own. Skipped likewise, and without Xvfb and openssl.
++if enable_matrix and enable_owncloud and enable_imap_smtp and enable_google and python3.found()
++  test_address_dialog = executable(
++    'test-address-dialog',
++    'test-address-dialog.c',
++    include_directories: common_incs,
++    dependencies: [gio_unix_dep, json_glib_dep, libadwaita_dep, libgoa_backend_dep],
++    c_args: cflags,
++  )
++  test_address_network = shared_module(
++    'test-address-network',
++    'test-address-network.c',
++    include_directories: common_incs,
++    dependencies: gio_dep,
++    override_options: ['b_lundef=true'],
++  )
++  test(
++    'address-dialog',
++    python3,
++    args: [files('test-address-dialog.py'), goa_daemon, test_address_dialog, test_address_network],
++    timeout: 600,
++  )
++endif
++
+ # The caller filter on a private bus, with a fake /proc. It needs dbus-daemon.
+ test_caller_filter = executable(
+   'test-caller-filter',
+diff --git a/src/daemon/test-address-dialog.c b/src/daemon/test-address-dialog.c
+new file mode 100644
+index 0000000..d910b4f
+--- /dev/null
++++ b/src/daemon/test-address-dialog.c
+@@ -0,0 +1,382 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * A window that opens libgoa-backend's own dialogs, as Settings does, and is
++ * told what to do on standard input by test-address-dialog.py. Each command
++ * is one line, and gets one line of JSON in answer:
++ *
++ *   add TYPE              Provider.add_account()
++ *   show PATH             Provider.show_account()
++ *   dump                  what the dialog on top shows
++ *   text TITLE<TAB>TEXT   types into the entry
++ *   switch TITLE          turns the switch
++ *   press LABEL           presses the button
++ *   back                  goes back a page
++ *   close                 closes the dialog on top
++ *   shot FILE             saves a picture of the window
++ *
++ * It only uses what is on the screen, and refuses what a person could not do.
++ */
++
++#include "config.h"
++
++#include <string.h>
++#include <unistd.h>
++
++#include <adwaita.h>
++#include <gio/gunixinputstream.h>
++#include <json-glib/json-glib.h>
++
++#include "goabackend/goabackend.h"
++
++static GtkWidget *window;
++static GoaClient *client;
++static char *result;          /* of the last add or show; NULL: not finished */
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++add_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GoaObject) object = goa_provider_add_account_finish (GOA_PROVIDER (source_object), res, &error);
++
++  g_free (result);
++  result = g_strdup (object != NULL ? g_dbus_object_get_object_path (G_DBUS_OBJECT (object)) : error->message);
++}
++
++static void
++show_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data)
++{
++  g_autoptr(GError) error = NULL;
++
++  goa_provider_show_account_finish (GOA_PROVIDER (source_object), res, &error);
++  g_free (result);
++  result = g_strdup (error != NULL ? error->message : "closed");
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static AdwDialog *
++top_dialog (void)
++{
++  return adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (window));
++}
++
++/* Without the underscore of a mnemonic. */
++static char *
++plain (const char *label)
++{
++  char **parts = g_strsplit (label != NULL ? label : "", "_", -1);
++  char *joined = g_strjoinv ("", parts);
++
++  g_strfreev (parts);
++  return joined;
++}
++
++typedef gboolean (*Visit) (GtkWidget *widget, gpointer user_data);
++
++/* Every widget that is on the screen, until one is what the visitor wants. */
++static GtkWidget *
++visit (GtkWidget *widget, Visit func, gpointer user_data)
++{
++  if (!gtk_widget_get_mapped (widget) || !gtk_widget_get_child_visible (widget))
++    return NULL;
++  if (func (widget, user_data))
++    return widget;
++  for (GtkWidget *child = gtk_widget_get_first_child (widget); child != NULL; child = gtk_widget_get_next_sibling (child))
++    {
++      GtkWidget *found = visit (child, func, user_data);
++
++      if (found != NULL)
++        return found;
++    }
++  return NULL;
++}
++
++static char *
++label_of (GtkWidget *widget)
++{
++  if (ADW_IS_PREFERENCES_ROW (widget))
++    return plain (adw_preferences_row_get_title (ADW_PREFERENCES_ROW (widget)));
++  if (GTK_IS_BUTTON (widget))
++    {
++      GtkWidget *child = gtk_button_get_child (GTK_BUTTON (widget));
++
++      if (gtk_button_get_label (GTK_BUTTON (widget)) != NULL)
++        return plain (gtk_button_get_label (GTK_BUTTON (widget)));
++      if (ADW_IS_BUTTON_CONTENT (child))
++        return plain (adw_button_content_get_label (ADW_BUTTON_CONTENT (child)));
++    }
++  return NULL;
++}
++
++typedef struct
++{
++  GType types[2];
++  const char *label;
++} Wanted;
++
++static gboolean
++is_wanted (GtkWidget *widget, gpointer user_data)
++{
++  Wanted *wanted = user_data;
++  g_autofree char *label = NULL;
++
++  if (!g_type_is_a (G_OBJECT_TYPE (widget), wanted->types[0]) && !g_type_is_a (G_OBJECT_TYPE (widget), wanted->types[1]))
++    return FALSE;
++  label = label_of (widget);
++  return g_strcmp0 (label, wanted->label) == 0;
++}
++
++static gboolean
++is_page (GtkWidget *widget, gpointer user_data)
++{
++  return ADW_IS_NAVIGATION_PAGE (widget);
++}
++
++static GtkWidget *
++find (GType first, GType second, const char *label)
++{
++  Wanted wanted = { { first, second }, label };
++  GtkWidget *dialog = GTK_WIDGET (top_dialog ());
++
++  return dialog != NULL ? visit (dialog, is_wanted, &wanted) : NULL;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++typedef struct
++{
++  JsonObject *buttons, *switches, *entries, *rows;
++  JsonArray *labels;
++} Dump;
++
++static gboolean
++dump_widget (GtkWidget *widget, gpointer user_data)
++{
++  Dump *dump = user_data;
++  g_autofree char *label = label_of (widget);
++  gboolean sensitive = gtk_widget_is_sensitive (widget);
++
++  if (ADW_IS_SWITCH_ROW (widget))
++    {
++      JsonObject *row = json_object_new ();
++
++      json_object_set_boolean_member (row, "active", adw_switch_row_get_active (ADW_SWITCH_ROW (widget)));
++      json_object_set_boolean_member (row, "sensitive", sensitive);
++      json_object_set_string_member (row, "subtitle", adw_action_row_get_subtitle (ADW_ACTION_ROW (widget)));
++      json_object_set_object_member (dump->switches, label, row);
++    }
++  else if (ADW_IS_ENTRY_ROW (widget))
++    {
++      JsonObject *row = json_object_new ();
++
++      json_object_set_string_member (row, "text", gtk_editable_get_text (GTK_EDITABLE (widget)));
++      json_object_set_boolean_member (row, "editable", gtk_editable_get_editable (GTK_EDITABLE (widget)) && sensitive);
++      json_object_set_object_member (dump->entries, label, row);
++    }
++  else if (ADW_IS_BUTTON_ROW (widget) || (GTK_IS_BUTTON (widget) && label != NULL))
++    json_object_set_boolean_member (dump->buttons, label, sensitive);
++  else if (ADW_IS_ACTION_ROW (widget))
++    json_object_set_string_member (dump->rows, label, adw_action_row_get_subtitle (ADW_ACTION_ROW (widget)));
++  else if (GTK_IS_LABEL (widget) && *gtk_label_get_text (GTK_LABEL (widget)) != '\0')
++    json_array_add_string_element (dump->labels, gtk_label_get_text (GTK_LABEL (widget)));
++  return FALSE;
++}
++
++static JsonNode *
++dump_dialog (void)
++{
++  AdwDialog *dialog = top_dialog ();
++  Dump dump = { json_object_new (), json_object_new (), json_object_new (), json_object_new (), json_array_new () };
++  JsonObject *object = json_object_new ();
++  JsonNode *node = json_node_new (JSON_NODE_OBJECT);
++
++  if (dialog != NULL)
++    {
++      visit (GTK_WIDGET (dialog), dump_widget, &dump);
++      json_object_set_string_member (object, "dialog", G_OBJECT_TYPE_NAME (dialog));
++      json_object_set_string_member (object, "title",
++                                     ADW_IS_ALERT_DIALOG (dialog) ? adw_alert_dialog_get_heading (ADW_ALERT_DIALOG (dialog))
++                                                                  : adw_dialog_get_title (dialog));
++    }
++  else
++    json_object_set_null_member (object, "dialog");
++  json_object_set_object_member (object, "buttons", dump.buttons);
++  json_object_set_object_member (object, "switches", dump.switches);
++  json_object_set_object_member (object, "entries", dump.entries);
++  json_object_set_object_member (object, "rows", dump.rows);
++  json_object_set_array_member (object, "labels", dump.labels);
++  if (result != NULL)
++    json_object_set_string_member (object, "result", result);
++  else
++    json_object_set_null_member (object, "result");
++  json_node_take_object (node, object);
++  return node;
++}
++
++static gboolean
++save_picture (const char *path)
++{
++  g_autoptr(GdkPaintable) paintable = gtk_widget_paintable_new (window);
++  g_autoptr(GtkSnapshot) snapshot = gtk_snapshot_new ();
++  g_autoptr(GskRenderNode) node = NULL;
++  g_autoptr(GdkTexture) texture = NULL;
++
++  gdk_paintable_snapshot (paintable, snapshot, gtk_widget_get_width (window), gtk_widget_get_height (window));
++  node = gtk_snapshot_free_to_node (g_steal_pointer (&snapshot));
++  if (node == NULL)
++    return FALSE;
++  texture = gsk_renderer_render_texture (gtk_native_get_renderer (GTK_NATIVE (window)), node, NULL);
++  return gdk_texture_save_to_png (texture, path);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static JsonNode *
++answer (gboolean done)
++{
++  JsonNode *node = json_node_new (JSON_NODE_VALUE);
++
++  json_node_set_boolean (node, done);
++  return node;
++}
++
++static JsonNode *
++run (const char *command, const char *argument)
++{
++  if (g_str_equal (command, "add"))
++    {
++      g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (argument);
++
++      g_clear_pointer (&result, g_free);
++      goa_provider_add_account (provider, client, window, NULL, add_account_cb, NULL);
++      return answer (TRUE);
++    }
++
++  if (g_str_equal (command, "show"))
++    {
++      g_autoptr(GDBusObject) object = g_dbus_object_manager_get_object (goa_client_get_object_manager (client), argument);
++      const char *type = goa_account_get_provider_type (goa_object_peek_account (GOA_OBJECT (object)));
++      g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (type);
++
++      g_clear_pointer (&result, g_free);
++      goa_provider_show_account (provider, client, GOA_OBJECT (object), window, NULL, show_account_cb, NULL);
++      return answer (TRUE);
++    }
++
++  if (g_str_equal (command, "text"))
++    {
++      g_auto(GStrv) parts = g_strsplit (argument, "\t", 2);
++      GtkWidget *entry = find (ADW_TYPE_ENTRY_ROW, ADW_TYPE_ENTRY_ROW, parts[0]);
++
++      if (entry == NULL || !gtk_widget_is_sensitive (entry) || !gtk_editable_get_editable (GTK_EDITABLE (entry)))
++        return answer (FALSE);
++      gtk_editable_set_text (GTK_EDITABLE (entry), parts[1]);
++      return answer (TRUE);
++    }
++
++  if (g_str_equal (command, "switch"))
++    {
++      GtkWidget *row = find (ADW_TYPE_SWITCH_ROW, ADW_TYPE_SWITCH_ROW, argument);
++
++      if (row == NULL || !gtk_widget_is_sensitive (row))
++        return answer (FALSE);
++      adw_switch_row_set_active (ADW_SWITCH_ROW (row), !adw_switch_row_get_active (ADW_SWITCH_ROW (row)));
++      return answer (TRUE);
++    }
++
++  if (g_str_equal (command, "press"))
++    {
++      GtkWidget *button = find (GTK_TYPE_BUTTON, ADW_TYPE_BUTTON_ROW, argument);
++
++      if (button == NULL || !gtk_widget_is_sensitive (button))
++        return answer (FALSE);
++      if (GTK_IS_BUTTON (button))
++        g_signal_emit_by_name (button, "clicked");
++      else
++        g_signal_emit_by_name (button, "activated");
++      return answer (TRUE);
++    }
++
++  if (g_str_equal (command, "back"))
++    {
++      GtkWidget *page = visit (GTK_WIDGET (top_dialog ()), is_page, NULL);
++
++      return answer (page != NULL && adw_navigation_page_get_can_pop (ADW_NAVIGATION_PAGE (page))
++                     && gtk_widget_activate_action (page, "navigation.pop", NULL));
++    }
++
++  if (g_str_equal (command, "close"))
++    return answer (adw_dialog_close (top_dialog ()));
++
++  if (g_str_equal (command, "shot"))
++    return answer (save_picture (argument));
++
++  if (g_str_equal (command, "dump"))
++    return dump_dialog ();
++
++  g_error ("Unknown command: %s", command);
++}
++
++static void
++read_line_cb (GObject *source_object, GAsyncResult *res, gpointer user_data)
++{
++  GDataInputStream *input = G_DATA_INPUT_STREAM (source_object);
++  g_autofree char *line = g_data_input_stream_read_line_finish_utf8 (input, res, NULL, NULL);
++  g_autofree char *reply = NULL;
++  g_autoptr(JsonNode) node = NULL;
++  char *space;
++
++  if (line == NULL)
++    {
++      g_application_quit (user_data);
++      return;
++    }
++
++  space = strchr (line, ' ');
++  if (space != NULL)
++    *space++ = '\0';
++  node = run (line, space != NULL ? space : "");
++  reply = json_to_string (node, FALSE);
++  g_print ("%s\n", reply);
++  g_data_input_stream_read_line_async (input, G_PRIORITY_LOW, NULL, read_line_cb, user_data);
++}
++
++static void
++on_activate (GtkApplication *application, gpointer user_data)
++{
++  g_autoptr(GInputStream) stdin_stream = g_unix_input_stream_new (STDIN_FILENO, FALSE);
++  g_autoptr(GDataInputStream) input = g_data_input_stream_new (stdin_stream);
++  g_autoptr(GError) error = NULL;
++
++  client = goa_client_new_sync (NULL, &error);
++  g_assert_no_error (error);
++  g_object_set (gtk_settings_get_default (), "gtk-enable-animations", FALSE, NULL);
++
++  window = g_object_new (ADW_TYPE_APPLICATION_WINDOW,
++                         "application", application,
++                         "title", "Online Accounts",
++                         "default-width", 640,
++                         "default-height", 760,
++                         "content", g_object_new (ADW_TYPE_STATUS_PAGE, "title", "Online Accounts", NULL),
++                         NULL);
++  gtk_window_present (GTK_WINDOW (window));
++  g_data_input_stream_read_line_async (input, G_PRIORITY_LOW, NULL, read_line_cb, application);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_autoptr(AdwApplication) application = adw_application_new (NULL, G_APPLICATION_NON_UNIQUE);
++
++  /* Standard output is for the answers. */
++  g_log_writer_default_set_use_stderr (TRUE);
++
++  g_signal_connect (application, "activate", G_CALLBACK (on_activate), NULL);
++  return g_application_run (G_APPLICATION (application), argc, argv);
++}
+diff --git a/src/daemon/test-address-dialog.py b/src/daemon/test-address-dialog.py
+new file mode 100644
+index 0000000..541425a
+--- /dev/null
++++ b/src/daemon/test-address-dialog.py
+@@ -0,0 +1,679 @@
++#!/usr/bin/env python3
++"""The dialogs for accounts that were added by one address.
++
++Runs goa-daemon and a window with libgoa-backend's own dialogs
++(test-address-dialog.c) on a private display, session bus and keyring. Both
++load test-address-network.c, so that all they reach is the proxy here, which
++plays every server and notes which were asked. A fake browser, the default
++application for https, signs in.
++
++Usage: test-address-dialog.py GOA_DAEMON DIALOG NETWORK_MODULE
++With GOA_TEST_SHOTS set to a directory, pictures of the dialogs are saved
++there. Exits with 77 (skipped) when a tool is not installed.
++"""
++
++import base64
++import configparser
++import http.server
++import json
++import os
++import re
++import select
++import shutil
++import ssl
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++import urllib.parse
++import urllib.request
++
++TOOLS = ("dbus-run-session", "gdbus", "gnome-keyring-daemon", "openssl", "Xvfb")
++BUS_NAME = "org.gnome.OnlineAccounts"
++MANAGER = "/org/gnome/OnlineAccounts/Manager"
++ADDRESS = "alice@example.org"
++USER_ID = "@alice:example.org"
++AUTH = "https://auth.example.org"
++MAIL_SCOPE = "urn:ietf:params:oauth:scope:mail"
++CHAT, MAIL, PASSWORD, NEXTCLOUD = "Chat (Matrix)", "Mail", "Mail, with a Password", "Nextcloud"
++NEXTCLOUD_ENTRY = "Nextcloud Address (Optional)"
++
++BROWSER = """#!/usr/bin/env python3
++import sys, urllib.request
++urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/browser", sys.argv[1].encode()), timeout=20)
++"""
++
++
++class FakeInternet(http.server.ThreadingHTTPServer):
++    """An HTTP proxy that is itself every server behind it."""
++
++    daemon_threads = True
++    block_on_close = False
++
++    def __init__(self, certificate):
++        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++        self.tls.load_cert_chain(certificate)
++        self.reset()
++        super().__init__(("127.0.0.1", 0), Handler)
++
++    def reset(self):
++        self.lock = threading.Lock()
++        self.pages = {}          # "host/path" -> a JSON object, bytes, (status, headers) or a function
++        self.contacted = []      # "host:port", in order
++        self.requests = []       # (method, "host/path"), in order
++        self.browsed = []        # the addresses that the browser was given
++        self.browser_signs_in = True
++        self.errors = []
++
++    def signed_in(self):
++        """What must not happen before the person has confirmed the servers."""
++        return self.browsed + [request for request in self.requests if request[0] != "GET"]
++
++    # The person, in the browser.
++    def browse(self, url):
++        self.browsed.append(url)
++        if not self.browser_signs_in:
++            return
++        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
++        if "redirect_uri" in query and "state" in query:
++            answer = {"code": "s3cret-code", "state": query["state"], "iss": AUTH}
++            threading.Thread(target=urllib.request.urlopen,
++                             args=(query["redirect_uri"] + "?" + urllib.parse.urlencode(answer),),
++                             daemon=True).start()
++
++    def device(self):
++        """The device that the Matrix sign-in asked for."""
++        for url in self.browsed:
++            scope = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query)).get("scope", "")
++            match = re.search(r"urn:matrix:(?:org\.matrix\.msc2967\.)?client:device:(\S+)", scope)
++            if match:
++                return match.group(1)
++        return None
++
++    # The servers of example.org.
++    def publish_auth(self):
++        endpoints = {f"{name}_endpoint": f"{AUTH}/{path}" for name, path in
++                     (("authorization", "authorize"), ("token", "token"), ("registration", "register"),
++                      ("revocation", "revoke"))}
++        self.metadata = {
++            "issuer": AUTH, **endpoints, "response_types_supported": ["code"],
++            "grant_types_supported": ["authorization_code", "refresh_token"],
++            "token_endpoint_auth_methods_supported": ["none"], "code_challenge_methods_supported": ["S256"],
++            "authorization_response_iss_parameter_supported": True, "scopes_supported": [MAIL_SCOPE],
++            "account_management_uri": f"{AUTH}/account"}
++        self.pages["auth.example.org/.well-known/oauth-authorization-server"] = self.metadata
++        self.pages["auth.example.org/register"] = {"client_id": "client-1"}
++        self.pages["auth.example.org/token"] = {
++            "access_token": "s3cret-access", "refresh_token": "s3cret-refresh", "token_type": "Bearer",
++            "expires_in": 3600}
++        self.pages["auth.example.org/revoke"] = {}
++
++    def publish_matrix(self):
++        self.publish_auth()
++        self.pages["example.org/.well-known/matrix/client"] = {
++            "m.homeserver": {"base_url": "https://matrix.example.org"}}
++        self.pages["matrix.example.org/_matrix/client/v1/auth_metadata"] = self.metadata
++        self.pages["matrix.example.org/_matrix/client/v3/account/whoami"] = \
++            lambda: {"user_id": USER_ID, "device_id": self.device()}
++
++    def publish_mail(self):
++        self.publish_auth()
++        server = ("<{0}Server type='{1}'><hostname>{1}.example.org</hostname><port>{2}</port>"
++                  "<socketType>SSL</socketType><username>%EMAILADDRESS%</username></{0}Server>")
++        self.pages["autoconfig.example.org/mail/config-v1.1.xml"] = (
++            "<clientConfig version='1.2'><emailProvider id='example.org'><domain>example.org</domain>"
++            + server.format("incoming", "imap", 993) + server.format("outgoing", "smtp", 465)
++            + "</emailProvider><oAuth2><issuer>auth.example.org</issuer></oAuth2></clientConfig>").encode()
++
++    def publish_nextcloud(self, document=True):
++        login = "https://cloud.example.org/login/v2"
++        if document:
++            self.pages["example.org/.well-known/tunaos/accounts"] = {
++                "version": 1, "services": {"nextcloud": {"url": "https://cloud.example.org"}}}
++        self.pages["cloud.example.org/index.php/login/v2"] = {
++            "login": f"{login}/flow", "poll": {"token": "s3cret-poll", "endpoint": f"{login}/poll"}}
++        self.pages["cloud.example.org/login/v2/poll"] = lambda: (
++            {"server": "https://cloud.example.org", "loginName": "alice", "appPassword": "s3cret-app"}
++            if f"{login}/flow" in self.browsed and self.browser_signs_in else (404, {}))
++        self.pages["cloud.example.org/ocs/v2.php/core/apppassword"] = {}
++
++
++class Handler(http.server.BaseHTTPRequestHandler):
++    protocol_version = "HTTP/1.1"
++    host = None
++
++    def do_CONNECT(self):
++        host, port = self.path.rsplit(":", 1)
++        self.server.contacted.append(self.path)
++        if port != "443":
++            self.send_error(502)
++            return
++        self.send_response(200)
++        self.end_headers()
++        self.wfile.flush()
++        try:
++            self.connection = self.server.tls.wrap_socket(self.connection, server_side=True)
++        except (ssl.SSLError, OSError):
++            self.close_connection = True
++            return
++        self.rfile = self.connection.makefile("rb")
++        self.wfile = self.connection.makefile("wb", 0)
++        self.host = host
++        self.close_connection = False
++
++    def answer(self):
++        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
++        if self.host is None:
++            if self.path == "/browser":
++                self.server.browse(body.decode())
++            self.reply(200, b"")
++            return
++        url = self.host + self.path.split("?")[0]
++        with self.server.lock:
++            self.server.requests.append((self.command, url))
++        page = self.server.pages.get(url, (404, {}))
++        if callable(page):
++            page = page()
++        if isinstance(page, tuple):
++            self.reply(page[0], b"{}", headers=page[1])
++        elif isinstance(page, bytes):
++            self.reply(200, page, "text/xml")
++        else:
++            self.reply(200, json.dumps(page).encode())
++
++    do_GET = do_POST = do_DELETE = do_OPTIONS = do_PROPFIND = answer
++
++    def reply(self, status, body, content_type="application/json", headers={}):
++        self.send_response(status)
++        self.send_header("Content-Type", content_type)
++        self.send_header("Content-Length", str(len(body)))
++        for name, value in headers.items():
++            self.send_header(name, value)
++        self.end_headers()
++        self.wfile.write(body)
++
++    def handle(self):
++        try:
++            super().handle()
++        except (ConnectionError, ssl.SSLError):
++            pass
++
++    def finish(self):
++        super().finish()
++        self.connection.close()
++
++    def log_message(self, *args):
++        pass
++
++
++def gdbus(path, method, *args):
++    return subprocess.run(
++        ["gdbus", "call", "--session", "--timeout", "25", "--dest", BUS_NAME,
++         "--object-path", path, "--method", f"{BUS_NAME}.{method}", *args],
++        capture_output=True, text=True)
++
++
++def read_config():
++    config = configparser.RawConfigParser()
++    config.optionxform = str
++    config.read(os.path.join(os.environ["XDG_CONFIG_HOME"], "goa-1.0", "accounts.conf"))
++    return {name.removeprefix("Account "): dict(config[name]) for name in config.sections()}
++
++
++class AddressDialogTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.internet = FakeInternet(os.path.join(os.environ["HOME"], "server.pem"))
++        threading.Thread(target=cls.internet.serve_forever, daemon=True).start()
++        browser = os.path.join(os.environ["HOME"], "browser")
++        with open(browser, "w") as f:
++            f.write(BROWSER % cls.internet.server_port)
++        os.chmod(browser, 0o755)
++        applications = os.path.join(os.environ["XDG_DATA_HOME"], "applications")
++        os.makedirs(applications, exist_ok=True)
++        with open(os.path.join(applications, "browser.desktop"), "w") as f:
++            f.write(f"[Desktop Entry]\nType=Application\nName=Browser\nExec={browser} %u\n"
++                    "MimeType=x-scheme-handler/https;\n")
++        with open(os.path.join(os.environ["XDG_CONFIG_HOME"], "mimeapps.list"), "w") as f:
++            f.write("[Default Applications]\nx-scheme-handler/https=browser.desktop\n")
++
++    def setUp(self):
++        self.internet.reset()
++        shutil.rmtree(os.path.join(os.environ["XDG_CONFIG_HOME"], "goa-1.0"), ignore_errors=True)
++        self.log = tempfile.TemporaryFile("w+")
++        self.addCleanup(self.log.close)
++        self.env = dict(
++            os.environ, G_MESSAGES_DEBUG="GoaBackend goa-daemon", GIO_USE_PROXY_RESOLVER="goa-test",
++            GIO_EXTRA_MODULES=os.path.dirname(MODULE), GSK_RENDERER="cairo",
++            GOA_TEST_PROXY=f"http://127.0.0.1:{self.internet.server_port}",
++            GOA_TEST_CA=os.path.join(os.environ["HOME"], "server.crt"),
++            GOA_TEST_MX="workspace.example.org=aspmx.l.google.com")
++        self.daemon = subprocess.Popen([DAEMON, "--replace"], env=self.env,
++                                       stdout=self.log, stderr=subprocess.STDOUT)
++        self.addCleanup(self.stop, self.daemon)
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20", BUS_NAME], check=True)
++        self.dialog = subprocess.Popen([DIALOG], env=self.env, text=True, stdin=subprocess.PIPE,
++                                       stdout=subprocess.PIPE, stderr=self.log)
++        self.addCleanup(self.stop, self.dialog)
++        self.addCleanup(self.dialog.stdout.close)
++        self.addCleanup(self.dialog.stdin.close)
++        self.has_oauth = "true" in gdbus(MANAGER, "Manager.IsSupportedProvider", "mail_oauth").stdout
++
++    def tearDown(self):
++        # In every test: no token, code or password in a log or the key file.
++        self.log.seek(0)
++        log = self.log.read()
++        self.assertNotIn("s3cret", log)
++        self.assertNotIn("s3cret", str(read_config()))
++        self.assertNotIn("CRITICAL", log)
++
++    @staticmethod
++    def stop(process):
++        process.terminate()
++        try:
++            process.wait(timeout=30)
++        except subprocess.TimeoutExpired:
++            process.kill()
++            process.wait()
++            raise
++
++    # The person.
++
++    def command(self, line):
++        self.dialog.stdin.write(line + "\n")
++        self.dialog.stdin.flush()
++        readable = select.select([self.dialog.stdout], [], [], 30)[0]
++        self.assertTrue(readable, f"the window does not respond to: {line}")
++        answer = self.dialog.stdout.readline()
++        self.assertNotEqual(answer, "", f"the window is gone after: {line}")
++        return json.loads(answer)
++
++    def do(self, line):
++        self.assertTrue(self.command(line), f"not possible: {line}: {self.command('dump')}")
++
++    def wait(self, condition, seconds=20):
++        """The dialog, once it is as the condition says."""
++        deadline = time.monotonic() + seconds
++        while True:
++            dump = self.command("dump")
++            if condition(dump):
++                return dump
++            self.assertLess(time.monotonic(), deadline, dump)
++            time.sleep(0.05)
++
++    def shot(self, name):
++        directory = os.environ.get("GOA_TEST_SHOTS")
++        if directory:
++            time.sleep(0.3)
++            self.command("shot " + os.path.join(directory, f"{name}-{'on' if self.has_oauth else 'off'}.png"))
++
++    def find_services(self, address=ADDRESS):
++        self.do("add address_group")
++        self.wait(lambda dump: "Find Services" in dump["buttons"])
++        self.do(f"text Address\t{address}")
++        self.do("press Find Services")
++        return self.wait(lambda dump: "Continue" in dump["buttons"])
++
++    def wait_for_page(self, status):
++        return self.wait(lambda dump: any(status in text for text in self.subtitles(dump).values()))
++
++    @staticmethod
++    def subtitles(dump):
++        return {title: row["subtitle"] for title, row in dump["switches"].items()} | dump["rows"]
++
++    def group_of(self, account_id):
++        config = read_config()[account_id]
++        return config.get("Group"), config.get("GroupAddress")
++
++    # ------------------------------------------------------------------
++
++    def test_first_page(self):
++        self.do("add address_group")
++        dump = self.wait(lambda dump: "Find Services" in dump["buttons"])
++        self.shot("1-empty")
++        self.assertEqual(dump["title"], "Add Accounts by Address")
++        self.assertFalse(dump["buttons"]["Find Services"])
++        for text, possible in (("alice", False), ("alice@", False), ("alice@example", False),
++                               ("@example.org", False), (ADDRESS, True)):
++            self.do(f"text Address\t{text}")
++            self.assertEqual(self.command("dump")["buttons"]["Find Services"], possible, text)
++        self.assertEqual(self.internet.contacted, [])
++        self.do("close")
++        self.wait(lambda dump: dump["result"] == "Dialog was dismissed")
++
++    def test_nothing_signs_in_before_the_servers_are_confirmed(self):
++        self.internet.publish_matrix()
++        self.internet.publish_mail()
++        self.internet.publish_nextcloud()
++        dump = self.find_services()
++        self.shot("2-found")
++        subtitles = self.subtitles(dump)
++        for title, hosts in ((CHAT, "matrix.example.org, auth.example.org"), (NEXTCLOUD, "cloud.example.org")):
++            self.assertTrue(dump["switches"][title]["active"])
++            self.assertTrue(subtitles[title].startswith(hosts), subtitles)
++        if self.has_oauth:
++            self.assertTrue(dump["switches"][MAIL]["active"])
++            self.assertTrue(subtitles[MAIL].startswith("auth.example.org, imap.example.org, smtp.example.org"))
++        else:
++            # Found, but a password is the person's own choice.
++            self.assertFalse(dump["switches"][PASSWORD]["active"])
++            self.assertIn("imap.example.org, smtp.example.org", subtitles[PASSWORD])
++            self.assertIn("not possible here", subtitles[PASSWORD])
++        self.assertNotIn(NEXTCLOUD_ENTRY, dump["entries"])
++        time.sleep(1)
++        self.assertEqual(self.internet.signed_in(), [])
++        self.assertEqual(self.internet.contacted.count("cloud.example.org:443"), 0)
++        self.do("close")
++        self.wait(lambda dump: dump["result"] is not None)
++        self.assertEqual(self.internet.signed_in(), [])
++        self.assertEqual(read_config(), {})
++
++    def add_everything(self):
++        self.internet.publish_matrix()
++        self.internet.publish_nextcloud()
++        if self.has_oauth:
++            self.internet.publish_mail()
++            self.internet.pages["auth.example.org/token"]["scope"] = MAIL_SCOPE
++        self.find_services()
++        self.do("press Continue")
++        path = self.wait(lambda dump: dump["result"] is not None, seconds=40)["result"]
++        self.assertTrue(path.startswith("/org/gnome/OnlineAccounts/Accounts/"), path)
++        self.wait(lambda dump: dump["dialog"] is None)
++
++    def test_group(self):
++        self.add_everything()
++        accounts = read_config()
++        types = ["mail_oauth", "matrix", "owncloud"] if self.has_oauth else ["matrix", "owncloud"]
++        self.assertEqual(sorted(config["Provider"] for config in accounts.values()), types)
++        groups = {self.group_of(account) for account in accounts}
++        self.assertEqual(len(groups), 1, groups)
++        group, address = groups.pop()
++        self.assertRegex(group, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
++        self.assertEqual(address, ADDRESS)
++        # Each has its own sign-in, with the address filled in.
++        self.assertEqual(len(self.internet.browsed), len(types))
++        self.assertIn(urllib.parse.quote("mxid:" + USER_ID), self.internet.browsed[0])
++
++        # Again, for the same address: nothing is left to add.
++        self.internet.browsed.clear()
++        dump = self.find_services("Alice@example.org")
++        self.shot("5-known")
++        self.assertEqual(dump["switches"], {})
++        for title in (CHAT, NEXTCLOUD):
++            self.assertIn("Already added", dump["rows"][title])
++        self.assertFalse(dump["buttons"]["Continue"])
++
++        # One is removed: only that one is offered, and joins the others.
++        nextcloud = next(name for name, config in accounts.items() if config["Provider"] == "owncloud")
++        self.assertEqual(gdbus(f"/org/gnome/OnlineAccounts/Accounts/{nextcloud}", "Account.Remove").returncode, 0)
++        self.do("back")
++        self.wait(lambda dump: dump["buttons"].get("Find Services"))
++        self.do("press Find Services")
++        dump = self.wait(lambda dump: "Continue" in dump["buttons"])
++        self.assertEqual(list(dump["switches"]), [NEXTCLOUD])
++        self.do("press Continue")
++        self.wait(lambda dump: dump["result"] is not None, seconds=40)
++        self.assertEqual(len(read_config()), len(types))
++        self.assertEqual({self.group_of(account) for account in read_config()}, {(group, ADDRESS)})
++
++    def test_member_that_fails(self):
++        self.internet.publish_matrix()
++        self.internet.publish_nextcloud()
++        self.internet.pages["auth.example.org/register"] = (500, {})
++        self.find_services()
++        self.do("press Continue")
++        # Its own dialog says why, and offers the same sign-in again.
++        self.wait(lambda dump: dump["buttons"].get("Try Again") and dump["title"] == "Matrix Account")
++        self.assertNotIn("Ignore", self.command("dump")["buttons"])
++        self.do("close")
++        dump = self.wait(lambda dump: "Try Again" in dump["buttons"] and CHAT in dump["switches"], seconds=40)
++        self.shot("3-failed")
++        self.assertIn("Not added", dump["switches"][CHAT]["subtitle"])
++        self.assertIn("Added", dump["switches"][NEXTCLOUD]["subtitle"])
++        self.assertFalse(dump["switches"][NEXTCLOUD]["sensitive"])
++        self.assertEqual([config["Provider"] for config in read_config().values()], ["owncloud"])
++        self.assertEqual(dump["entries"], {})     # and nowhere a field for a password
++
++        self.internet.publish_auth()
++        self.do("press Try Again")
++        self.wait(lambda dump: dump["result"] is not None)
++        self.assertEqual(sorted(config["Provider"] for config in read_config().values()), ["matrix", "owncloud"])
++        self.assertEqual(len({self.group_of(account) for account in read_config()}), 1)
++
++    def test_member_that_is_dismissed(self):
++        self.internet.publish_matrix()
++        self.internet.browser_signs_in = False
++        self.find_services()
++        self.do("press Continue")
++        self.wait(lambda dump: dump["title"] == "Matrix Account" and self.internet.browsed)
++        self.do("close")
++        dump = self.wait_for_page("Not added")
++        self.assertEqual(read_config(), {})
++        self.do("close")
++        self.wait(lambda dump: dump["result"] == "Dialog was dismissed")
++        self.assertEqual(read_config(), {})
++
++    def test_servers_that_change_after_they_were_confirmed(self):
++        self.internet.publish_matrix()
++        self.internet.publish_nextcloud()
++        self.find_services()
++        evil = dict(self.internet.metadata, registration_endpoint="https://evil.example.org/register")
++        self.internet.pages["matrix.example.org/_matrix/client/v1/auth_metadata"] = evil
++        self.internet.pages["cloud.example.org/index.php/login/v2"] = {
++            "login": "https://evil.example.org/login", "poll": {"token": "s3cret-poll", "endpoint": "https://cloud.example.org/poll"}}
++        self.do("press Continue")
++        for title in ("Matrix Account", "Nextcloud Account"):
++            dump = self.wait(lambda dump: dump["title"] == title and dump["buttons"].get("Try Again"))
++            self.assertIn("evil.example.org", str(dump["labels"]))
++            self.do("close")
++        self.wait_for_page("Not added")
++        self.assertNotIn("evil.example.org:443", self.internet.contacted)
++        self.assertEqual(self.internet.browsed, [])
++        self.assertEqual(read_config(), {})
++
++    def test_redirect_is_not_followed(self):
++        self.internet.publish_matrix()
++        self.internet.publish_nextcloud()
++        self.find_services()
++        for page in ("auth.example.org/register", "cloud.example.org/index.php/login/v2"):
++            self.internet.pages[page] = (307, {"Location": "https://evil.example.org/"})
++        self.do("press Continue")
++        for title in ("Matrix Account", "Nextcloud Account"):
++            self.wait(lambda dump: dump["title"] == title and dump["buttons"].get("Try Again"))
++            self.do("close")
++        self.wait_for_page("Not added")
++        self.assertNotIn("evil.example.org:443", self.internet.contacted)
++        self.assertEqual(self.internet.browsed, [])
++
++    def test_nextcloud_that_sends_the_account_elsewhere(self):
++        self.internet.publish_nextcloud()
++        self.internet.pages["cloud.example.org/login/v2/poll"] = {
++            "server": "https://evil.example.org", "loginName": "alice", "appPassword": "s3cret-app"}
++        self.find_services()
++        self.do("press Continue")
++        dump = self.wait(lambda dump: "Not added" in self.subtitles(dump).get(NEXTCLOUD, ""), seconds=40)
++        self.assertIn("evil.example.org", self.subtitles(dump)[NEXTCLOUD])
++        self.assertNotIn("evil.example.org:443", self.internet.contacted)
++        self.assertEqual(read_config(), {})
++
++    def test_typed_nextcloud(self):
++        self.internet.publish_matrix()
++        self.internet.publish_nextcloud(document=False)
++        dump = self.find_services()
++        self.assertIn(NEXTCLOUD_ENTRY, dump["entries"])
++        self.do(f"switch {CHAT}")
++        self.assertFalse(self.command("dump")["buttons"]["Continue"])
++        for wrong in ("http://cloud.example.org", "https://alice@cloud.example.org"):
++            self.do(f"text {NEXTCLOUD_ENTRY}\t{wrong}")
++            self.do("press Continue")
++            self.wait(lambda dump: any("is not the secure" in label for label in dump["labels"]))
++            self.assertEqual(self.internet.signed_in(), [])
++        self.do(f"text {NEXTCLOUD_ENTRY}\tcloud.example.org")
++        self.do("press Continue")
++        self.wait(lambda dump: dump["result"] is not None, seconds=40)
++        self.assertEqual([config["Provider"] for config in read_config().values()], ["owncloud"])
++
++    def test_nothing_is_found(self):
++        dump = self.find_services()
++        self.assertTrue(any("No services were found" in label for label in dump["labels"]), dump)
++        self.assertFalse(dump["buttons"]["Continue"])
++        self.do("back")
++        self.wait(lambda dump: dump["buttons"].get("Find Services"))
++
++    def test_mail_with_a_password_is_a_choice(self):
++        if self.has_oauth:
++            self.skipTest("this build signs in to the mail with OAuth")
++        self.internet.publish_mail()
++        dump = self.find_services()
++        self.shot("2-mail-only")
++        self.assertFalse(dump["buttons"]["Continue"])
++        self.do(f"switch {PASSWORD}")
++        self.do("press Continue")
++        dump = self.wait(lambda dump: "IMAP" in (dump["title"] or "") and dump["entries"])
++        self.shot("4-password")
++        entries = dump["entries"]
++        self.assertIn({"text": ADDRESS, "editable": False}, entries.values())
++        for host in ("imap.example.org", "smtp.example.org"):
++            self.assertIn({"text": host, "editable": False}, entries.values(), entries)
++        # Only waiting for the password; no lookup of its own.
++        self.assertFalse([name for name in self.internet.contacted if name.endswith((":993", ":465"))])
++        self.do("close")
++        self.wait_for_page("Not added")
++
++    def test_mail_oauth_that_fails_is_not_a_password(self):
++        if not self.has_oauth:
++            self.skipTest("this build has no OAuth mail")
++        self.internet.publish_mail()
++        self.internet.pages["auth.example.org/token"] = (400, {})
++        self.find_services()
++        self.do("press Continue")
++        self.wait(lambda dump: dump["buttons"].get("Try Again") and MAIL not in dump["switches"])
++        self.do("close")
++        dump = self.wait_for_page("Not added")
++        self.assertEqual(list(dump["switches"]), [MAIL])
++        self.assertEqual(read_config(), {})
++
++    def test_google_address(self):
++        dump = self.find_services("alice@gmail.com")
++        self.assertEqual(self.internet.contacted, [])
++        self.assertEqual(list(dump["switches"]), ["Google"])
++        self.assertIn("accounts.google.com", dump["switches"]["Google"]["subtitle"])
++        self.do("press Continue")
++        self.wait(lambda dump: dump["title"] == "Google Account" and dump["buttons"])
++        self.assertEqual(self.internet.browsed, [])
++        self.do("press Sign In…")
++        self.wait(lambda dump: self.internet.browsed)
++        url = urllib.parse.urlsplit(self.internet.browsed[0])
++        self.assertEqual(url.hostname, "accounts.google.com")
++        self.assertEqual(dict(urllib.parse.parse_qsl(url.query))["login_hint"], "alice@gmail.com")
++
++    def test_google_mail_server(self):
++        dump = self.find_services("alice@workspace.example.org")
++        self.assertEqual(list(dump["switches"]), ["Google"])
++
++    # ------------------------------------------------------------------
++    # Removal
++
++    def open_remove_question(self):
++        account = next(name for name, config in read_config().items() if config["Provider"] == "matrix")
++        self.do(f"show /org/gnome/OnlineAccounts/Accounts/{account}")
++        self.wait(lambda dump: "Remove…" in dump["buttons"])
++        self.do("press Remove…")
++        return self.wait(lambda dump: dump["dialog"] == "AdwAlertDialog" and dump["buttons"])
++
++    def test_remove_all(self):
++        self.add_everything()
++        dump = self.open_remove_question()
++        self.shot("6-remove")
++        count = 3 if self.has_oauth else 2
++        self.assertEqual(dump["title"], f"Remove All {count} Accounts for {ADDRESS}?")
++        self.assertTrue(any(text.startswith(f"Matrix ({USER_ID}) was added together") for text in dump["labels"]), dump)
++        self.assertEqual(set(dump["buttons"]), {"Cancel", "Remove Only This One", "Remove All"})
++        self.do("press Cancel")
++        self.wait(lambda dump: dump["dialog"] == "GoaProviderDialog")
++        self.assertEqual(len(read_config()), count)
++        self.do("press Remove…")
++        self.wait(lambda dump: dump["dialog"] == "AdwAlertDialog" and dump["buttons"])
++        self.do("press Remove All")
++        self.wait(lambda dump: dump["dialog"] is None)
++        self.assertEqual(read_config(), {})
++        self.assertIn(("POST", "auth.example.org/revoke"), self.internet.requests)
++        self.assertIn(("DELETE", "cloud.example.org/ocs/v2.php/core/apppassword"), self.internet.requests)
++
++    def test_remove_one_whose_server_fails(self):
++        self.add_everything()
++        self.internet.pages["auth.example.org/revoke"] = (503, {})
++        self.open_remove_question()
++        self.do("press Remove Only This One")
++        dump = self.wait(lambda dump: dump["title"] == "Sign-In Not Ended" and dump["buttons"])
++        self.shot("7-not-revoked")
++        self.assertIn(USER_ID, str(dump["labels"]))
++        self.assertIn(f"{AUTH}/account", dump["buttons"])
++        self.assertNotIn("matrix", [config["Provider"] for config in read_config().values()])
++        self.assertNotIn(("DELETE", "cloud.example.org/ocs/v2.php/core/apppassword"), self.internet.requests)
++        self.do("press Close")
++        self.wait(lambda dump: dump["dialog"] is None)
++
++
++def make_certificate(home):
++    """For example.org and what is under it, and trusted by nobody else."""
++    crt, pem = os.path.join(home, "server.crt"), os.path.join(home, "server.pem")
++    subprocess.run(
++        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=example.org",
++         "-addext", "subjectAltName=DNS:example.org,DNS:*.example.org", "-keyout", pem, "-out", crt],
++        check=True, capture_output=True)
++    with open(pem, "a") as f, open(crt) as g:
++        f.write(g.read())
++
++
++def run_in_private_session():
++    missing = [tool for tool in TOOLS if shutil.which(tool) is None]
++    if missing:
++        print("SKIP: not installed: " + ", ".join(missing))
++        return 77
++    with tempfile.TemporaryDirectory(prefix="goa-test-") as home:
++        env = dict(os.environ, GOA_TEST_PRIVATE_SESSION="1", HOME=home, GDK_BACKEND="x11",
++                   GTK_A11Y="none", LANGUAGE="C", GSETTINGS_BACKEND="memory")
++        for name in ("CONFIG", "DATA", "CACHE", "STATE"):
++            env[f"XDG_{name}_HOME"] = os.path.join(home, name.lower())
++            os.mkdir(env[f"XDG_{name}_HOME"])
++        env["XDG_RUNTIME_DIR"] = os.path.join(home, "runtime")
++        os.mkdir(env["XDG_RUNTIME_DIR"], 0o700)
++        env.pop("WAYLAND_DISPLAY", None)
++        make_certificate(home)
++
++        # Xvfb picks a free display number. Without -noreset it starts over when
++        # its last client leaves, and may never answer one that comes meanwhile.
++        read_end, write_end = os.pipe()
++        display = subprocess.Popen(["Xvfb", "-displayfd", str(write_end), "-screen", "0", "1024x900x24", "-noreset",
++                                    "-nolisten", "tcp"], pass_fds=[write_end], stderr=subprocess.DEVNULL)
++        os.close(write_end)
++        try:
++            with os.fdopen(read_end) as f:
++                env["DISPLAY"] = ":" + f.readline().strip()
++            return subprocess.run(["dbus-run-session", "--", sys.executable, __file__, *ARGUMENTS], env=env).returncode
++        finally:
++            display.terminate()
++            display.wait()
++
++
++if __name__ == "__main__":
++    ARGUMENTS = [os.path.abspath(argument) for argument in sys.argv[1:4]] + sys.argv[4:]
++    DAEMON, DIALOG, MODULE = ARGUMENTS[:3]
++    del sys.argv[1:4]
++    if "GOA_TEST_PRIVATE_SESSION" not in os.environ:
++        sys.exit(run_in_private_session())
++    keyring = subprocess.Popen(
++        ["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"],
++        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
++    keyring.stdin.write(b"test")
++    keyring.stdin.close()
++    try:
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20",
++                        "org.freedesktop.secrets"], check=True)
++        unittest.main(verbosity=2)
++    finally:
++        keyring.terminate()
++        keyring.wait()
+diff --git a/src/daemon/test-address-network.c b/src/daemon/test-address-network.c
+new file mode 100644
+index 0000000..07e824b
+--- /dev/null
++++ b/src/daemon/test-address-network.c
+@@ -0,0 +1,238 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * A GIO module for test-address-dialog.py, never installed. A process that
++ * loads it (GIO_EXTRA_MODULES) reaches nothing but the test:
++ *
++ * - every connection, except to this computer, goes through the HTTP proxy
++ *   in GOA_TEST_PROXY, which plays all servers and notes which were asked;
++ * - the only certificate that is trusted is the one in GOA_TEST_CA;
++ * - DNS knows the MX records in GOA_TEST_MX ("domain=host domain=host"), and
++ *   no other name.
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include <gio/gio.h>
++#include <gio/giomodule.h>
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++#define TEST_TYPE_RESOLVER (test_resolver_get_type ())
++G_DECLARE_FINAL_TYPE (TestResolver, test_resolver, TEST, RESOLVER, GResolver)
++
++struct _TestResolver
++{
++  GResolver parent_instance;
++};
++
++G_DEFINE_FINAL_TYPE (TestResolver, test_resolver, G_TYPE_RESOLVER)
++
++static void
++set_not_found (const char  *name,
++               GError     **error)
++{
++  g_set_error (error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND, "No such name: %s", name);
++}
++
++static GList *
++lookup_service (GResolver *resolver, const char *rrname, GCancellable *cancellable, GError **error)
++{
++  set_not_found (rrname, error);
++  return NULL;
++}
++
++static GList *
++lookup_records (GResolver *resolver, const char *rrname, GResolverRecordType type, GCancellable *cancellable, GError **error)
++{
++  const char *known = g_getenv ("GOA_TEST_MX");
++  g_auto(GStrv) records = g_strsplit (known != NULL ? known : "", " ", -1);
++
++  for (gsize i = 0; type == G_RESOLVER_RECORD_MX && records[i] != NULL; i++)
++    {
++      g_auto(GStrv) record = g_strsplit (records[i], "=", 2);
++
++      if (g_strcmp0 (record[0], rrname) == 0)
++        return g_list_append (NULL, g_variant_ref_sink (g_variant_new ("(qs)", 10, record[1])));
++    }
++  set_not_found (rrname, error);
++  return NULL;
++}
++
++static GList *
++lookup_by_name (GResolver *resolver, const char *hostname, GCancellable *cancellable, GError **error)
++{
++  set_not_found (hostname, error);
++  return NULL;
++}
++
++static GList *
++lookup_by_name_with_flags (GResolver *resolver, const char *hostname, GResolverNameLookupFlags flags,
++                           GCancellable *cancellable, GError **error)
++{
++  set_not_found (hostname, error);
++  return NULL;
++}
++
++static void
++lookup_by_name_with_flags_async (GResolver *resolver, const char *hostname, GResolverNameLookupFlags flags,
++                                 GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
++{
++  g_task_report_new_error (resolver, callback, user_data, lookup_by_name_with_flags_async,
++                           G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND, "No such name: %s", hostname);
++}
++
++static void
++lookup_by_name_async (GResolver *resolver, const char *hostname,
++                      GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
++{
++  lookup_by_name_with_flags_async (resolver, hostname, 0, cancellable, callback, user_data);
++}
++
++static GList *
++lookup_by_name_finish (GResolver *resolver, GAsyncResult *result, GError **error)
++{
++  return g_task_propagate_pointer (G_TASK (result), error);
++}
++
++static void
++test_resolver_init (TestResolver *self)
++{
++}
++
++static void
++test_resolver_class_init (TestResolverClass *klass)
++{
++  GResolverClass *resolver_class = G_RESOLVER_CLASS (klass);
++
++  resolver_class->lookup_service = lookup_service;
++  resolver_class->lookup_records = lookup_records;
++  resolver_class->lookup_by_name = lookup_by_name;
++  resolver_class->lookup_by_name_async = lookup_by_name_async;
++  resolver_class->lookup_by_name_finish = lookup_by_name_finish;
++  resolver_class->lookup_by_name_with_flags = lookup_by_name_with_flags;
++  resolver_class->lookup_by_name_with_flags_async = lookup_by_name_with_flags_async;
++  resolver_class->lookup_by_name_with_flags_finish = lookup_by_name_finish;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++typedef struct
++{
++  GObject parent_instance;
++} TestProxyResolver;
++
++typedef struct
++{
++  GObjectClass parent_class;
++} TestProxyResolverClass;
++
++GType test_proxy_resolver_get_type (void);
++static void test_proxy_resolver_iface_init (GProxyResolverInterface *iface);
++
++G_DEFINE_DYNAMIC_TYPE_EXTENDED (TestProxyResolver, test_proxy_resolver, G_TYPE_OBJECT, 0,
++                                G_IMPLEMENT_INTERFACE_DYNAMIC (G_TYPE_PROXY_RESOLVER, test_proxy_resolver_iface_init))
++
++static char **
++proxy_lookup (GProxyResolver *resolver, const char *uri, GCancellable *cancellable, GError **error)
++{
++  static gsize trusted;
++  g_autoptr(GUri) parsed = g_uri_parse (uri, G_URI_FLAGS_NONE, NULL);
++  const char *direct[] = { "direct://", NULL };
++  const char *proxy[] = { g_getenv ("GOA_TEST_PROXY"), NULL };
++
++  /* Too early for it while the modules are loaded. */
++  if (g_once_init_enter (&trusted))
++    {
++      g_autoptr(GError) local_error = NULL;
++      g_autoptr(GTlsDatabase) database = g_tls_file_database_new (g_getenv ("GOA_TEST_CA"), &local_error);
++
++      if (database == NULL)
++        g_error ("%s", local_error->message);
++      g_tls_backend_set_default_database (g_tls_backend_get_default (), database);
++      g_once_init_leave (&trusted, 1);
++    }
++
++  if (parsed != NULL && g_strcmp0 (g_uri_get_host (parsed), "127.0.0.1") == 0)
++    return g_strdupv ((char **) direct);
++  return g_strdupv ((char **) proxy);
++}
++
++static void
++proxy_lookup_async (GProxyResolver *resolver, const char *uri, GCancellable *cancellable,
++                    GAsyncReadyCallback callback, gpointer user_data)
++{
++  g_autoptr(GTask) task = g_task_new (resolver, cancellable, callback, user_data);
++
++  g_task_return_pointer (task, proxy_lookup (resolver, uri, NULL, NULL), (GDestroyNotify) g_strfreev);
++}
++
++static char **
++proxy_lookup_finish (GProxyResolver *resolver, GAsyncResult *result, GError **error)
++{
++  return g_task_propagate_pointer (G_TASK (result), error);
++}
++
++static gboolean
++proxy_is_supported (GProxyResolver *resolver)
++{
++  return TRUE;
++}
++
++static void
++test_proxy_resolver_iface_init (GProxyResolverInterface *iface)
++{
++  iface->is_supported = proxy_is_supported;
++  iface->lookup = proxy_lookup;
++  iface->lookup_async = proxy_lookup_async;
++  iface->lookup_finish = proxy_lookup_finish;
++}
++
++static void
++test_proxy_resolver_init (TestProxyResolver *self)
++{
++}
++
++static void
++test_proxy_resolver_class_init (TestProxyResolverClass *klass)
++{
++}
++
++static void
++test_proxy_resolver_class_finalize (TestProxyResolverClass *klass)
++{
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++void
++g_io_module_load (GIOModule *module)
++{
++  g_autoptr(GResolver) resolver = NULL;
++
++  g_type_module_use (G_TYPE_MODULE (module));
++  test_proxy_resolver_register_type (G_TYPE_MODULE (module));
++  g_io_extension_point_implement (G_PROXY_RESOLVER_EXTENSION_POINT_NAME, test_proxy_resolver_get_type (),
++                                  "goa-test", 1000);
++
++  resolver = g_object_new (TEST_TYPE_RESOLVER, NULL);
++  g_resolver_set_default (resolver);
++}
++
++void
++g_io_module_unload (GIOModule *module)
++{
++}
++
++char **
++g_io_module_query (void)
++{
++  const char *points[] = { G_PROXY_RESOLVER_EXTENSION_POINT_NAME, NULL };
++
++  return g_strdupv ((char **) points);
++}
+diff --git a/src/goabackend/goaproviderdialog.c b/src/goabackend/goaproviderdialog.c
+index 8a5ae1a..7fcc454 100644
+--- a/src/goabackend/goaproviderdialog.c
++++ b/src/goabackend/goaproviderdialog.c
+@@ -598,6 +598,163 @@ goa_account_call_remove_cb (GoaAccount   *account,
+   adw_dialog_force_close (ADW_DIALOG (self));
+ }
+ 
++/* ---------------------------------------------------------------------------------------------------- */
++/* Accounts that were added together */
++
++/* What can still be said about an account when it is gone. */
++typedef struct
++{
++  char *id;
++  char *name;
++  char *url;     /* nullable: the page of its server that lists sign-ins */
++} RemovedAccount;
++
++static void
++removed_account_free (RemovedAccount *account)
++{
++  g_free (account->id);
++  g_free (account->name);
++  g_free (account->url);
++  g_free (account);
++}
++
++static char *
++dup_sign_ins_url (GoaObject *object)
++{
++  GoaMatrix *matrix = goa_object_peek_matrix (object);
++  const char *type = goa_account_get_provider_type (goa_object_peek_account (object));
++  g_autofree char *url = NULL;
++  g_autoptr(GUri) uri = NULL;
++
++  if (matrix != NULL)
++    url = goa_matrix_dup_account_management_url (matrix);
++  else if (g_strcmp0 (type, GOA_OWNCLOUD_NAME) == 0)
++    {
++      g_autofree char *webdav = goa_util_lookup_keyfile_string (object, "Uri");
++
++      if (webdav != NULL && g_str_has_suffix (webdav, "/remote.php/webdav"))
++        url = g_strdup_printf ("%.*s/settings/user/security",
++                               (int) (strlen (webdav) - strlen ("/remote.php/webdav")), webdav);
++    }
++
++  uri = url != NULL ? g_uri_parse (url, G_URI_FLAGS_ENCODED, NULL) : NULL;
++  if (uri == NULL || g_ascii_strcasecmp (g_uri_get_scheme (uri), "https") != 0
++      || g_uri_get_host (uri) == NULL || *g_uri_get_host (uri) == '\0')
++    return NULL;
++  return g_steal_pointer (&url);
++}
++
++/* The accounts of the group of @self->object, that one first. Empty if it
++ * has no group.
++ */
++static GPtrArray *
++get_group_members (GoaProviderDialog *self)
++{
++  g_autolist(GoaObject) accounts = goa_client_get_accounts (self->client);
++  GPtrArray *members = g_ptr_array_new_with_free_func ((GDestroyNotify) removed_account_free);
++  GoaAccountGroup *group = goa_object_peek_account_group (self->object);
++
++  for (GList *l = accounts; group != NULL && l != NULL; l = l->next)
++    {
++      GoaAccountGroup *other = goa_object_peek_account_group (l->data);
++      GoaAccount *account = goa_object_peek_account (l->data);
++      RemovedAccount *member;
++
++      if (other == NULL || account == NULL
++          || g_ascii_strcasecmp (goa_account_group_get_group_id (other), goa_account_group_get_group_id (group)) != 0)
++        continue;
++
++      member = g_new0 (RemovedAccount, 1);
++      member->id = goa_account_dup_id (account);
++      member->name = g_strdup_printf ("%s (%s)", goa_account_get_provider_name (account),
++                                      goa_account_get_presentation_identity (account));
++      member->url = dup_sign_ins_url (l->data);
++      g_ptr_array_insert (members, l->data == self->object ? 0 : -1, member);
++    }
++  return members;
++}
++
++/* The accounts are gone, but a server may still take their sign-ins. */
++static void
++show_not_revoked (GoaProviderDialog  *self,
++                  GPtrArray          *members,
++                  const char * const *not_revoked)
++{
++  g_autoptr(GString) body = g_string_new (_("The accounts were removed from this computer. These servers did not confirm that the sign-in has ended, so check it there:"));
++  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++  AdwDialog *dialog;
++
++  g_string_append_c (body, '\n');
++  for (guint i = 0; i < members->len; i++)
++    {
++      RemovedAccount *member = members->pdata[i];
++
++      if (!g_strv_contains (not_revoked, member->id))
++        continue;
++      g_string_append_printf (body, "\n%s", member->name);
++      if (member->url != NULL)
++        gtk_box_append (GTK_BOX (box), gtk_link_button_new (member->url));
++    }
++
++  dialog = adw_alert_dialog_new (_("Sign-In Not Ended"), body->str);
++  adw_alert_dialog_set_extra_child (ADW_ALERT_DIALOG (dialog), box);
++  adw_alert_dialog_add_response (ADW_ALERT_DIALOG (dialog), "close", _("_Close"));
++  adw_dialog_present (dialog, self->parent);
++}
++
++typedef struct
++{
++  GoaProviderDialog *self;
++  GPtrArray *members;
++} RemoveGroupData;
++
++static void
++remove_from_group_cb (GoaAccountGroup *group,
++                      GAsyncResult    *result,
++                      gpointer         user_data)
++{
++  g_autofree RemoveGroupData *data = user_data;
++  g_autoptr(GoaProviderDialog) self = data->self;
++  g_autoptr(GPtrArray) members = data->members;
++  g_auto(GStrv) not_revoked = NULL;
++  g_autoptr(GError) error = NULL;
++
++  if (!goa_account_group_call_remove_from_group_finish (group, &not_revoked, result, &error))
++    {
++      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        goa_provider_dialog_report_error (self, error);
++      return;
++    }
++
++  if (not_revoked[0] != NULL)
++    show_not_revoked (self, members, (const char * const *) not_revoked);
++  adw_dialog_force_close (ADW_DIALOG (self));
++}
++
++/* Returns FALSE if the account has no group. */
++static gboolean
++remove_from_group (GoaProviderDialog *self,
++                   gboolean           whole_group)
++{
++  GoaAccountGroup *group = goa_object_peek_account_group (self->object);
++  RemoveGroupData *data;
++
++  if (group == NULL)
++    return FALSE;
++
++  data = g_new0 (RemoveGroupData, 1);
++  data->self = g_object_ref (self);
++  data->members = get_group_members (self);
++  goa_account_group_call_remove_from_group (group,
++                                            whole_group,
++                                            self->cancellable,
++                                            (GAsyncReadyCallback) remove_from_group_cb,
++                                            data);
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
+ static void
+ adw_alert_dialog_choose_cb (AdwAlertDialog *dialog,
+                             GAsyncResult   *result,
+@@ -607,8 +764,14 @@ adw_alert_dialog_choose_cb (AdwAlertDialog *dialog,
+   const char *response = NULL;
+ 
+   response = adw_alert_dialog_choose_finish (dialog, result);
++  if (g_strcmp0 (response, "remove-all") == 0 && remove_from_group (self, TRUE))
++    return;
++
+   if (g_strcmp0 (response, "remove") == 0)
+     {
++      if (remove_from_group (self, FALSE))
++        return;
++
+       goa_account_call_remove (goa_object_peek_account (self->object),
+                                self->cancellable,
+                                (GAsyncReadyCallback) goa_account_call_remove_cb,
+@@ -622,14 +785,42 @@ adw_alert_dialog_choose_cb (AdwAlertDialog *dialog,
+ static void
+ on_remove_activated (GoaProviderDialog *self)
+ {
++  g_autoptr(GPtrArray) members = get_group_members (self);
+   AdwDialog *dialog;
+ 
+-  dialog = adw_alert_dialog_new (_("Remove this Account?"),
+-                                 _("If you remove this Online Account you will have to connect to it again to use it with apps and services."));
+-  adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog),
+-                                  "cancel", _("_Cancel"),
+-                                  "remove", _("_Remove"),
+-                                  NULL);
++  if (members->len > 1)
++    {
++      g_autofree char *heading = NULL;
++      g_autoptr(GString) body = g_string_new (NULL);
++
++      heading = g_strdup_printf (_("Remove All %u Accounts for %s?"), members->len,
++                                 goa_account_group_get_address (goa_object_peek_account_group (self->object)));
++      /* Translators: %s is this account, e.g. "Matrix (@alice:example.org)". A list of the others follows. */
++      g_string_append_printf (body, _("%s was added together with the accounts below. If you remove an account you will have to connect to it again to use it with apps and services."),
++                              ((RemovedAccount *) members->pdata[0])->name);
++      g_string_append_c (body, '\n');
++      for (guint i = 1; i < members->len; i++)
++        g_string_append_printf (body, "\n%s", ((RemovedAccount *) members->pdata[i])->name);
++
++      dialog = adw_alert_dialog_new (heading, body->str);
++      adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog),
++                                      "cancel", _("_Cancel"),
++                                      "remove", _("Remove _Only This One"),
++                                      "remove-all", _("Remove _All"),
++                                      NULL);
++      adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog),
++                                                "remove-all",
++                                                ADW_RESPONSE_DESTRUCTIVE);
++    }
++  else
++    {
++      dialog = adw_alert_dialog_new (_("Remove this Account?"),
++                                     _("If you remove this Online Account you will have to connect to it again to use it with apps and services."));
++      adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog),
++                                      "cancel", _("_Cancel"),
++                                      "remove", _("_Remove"),
++                                      NULL);
++    }
+   adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog),
+                                             "remove",
+                                             ADW_RESPONSE_DESTRUCTIVE);

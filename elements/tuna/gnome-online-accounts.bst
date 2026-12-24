@@ -32,8 +32,8 @@
 #   needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
 # - 0012 adds a library that finds the Matrix, mail, calendar, contacts and
 #   Nextcloud services of one address (tuna-desktop
-#   docs/design/accounts-sso.md, #1692). Nothing calls it yet. Written here
-#   (#357): add it to the fork before the next export, or that drops it.
+#   docs/design/accounts-sso.md, #1692). 0020 uses it. Written here (#357):
+#   add it to the fork before the next export, or that drops it.
 # - 0013 adds the OAuth mail provider on top of 0011 (#359), behind the
 #   meson option mail_oauth. The option is off by default and stays off here,
 #   so the image has no such provider; `just test-goa-providers` turns it on
@@ -65,6 +65,23 @@
 #   the dialog waited for ever when it failed right after it began, and
 #   Settings used freed memory when the person closed the dialog. Fixes of
 #   0002 and 0013, so they go into the fork.
+# - 0018 to 0021 add the accounts of one address together (#360, tuna-desktop
+#   docs/design/accounts-sso.md). Ohio's own until they land in the fork, as
+#   0010. `just test-goa-providers` runs their tests, with fake servers and a
+#   display of its own.
+#   - 0018 lets a provider's own sign-in dialog be opened filled in, and bound
+#     to the servers that the person confirmed. It needs 0002, 0011 and 0013.
+#   - 0019 gives goa-daemon the group of an account (Group and GroupAddress in
+#     accounts.conf, org.gnome.OnlineAccounts.AccountGroup on the bus) and
+#     removes one member or all, each through its own provider. It needs 0003,
+#     and 0014 to keep sandboxed apps from removing accounts.
+#   - 0020 adds "Accounts by Address": it finds the services with 0012, shows
+#     every server, and then opens the providers' own sign-ins. routes[] in
+#     goaaddressplan.c says which domains and mail servers belong to Google or
+#     Microsoft 365. Without the OAuth mail provider (0013), mail is offered
+#     with a password, turned off until the person chooses it.
+#   - 0021 asks whether to remove one account of a group or all, and says which
+#     servers did not confirm that the sign-in has ended.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
@@ -126,4 +143,4 @@ config:
     # The carried patches' own tests: fake servers on the loopback interface,
     # no display or session bus.
     - |
-      meson test -C %{build-dir} --no-rebuild --print-errorlogs discovery matrix-auth
+      meson test -C %{build-dir} --no-rebuild --print-errorlogs address-plan discovery matrix-auth

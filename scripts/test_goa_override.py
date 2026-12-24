@@ -98,7 +98,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         # A build only runs the tests its element names. The fake https
         # servers need GIO's TLS backend; without it the test is skipped.
         element = ELEMENT.read_text()
-        self.assertRegex(element, r"(?m)^      meson test -C %\{build-dir\} .*\bdiscovery matrix-auth$")
+        self.assertRegex(element, r"(?m)^      meson test -C %\{build-dir\} .*\baddress-plan discovery matrix-auth$")
         build_depends = element.split("\nbuild-depends:\n")[1].split("\ndepends:\n")[0]
         self.assertIn("- gnome-build-meta.bst:sdk/glib-networking.bst\n", build_depends)
 
@@ -294,9 +294,33 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertEqual(patch.count("+  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));"), 4)
         self.assertIn("# - 0017 ", ELEMENT.read_text())
 
+    def test_accounts_by_address_are_carried_and_tested_in_both_builds(self) -> None:
+        # One address, its services found, confirmed and signed in to (#360).
+        element = ELEMENT.read_text()
+        self.assertIn("# - 0018 to 0021 ", element)
+        for number, path in (
+            ("0018", "src/goabackend/goaprovider-priv.h"),
+            ("0019", "src/daemon/test-account-group-daemon.py"),
+            ("0020", "src/goabackend/goaaddressprovider.c"),
+            ("0020", "src/goabackend/test-address-plan.c"),
+            ("0021", "src/daemon/test-address-dialog.py"),
+        ):
+            self.assertIn(f"+++ b/{path}\n", next(PATCHES.glob(f"{number}-*.patch")).read_text())
+            # The mail sign-in stays off (#366).
+            self.assertNotIn("+++ b/meson_options.txt\n", next(PATCHES.glob(f"{number}-*.patch")).read_text())
+        # A sandboxed app may not remove a group.
+        group = next(PATCHES.glob("0019-*.patch")).read_text()
+        self.assertIn('\n+  { IFACE "AccountGroup", "RemoveFromGroup" },\n', group)
+        # Half of the behaviour depends on whether there is an OAuth mail
+        # provider, so both builds run the tests.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        tests = "address-plan account-group-daemon address-dialog"
+        self.assertIn(f'run_tests "$work/image" {tests}\n', script)
+        self.assertIn(f"mail-oauth-daemon \\\n    {tests}\n", script)
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth mail-oauth-daemon$")
+        self.assertRegex(script, r'(?m)^run_tests "\$work/build" matrix-auth mail-oauth mail-oauth-daemon \\$')
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
         self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true$')
@@ -306,7 +330,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         self.assertIn("run: scripts/goa-provider-test.sh\n", workflow)
         job = workflow.split("\n  goa-providers:\n")[1]
-        for package in ("dbus-daemon", "gnome-keyring", "libglib2.0-bin"):
+        for package in ("dbus-daemon", "glib-networking", "gnome-keyring", "libglib2.0-bin", "openssl", "xvfb"):
             self.assertRegex(job, rf"\s{re.escape(package)}\s")
         self.assertIn(
             "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"

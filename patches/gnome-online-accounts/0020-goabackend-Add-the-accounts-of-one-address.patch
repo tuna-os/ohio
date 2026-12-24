@@ -1,0 +1,2108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 18:00:00 +0000
+Subject: [PATCH] goabackend: Add the accounts of one address
+
+"Accounts by Address" asks for one address and finds its services with
+goadiscovery.c. It shows each service with its servers and a switch. Only
+after Continue does it open each provider's own dialog in turn, filled in
+and bound to those servers. The accounts get the same Group. For an address
+that has a group, only the services that are missing are offered.
+
+- A member that fails to sign in is not created, and is offered again.
+- Where discovery names no Nextcloud, its address can be typed.
+- routes[] in goaaddressplan.c maps address domains and mail server
+  domains to the Google and Microsoft 365 providers.
+- Without the OAuth mail provider, mail is offered with a password. That
+  is turned off until the person chooses it, and says why. An OAuth
+  sign-in that fails never turns into a password.
+
+The provider has no accounts of its own type, and goa-daemon refuses one.
+
+Upstream-Status: Inappropriate [upstream GOA keeps providers to core GNOME apps; the Matrix and OAuth mail providers are carried only here]
+Exit: drop it when GOA adds accounts by discovery itself.
+
+Assisted-by: Claude Code
+---
+ meson.build                             |   3 +
+ src/daemon/goadaemon.c                  |   7 +
+ src/daemon/test-account-group-daemon.py |   9 +-
+ src/goabackend/goaaddressplan.c         | 573 +++++++++++++++++++
+ src/goabackend/goaaddressplan.h         | 104 ++++
+ src/goabackend/goaaddressprovider.c     | 695 ++++++++++++++++++++++++
+ src/goabackend/goaaddressprovider.h     |  26 +
+ src/goabackend/goaprovider.c            |   5 +-
+ src/goabackend/meson.build              |  14 +
+ src/goabackend/test-address-plan.c      | 514 ++++++++++++++++++
+ 10 files changed, 1947 insertions(+), 3 deletions(-)
+ create mode 100644 src/goabackend/goaaddressplan.c
+ create mode 100644 src/goabackend/goaaddressplan.h
+ create mode 100644 src/goabackend/goaaddressprovider.c
+ create mode 100644 src/goabackend/goaaddressprovider.h
+ create mode 100644 src/goabackend/test-address-plan.c
+
+diff --git a/meson.build b/meson.build
+index 316f9b6..e06ba3c 100644
+--- a/meson.build
++++ b/meson.build
+@@ -219,6 +219,9 @@ config_h.set_quoted('GOA_MAIL_OAUTH_NAME', 'mail_oauth')
+ enable_mail_oauth = get_option('mail_oauth')
+ config_h.set('GOA_MAIL_OAUTH_ENABLED', enable_mail_oauth)
+ 
++# Accounts by address (TunaOS addition). It adds accounts of the others.
++config_h.set_quoted('GOA_ADDRESS_GROUP_NAME', 'address_group')
++
+ # Microsoft Graph API account
+ config_h.set_quoted('GOA_MS_GRAPH_NAME', 'ms_graph')
+ 
+diff --git a/src/daemon/goadaemon.c b/src/daemon/goadaemon.c
+index e9d1f9c..ae051ce 100644
+--- a/src/daemon/goadaemon.c
++++ b/src/daemon/goadaemon.c
+@@ -1222,6 +1222,13 @@ get_all_providers_cb (GObject      *source,
+       goto out;
+     }
+ 
++  if (g_strcmp0 (data->provider_type, GOA_ADDRESS_GROUP_NAME) == 0)
++    {
++      g_dbus_method_invocation_return_error_literal (data->invocation, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED,
++                                                     "There are no accounts of this type");
++      goto out;
++    }
++
+   key_file = g_key_file_new ();
+ 
+   error = NULL;
+diff --git a/src/daemon/test-account-group-daemon.py b/src/daemon/test-account-group-daemon.py
+index e4ae128..d7cc933 100644
+--- a/src/daemon/test-account-group-daemon.py
++++ b/src/daemon/test-account-group-daemon.py
+@@ -139,8 +139,7 @@ class AccountGroupTest(unittest.TestCase):
+     def tearDown(self):
+         # In every test: tokens and passwords are in the keyring and nowhere else.
+         log = self.read_log()
+-        with open(config_path()) as f:
+-            config = f.read()
++        config = open(config_path()).read() if os.path.exists(config_path()) else ""
+         for secret in ("s3cret", BASIC):
+             self.assertNotIn(secret, log)
+             self.assertNotIn(secret, config)
+@@ -329,6 +328,12 @@ class AccountGroupTest(unittest.TestCase):
+         self.assertEqual(not_revoked, sorted(id_of(account) for account in accounts.values()))
+         self.assert_accounts([])
+ 
++    def test_no_account_of_the_group_provider(self):
++        self.assert_accounts([])
++        result = gdbus(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "address_group", ADDRESS, ADDRESS, "{}", "{}")
++        self.assertIn("NotSupported", result.stderr)
++        self.assert_accounts([])
++
+     def test_locked_member_keeps_the_group(self):
+         accounts = self.add_group()
+         for account in accounts.values():
+diff --git a/src/goabackend/goaaddressplan.c b/src/goabackend/goaaddressplan.c
+new file mode 100644
+index 0000000..8b8149e
+--- /dev/null
++++ b/src/goabackend/goaaddressplan.c
+@@ -0,0 +1,573 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * Which accounts one address leads to: the part of goaaddressprovider.c that
++ * needs neither GTK nor a network. Its input comes from discovery, and so
++ * from strangers. The hosts of a service are what the person confirms, and
++ * the member providers keep to them (goa_provider_check_confirmed_url()), so
++ * a host that is missing here makes the sign-in fail, never go elsewhere.
++ *
++ * TunaOS addition; not in upstream GOA.
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include <glib/gi18n-lib.h>
++
++#include "goaaddressplan.h"
++#include "goaprovider-priv.h"
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Addresses with a provider of their own */
++
++/* To send another service's addresses to its provider, add its domains here
++ * and the provider to services[] below.
++ */
++static const GoaAddressRoute routes[] = {
++  /* address domain   mail server domain         provider */
++  { "gmail.com",      NULL,                      GOA_GOOGLE_NAME },
++  { "googlemail.com", NULL,                      GOA_GOOGLE_NAME },
++  { NULL,             "google.com",              GOA_GOOGLE_NAME },
++  { NULL,             "googlemail.com",          GOA_GOOGLE_NAME },
++  { "outlook.com",    NULL,                      GOA_MS_GRAPH_NAME },
++  { "hotmail.com",    NULL,                      GOA_MS_GRAPH_NAME },
++  { "live.com",       NULL,                      GOA_MS_GRAPH_NAME },
++  { "msn.com",        NULL,                      GOA_MS_GRAPH_NAME },
++  { NULL,             "protection.outlook.com",  GOA_MS_GRAPH_NAME },
++  { NULL,             "mx.microsoft",            GOA_MS_GRAPH_NAME },
++};
++
++static const struct
++{
++  const char *provider_type;
++  const char *title;
++  const char *note;
++  const char *hosts;   /* separated by spaces */
++} services[] = {
++  { GOA_GOOGLE_NAME, "Google", N_("Email, calendar and contacts"), "accounts.google.com" },
++  { GOA_MS_GRAPH_NAME, "Microsoft 365", N_("Email, calendar, contacts and files"), "login.microsoftonline.com" },
++};
++
++/* Lower case, ASCII, and without the dot of the DNS root. */
++static char *
++normalize_domain (const char *domain)
++{
++  g_autofree char *ascii = domain != NULL ? g_hostname_to_ascii (domain) : NULL;
++  gsize len;
++
++  if (ascii == NULL)
++    return NULL;
++  len = strlen (ascii);
++  if (len > 0 && ascii[len - 1] == '.')
++    ascii[len - 1] = '\0';
++  return *ascii != '\0' ? g_ascii_strdown (ascii, -1) : NULL;
++}
++
++char *
++goa_address_dup_domain (const char *address)
++{
++  const char *at = address != NULL ? strrchr (address, '@') : NULL;
++
++  return at != NULL && at != address ? normalize_domain (at + 1) : NULL;
++}
++
++const GoaAddressRoute *
++goa_address_route_for_domain (const char *domain)
++{
++  g_autofree char *normalized = normalize_domain (domain);
++
++  for (gsize i = 0; normalized != NULL && i < G_N_ELEMENTS (routes); i++)
++    if (g_strcmp0 (routes[i].address_domain, normalized) == 0)
++      return &routes[i];
++  return NULL;
++}
++
++const GoaAddressRoute *
++goa_address_route_for_mail_server (const char *host)
++{
++  g_autofree char *normalized = normalize_domain (host);
++
++  for (gsize i = 0; normalized != NULL && i < G_N_ELEMENTS (routes); i++)
++    {
++      const char *domain = routes[i].mail_server_domain;
++      gsize len = strlen (normalized);
++
++      if (domain == NULL || !g_str_has_suffix (normalized, domain))
++        continue;
++      if (len == strlen (domain) || normalized[len - strlen (domain) - 1] == '.')
++        return &routes[i];
++    }
++  return NULL;
++}
++
++/* The mail server that is asked first decides. */
++const GoaAddressRoute *
++goa_address_route_lookup (GResolver    *resolver,
++                          const char   *domain,
++                          GCancellable *cancellable)
++{
++  g_autofree char *name = normalize_domain (domain);
++  g_autofree char *host = NULL;
++  GList *records;
++  guint best = G_MAXUINT;
++
++  if (name == NULL)
++    return NULL;
++
++  records = g_resolver_lookup_records (resolver, name, G_RESOLVER_RECORD_MX, cancellable, NULL);
++  for (GList *l = records; l != NULL; l = l->next)
++    {
++      guint16 preference;
++      const char *exchange;
++
++      g_variant_get (l->data, "(q&s)", &preference, &exchange);
++      if (preference < best)
++        {
++          best = preference;
++          g_set_str (&host, exchange);
++        }
++    }
++  g_list_free_full (records, (GDestroyNotify) g_variant_unref);
++
++  return goa_address_route_for_mail_server (host);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++GoaAddressKind
++goa_address_kind_of_provider (const char *provider_type)
++{
++  static const struct
++  {
++    const char *provider_type;
++    GoaAddressKind kind;
++  } kinds[] = {
++    { GOA_MATRIX_NAME, GOA_ADDRESS_KIND_CHAT },
++    { GOA_MAIL_OAUTH_NAME, GOA_ADDRESS_KIND_MAIL },
++    { GOA_IMAP_SMTP_NAME, GOA_ADDRESS_KIND_MAIL },
++    { GOA_GOOGLE_NAME, GOA_ADDRESS_KIND_MAIL },
++    { GOA_MS_GRAPH_NAME, GOA_ADDRESS_KIND_MAIL },
++    { GOA_OWNCLOUD_NAME, GOA_ADDRESS_KIND_NEXTCLOUD },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (kinds); i++)
++    if (g_strcmp0 (kinds[i].provider_type, provider_type) == 0)
++      return kinds[i].kind;
++  return GOA_ADDRESS_KIND_NONE;
++}
++
++void
++goa_address_service_free (GoaAddressService *service)
++{
++  if (service == NULL)
++    return;
++  g_free (service->title);
++  g_free (service->note);
++  g_strfreev (service->hosts);
++  g_clear_pointer (&service->prefill, g_variant_unref);
++  g_free (service);
++}
++
++/* Adds the host of @url, or @url itself if it is a host name. */
++static void
++add_host (GPtrArray  *hosts,
++          const char *url)
++{
++  g_autoptr(GUri) uri = NULL;
++  g_autofree char *host = NULL;
++
++  if (url == NULL)
++    return;
++  if (strstr (url, "://") != NULL)
++    {
++      uri = g_uri_parse (url, G_URI_FLAGS_ENCODED, NULL);
++      host = uri != NULL ? normalize_domain (g_uri_get_host (uri)) : NULL;
++    }
++  else
++    host = normalize_domain (url);
++
++  if (host != NULL && !g_ptr_array_find_with_equal_func (hosts, host, g_str_equal, NULL))
++    g_ptr_array_add (hosts, g_steal_pointer (&host));
++}
++
++static GoaAddressService *
++service_new (GoaAddressKind  kind,
++             const char     *provider_type,
++             const char     *title,
++             const char     *note,
++             GPtrArray      *hosts,
++             GVariantDict   *prefill)
++{
++  GoaAddressService *service = g_new0 (GoaAddressService, 1);
++  GVariantBuilder builder = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("a{ss}"));
++  g_autofree char *joined = NULL;
++
++  service->kind = kind;
++  service->provider_type = provider_type;
++  service->title = g_strdup (title);
++  service->note = g_strdup (note);
++  g_ptr_array_add (hosts, NULL);
++  service->hosts = (char **) g_ptr_array_steal (hosts, NULL);
++  service->selected = provider_type != NULL;
++
++  if (prefill != NULL)
++    {
++      g_autoptr(GVariant) entries = g_variant_ref_sink (g_variant_dict_end (prefill));
++      GVariantIter iter;
++      const char *key;
++      GVariant *value;
++
++      g_variant_iter_init (&iter, entries);
++      while (g_variant_iter_loop (&iter, "{&sv}", &key, &value))
++        g_variant_builder_add (&builder, "{ss}", key, g_variant_get_string (value, NULL));
++    }
++  joined = g_strjoinv (" ", service->hosts);
++  g_variant_builder_add (&builder, "{ss}", GOA_PREFILL_HOSTS, joined);
++  service->prefill = g_variant_ref_sink (g_variant_builder_end (&builder));
++  return service;
++}
++
++static void
++fill (GVariantDict *prefill,
++      const char   *key,
++      const char   *value)
++{
++  if (value != NULL)
++    g_variant_dict_insert (prefill, key, "s", value);
++}
++
++static GoaAddressService *
++plan_route (const char            *address,
++            const GoaAddressRoute *route)
++{
++  for (gsize i = 0; i < G_N_ELEMENTS (services); i++)
++    {
++      if (g_str_equal (services[i].provider_type, route->provider_type))
++        {
++          g_autoptr(GPtrArray) hosts = g_ptr_array_new_with_free_func (g_free);
++          g_auto(GStrv) names = g_strsplit (services[i].hosts, " ", -1);
++          g_auto(GVariantDict) prefill = G_VARIANT_DICT_INIT (NULL);
++
++          for (gsize n = 0; names[n] != NULL; n++)
++            add_host (hosts, names[n]);
++          fill (&prefill, GOA_PREFILL_ADDRESS, address);
++          return service_new (GOA_ADDRESS_KIND_MAIL, services[i].provider_type, services[i].title,
++                              _(services[i].note), hosts, &prefill);
++        }
++    }
++  g_return_val_if_reached (NULL);
++}
++
++static GoaAddressService *
++plan_matrix (const GoaDiscovery *discovery,
++             gboolean            has_provider)
++{
++  const GoaDiscoveryMatrix *matrix = discovery->matrix;
++  g_autoptr(GPtrArray) hosts = g_ptr_array_new_with_free_func (g_free);
++  g_auto(GVariantDict) prefill = G_VARIANT_DICT_INIT (NULL);
++
++  add_host (hosts, matrix->homeserver_url);
++  add_host (hosts, matrix->issuer);
++  fill (&prefill, GOA_PREFILL_MATRIX_ID, matrix->user_id != NULL ? matrix->user_id : discovery->domain);
++  return service_new (GOA_ADDRESS_KIND_CHAT, has_provider ? GOA_MATRIX_NAME : NULL, _("Chat (Matrix)"),
++                      has_provider ? matrix->user_id : _("Chat accounts are switched off on this computer"),
++                      hosts, &prefill);
++}
++
++static gboolean
++username_is_address (const GoaDiscovery       *discovery,
++                     const GoaDiscoveryServer *server)
++{
++  return server->username == NULL || g_ascii_strcasecmp (server->username, discovery->address) == 0;
++}
++
++/* What goamailoauthprovider.c can sign in to. */
++static gboolean
++mail_can_use_oauth (const GoaDiscovery *discovery)
++{
++  const GoaDiscoveryMail *mail = discovery->mail;
++
++  return mail->issuer != NULL && mail->imap != NULL && mail->smtp != NULL
++         && !mail->imap->starttls && mail->imap->port == 993
++         && !mail->smtp->starttls && mail->smtp->port == 465
++         && username_is_address (discovery, mail->imap)
++         && username_is_address (discovery, mail->smtp);
++}
++
++/* GOA's mail client knows these ports only. */
++static gboolean
++mail_can_use_password (const GoaDiscovery *discovery)
++{
++  const GoaDiscoveryMail *mail = discovery->mail;
++
++  return mail->imap != NULL && mail->smtp != NULL
++         && mail->imap->port == (mail->imap->starttls ? 143 : 993)
++         && mail->smtp->port == (mail->smtp->starttls ? 587 : 465);
++}
++
++static gboolean
++dav_uses_issuer (const GoaDiscoveryDav *dav,
++                 const char            *issuer)
++{
++  return dav != NULL && g_strcmp0 (dav->issuer, issuer) == 0;
++}
++
++static GoaAddressService *
++plan_mail_oauth (const GoaDiscovery *discovery)
++{
++  const GoaDiscoveryMail *mail = discovery->mail;
++  gboolean calendar = dav_uses_issuer (discovery->calendar, mail->issuer);
++  gboolean contacts = dav_uses_issuer (discovery->contacts, mail->issuer);
++  g_autoptr(GPtrArray) hosts = g_ptr_array_new_with_free_func (g_free);
++  g_auto(GVariantDict) prefill = G_VARIANT_DICT_INIT (NULL);
++  const char *title;
++
++  add_host (hosts, mail->issuer);
++  add_host (hosts, mail->imap->host);
++  add_host (hosts, mail->smtp->host);
++  fill (&prefill, GOA_PREFILL_ADDRESS, discovery->address);
++  fill (&prefill, GOA_PREFILL_ISSUER, mail->issuer);
++  fill (&prefill, GOA_PREFILL_IMAP_HOST, mail->imap->host);
++  fill (&prefill, GOA_PREFILL_SMTP_HOST, mail->smtp->host);
++  if (calendar)
++    {
++      add_host (hosts, discovery->calendar->url);
++      fill (&prefill, GOA_PREFILL_CALDAV_URI, discovery->calendar->url);
++    }
++  if (contacts)
++    {
++      add_host (hosts, discovery->contacts->url);
++      fill (&prefill, GOA_PREFILL_CARDDAV_URI, discovery->contacts->url);
++    }
++
++  if (calendar && contacts)
++    title = _("Mail, Calendar and Contacts");
++  else if (calendar)
++    title = _("Mail and Calendar");
++  else if (contacts)
++    title = _("Mail and Contacts");
++  else
++    title = _("Mail");
++  return service_new (GOA_ADDRESS_KIND_MAIL, GOA_MAIL_OAUTH_NAME, title, NULL, hosts, &prefill);
++}
++
++/* Never in place of a browser sign-in that fails, and never switched on by
++ * itself: the password is stored on this computer.
++ */
++static GoaAddressService *
++plan_mail_password (const GoaDiscovery *discovery)
++{
++  const GoaDiscoveryMail *mail = discovery->mail;
++  g_autoptr(GPtrArray) hosts = g_ptr_array_new_with_free_func (g_free);
++  g_auto(GVariantDict) prefill = G_VARIANT_DICT_INIT (NULL);
++  g_autofree char *note = NULL;
++  GoaAddressService *service;
++
++  add_host (hosts, mail->imap->host);
++  add_host (hosts, mail->smtp->host);
++  fill (&prefill, GOA_PREFILL_ADDRESS, discovery->address);
++  fill (&prefill, GOA_PREFILL_IMAP_HOST, mail->imap->host);
++  fill (&prefill, GOA_PREFILL_IMAP_USER, mail->imap->username != NULL ? mail->imap->username : discovery->address);
++  fill (&prefill, GOA_PREFILL_IMAP_STARTTLS, mail->imap->starttls ? "true" : NULL);
++  fill (&prefill, GOA_PREFILL_SMTP_HOST, mail->smtp->host);
++  fill (&prefill, GOA_PREFILL_SMTP_USER, mail->smtp->username != NULL ? mail->smtp->username : discovery->address);
++  fill (&prefill, GOA_PREFILL_SMTP_STARTTLS, mail->smtp->starttls ? "true" : NULL);
++
++  note = g_strjoin (" ",
++                    _("Signing in to this mail with the browser is not possible here. You can store your mail password on this computer instead."),
++                    discovery->calendar != NULL || discovery->contacts != NULL
++                    ? _("The calendar and contacts that were found cannot be added this way.") : NULL,
++                    NULL);
++  service = service_new (GOA_ADDRESS_KIND_MAIL, GOA_IMAP_SMTP_NAME, _("Mail, with a Password"), note,
++                         hosts, &prefill);
++  service->selected = FALSE;
++  return service;
++}
++
++static GoaAddressService *
++plan_unavailable (GoaAddressKind  kind,
++                  const char     *title,
++                  const char     *note)
++{
++  g_autoptr(GPtrArray) hosts = g_ptr_array_new_with_free_func (g_free);
++
++  return service_new (kind, NULL, title, note, hosts, NULL);
++}
++
++static GoaAddressService *
++plan_mail (const GoaDiscovery    *discovery,
++           GoaAddressHasProvider  has_provider,
++           gpointer               user_data)
++{
++  const GoaDiscoveryMail *mail = discovery->mail;
++  g_autoptr(GPtrArray) hosts = NULL;
++
++  if (mail_can_use_oauth (discovery) && has_provider (GOA_MAIL_OAUTH_NAME, user_data))
++    return plan_mail_oauth (discovery);
++  if (mail_can_use_password (discovery) && has_provider (GOA_IMAP_SMTP_NAME, user_data))
++    return plan_mail_password (discovery);
++
++  hosts = g_ptr_array_new_with_free_func (g_free);
++  if (mail->imap != NULL)
++    add_host (hosts, mail->imap->host);
++  if (mail->smtp != NULL)
++    add_host (hosts, mail->smtp->host);
++  add_host (hosts, mail->jmap_url);
++  return service_new (GOA_ADDRESS_KIND_MAIL, NULL, _("Mail"),
++                      _("This mail was found, but its server cannot be used here"), hosts, NULL);
++}
++
++static void
++plan_errors (GPtrArray          *plan,
++             const GoaDiscovery *discovery,
++             gboolean            has_route)
++{
++  const struct { gboolean found; GoaAddressKind kind; const char *title; GoaDiscoveryService service; } wanted[] = {
++    { discovery->matrix != NULL, GOA_ADDRESS_KIND_CHAT, _("Chat (Matrix)"), GOA_DISCOVERY_SERVICE_MATRIX },
++    { discovery->mail != NULL || has_route, GOA_ADDRESS_KIND_MAIL, _("Mail"), GOA_DISCOVERY_SERVICE_MAIL },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (wanted); i++)
++    {
++      const GError *error = discovery->errors[wanted[i].service];
++
++      if (!wanted[i].found && error != NULL)
++        {
++          g_autofree char *note = g_strdup_printf (_("Not found: %s"), error->message);
++
++          g_ptr_array_add (plan, plan_unavailable (wanted[i].kind, wanted[i].title, note));
++        }
++    }
++}
++
++GPtrArray *
++goa_address_plan (const char            *address,
++                  const GoaAddressRoute *route,
++                  const GoaDiscovery    *discovery,
++                  GoaAddressHasProvider  has_provider,
++                  gpointer               user_data)
++{
++  GPtrArray *plan = g_ptr_array_new_with_free_func ((GDestroyNotify) goa_address_service_free);
++
++  /* An administrator can switch a provider off in goa.conf. */
++  if (route != NULL && !has_provider (route->provider_type, user_data))
++    route = NULL;
++
++  if (discovery != NULL && discovery->matrix != NULL)
++    g_ptr_array_add (plan, plan_matrix (discovery, has_provider (GOA_MATRIX_NAME, user_data)));
++
++  if (route != NULL)
++    g_ptr_array_add (plan, plan_route (address, route));
++  else if (discovery != NULL && discovery->mail != NULL)
++    g_ptr_array_add (plan, plan_mail (discovery, has_provider, user_data));
++  else if (discovery != NULL && (discovery->calendar != NULL || discovery->contacts != NULL))
++    g_ptr_array_add (plan, plan_unavailable (GOA_ADDRESS_KIND_MAIL, _("Calendar and Contacts"),
++                                             _("They were found, but cannot be added this way. Use “Calendar, Contacts and Files” in the list of accounts.")));
++
++  if (discovery != NULL && discovery->nextcloud_url != NULL && has_provider (GOA_OWNCLOUD_NAME, user_data))
++    {
++      GoaAddressService *nextcloud = goa_address_service_for_nextcloud (address, discovery->nextcloud_url, NULL);
++
++      if (nextcloud != NULL)
++        g_ptr_array_add (plan, nextcloud);
++    }
++
++  if (discovery != NULL)
++    plan_errors (plan, discovery, route != NULL);
++  return plan;
++}
++
++GoaAddressService *
++goa_address_service_for_nextcloud (const char  *address,
++                                   const char  *input,
++                                   GError     **error)
++{
++  g_autofree char *trimmed = g_strstrip (g_strdup (input != NULL ? input : ""));
++  g_autofree char *full = NULL;
++  g_autofree char *url = NULL;
++  g_autoptr(GUri) uri = NULL;
++  g_autoptr(GPtrArray) hosts = g_ptr_array_new_with_free_func (g_free);
++  g_auto(GVariantDict) prefill = G_VARIANT_DICT_INIT (NULL);
++  gsize len;
++
++  full = strstr (trimmed, "://") != NULL ? g_strdup (trimmed) : g_strconcat ("https://", trimmed, NULL);
++  uri = g_uri_parse (full, G_URI_FLAGS_ENCODED, NULL);
++  if (uri != NULL && g_uri_get_host (uri) != NULL && *g_uri_get_host (uri) != '\0'
++      && g_ascii_strcasecmp (g_uri_get_scheme (uri), "https") == 0
++      && g_uri_get_userinfo (uri) == NULL && g_uri_get_query (uri) == NULL && g_uri_get_fragment (uri) == NULL
++      && strpbrk (full, "\\ %") == NULL && strstr (full, "/..") == NULL)
++    add_host (hosts, full);
++  if (hosts->len == 0)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++                   _("“%s” is not the secure (https) address of a Nextcloud"), trimmed);
++      return NULL;
++    }
++
++  url = g_uri_join (G_URI_FLAGS_ENCODED, "https", NULL, hosts->pdata[0], g_uri_get_port (uri),
++                    g_uri_get_path (uri), NULL, NULL);
++  len = strlen (url);
++  while (url[len - 1] == '/')
++    url[--len] = '\0';
++  fill (&prefill, GOA_PREFILL_NEXTCLOUD_URL, url);
++  fill (&prefill, GOA_PREFILL_ADDRESS, address);
++  return service_new (GOA_ADDRESS_KIND_NEXTCLOUD, GOA_OWNCLOUD_NAME, _("Nextcloud"),
++                      _("Files, calendar and contacts"), hosts, &prefill);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static gboolean
++is_same (const char *a,
++         const char *b)
++{
++  return a != NULL && b != NULL && g_ascii_strcasecmp (a, b) == 0;
++}
++
++void
++goa_address_known_init (GoaAddressKnown    *known,
++                        GList              *accounts,
++                        const char         *address,
++                        const GoaDiscovery *discovery)
++{
++  const char *user_id = discovery != NULL && discovery->matrix != NULL ? discovery->matrix->user_id : NULL;
++
++  memset (known, 0, sizeof *known);
++
++  /* The first group, if there are more: there is one by any use of this. */
++  for (GList *l = accounts; l != NULL && known->group_id == NULL; l = l->next)
++    {
++      GoaAccountGroup *group = goa_object_peek_account_group (l->data);
++
++      if (group != NULL && is_same (goa_account_group_get_address (group), address))
++        {
++          known->group_id = g_strdup (goa_account_group_get_group_id (group));
++          known->group_address = g_strdup (goa_account_group_get_address (group));
++        }
++    }
++
++  for (GList *l = accounts; l != NULL; l = l->next)
++    {
++      GoaAccount *account = goa_object_peek_account (l->data);
++      GoaAccountGroup *group = goa_object_peek_account_group (l->data);
++      guint bit;
++
++      if (account == NULL)
++        continue;
++      bit = 1u << goa_address_kind_of_provider (goa_account_get_provider_type (account));
++      if (bit == 1u << GOA_ADDRESS_KIND_NONE)
++        continue;
++
++      if (group != NULL && g_strcmp0 (goa_account_group_get_group_id (group), known->group_id) == 0)
++        known->grouped |= bit;
++      else if (is_same (goa_account_get_identity (account), address)
++               || is_same (goa_account_get_identity (account), user_id)
++               || is_same (goa_account_get_presentation_identity (account), address))
++        known->ungrouped |= bit;
++    }
++}
+diff --git a/src/goabackend/goaaddressplan.h b/src/goabackend/goaaddressplan.h
+new file mode 100644
+index 0000000..b74e34b
+--- /dev/null
++++ b/src/goabackend/goaaddressplan.h
+@@ -0,0 +1,104 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#if !defined (__GOA_BACKEND_INSIDE_GOA_BACKEND_H__) && !defined (GOA_BACKEND_COMPILATION)
++#error "Only <goabackend/goabackend.h> can be included directly."
++#endif
++
++#ifndef __GOA_ADDRESS_PLAN_H__
++#define __GOA_ADDRESS_PLAN_H__
++
++#include <gio/gio.h>
++#include <goa/goa.h>
++
++#include "goadiscovery.h"
++
++G_BEGIN_DECLS
++
++/* The addresses that a provider of its own signs in: a row of the table in
++ * goaaddressplan.c.
++ */
++typedef struct
++{
++  const char *address_domain;      /* nullable; the whole domain of the address */
++  const char *mail_server_domain;  /* nullable; the MX host is this or under it */
++  const char *provider_type;
++} GoaAddressRoute;
++
++const GoaAddressRoute *goa_address_route_for_domain      (const char *domain);
++
++const GoaAddressRoute *goa_address_route_for_mail_server (const char *host);
++
++/* Blocks. NULL for a domain without such a mail server, and when DNS fails. */
++const GoaAddressRoute *goa_address_route_lookup          (GResolver    *resolver,
++                                                          const char   *domain,
++                                                          GCancellable *cancellable);
++
++/* The ASCII domain of @address, in lower case, or NULL. */
++char                  *goa_address_dup_domain            (const char *address);
++
++/* What a person sees as one service. An account of any provider in a kind
++ * provides it.
++ */
++typedef enum
++{
++  GOA_ADDRESS_KIND_NONE,
++  GOA_ADDRESS_KIND_CHAT,
++  GOA_ADDRESS_KIND_MAIL,
++  GOA_ADDRESS_KIND_NEXTCLOUD
++} GoaAddressKind;
++
++GoaAddressKind         goa_address_kind_of_provider      (const char *provider_type);
++
++typedef struct
++{
++  GoaAddressKind  kind;
++  const char     *provider_type;   /* NULL: found, or half found, but cannot be added */
++  char           *title;
++  char           *note;            /* nullable */
++  char          **hosts;           /* every server that adding it talks to, ASCII */
++  GVariant       *prefill;         /* a{ss}, for goa_provider_set_prefill(); nullable */
++  gboolean        selected;        /* whether its switch starts out on */
++} GoaAddressService;
++
++void                   goa_address_service_free          (GoaAddressService *service);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaAddressService, goa_address_service_free)
++
++typedef gboolean     (*GoaAddressHasProvider)            (const char *provider_type,
++                                                          gpointer    user_data);
++
++/* The services to offer for an address: an array of GoaAddressService.
++ * @discovery is NULL if @route has the whole domain.
++ */
++GPtrArray             *goa_address_plan                  (const char            *address,
++                                                          const GoaAddressRoute *route,
++                                                          const GoaDiscovery    *discovery,
++                                                          GoaAddressHasProvider  has_provider,
++                                                          gpointer               user_data);
++
++/* A Nextcloud whose address the person typed. */
++GoaAddressService     *goa_address_service_for_nextcloud (const char  *address,
++                                                          const char  *url,
++                                                          GError     **error);
++
++/* The accounts there are, for goa_client_get_accounts(). */
++typedef struct
++{
++  char      *group_id;             /* NULL: no account has a group for the address */
++  char      *group_address;        /* the address as the group has it, or NULL */
++  guint      grouped;              /* 1 << GoaAddressKind of each account in the group */
++  guint      ungrouped;            /* the same for accounts of the address outside it */
++} GoaAddressKnown;
++
++void                   goa_address_known_init            (GoaAddressKnown    *known,
++                                                          GList              *accounts,
++                                                          const char         *address,
++                                                          const GoaDiscovery *discovery);
++
++G_END_DECLS
++
++#endif /* __GOA_ADDRESS_PLAN_H__ */
+diff --git a/src/goabackend/goaaddressprovider.c b/src/goabackend/goaaddressprovider.c
+new file mode 100644
+index 0000000..5a76e34
+--- /dev/null
++++ b/src/goabackend/goaaddressprovider.c
+@@ -0,0 +1,695 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * Adds the accounts that one address leads to: chat, mail, Nextcloud, or a
++ * Google or Microsoft 365 account. It is a provider only so that it is in the
++ * list of accounts to add. There is never an account of its own type.
++ *
++ * - The first page takes the address, the second shows what was found and on
++ *   which servers. No request that signs in or registers anything is made
++ *   before the person continues from there.
++ * - Then the dialog of each service's own provider signs in, one after the
++ *   other, filled in and held to the servers that were shown. The accounts
++ *   share nothing but the "Group" and "GroupAddress" keys, which
++ *   Manager.AddAccount adds to an account that has already signed in.
++ * - A service that fails is not added, and stays on the page to be tried
++ *   again in the same way.
++ *
++ * TunaOS addition; not in upstream GOA.
++ */
++
++#include "config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "goaaddressplan.h"
++#include "goaaddressprovider.h"
++#include "goadiscovery.h"
++#include "goaprovider.h"
++#include "goaproviderdialog.h"
++#include "goautils.h"
++
++struct _GoaAddressProvider
++{
++  GoaProvider parent_instance;
++};
++
++G_DEFINE_TYPE_WITH_CODE (GoaAddressProvider, goa_address_provider, GOA_TYPE_PROVIDER,
++                         goa_provider_ensure_extension_points_registered ();
++                         g_io_extension_point_implement (GOA_PROVIDER_EXTENSION_POINT_NAME,
++                                                         g_define_type_id,
++                                                         GOA_ADDRESS_GROUP_NAME,
++                                                         0));
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static const gchar *
++get_provider_type (GoaProvider *provider)
++{
++  return GOA_ADDRESS_GROUP_NAME;
++}
++
++static gchar *
++get_provider_name (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_strdup (_("Accounts by Address"));
++}
++
++static GoaProviderGroup
++get_provider_group (GoaProvider *provider)
++{
++  return GOA_PROVIDER_GROUP_MAIL;
++}
++
++static GoaProviderFeatures
++get_provider_features (GoaProvider *provider)
++{
++  return GOA_PROVIDER_FEATURE_MAIL |
++         GOA_PROVIDER_FEATURE_CALENDAR |
++         GOA_PROVIDER_FEATURE_CONTACTS |
++         GOA_PROVIDER_FEATURE_CHAT |
++         GOA_PROVIDER_FEATURE_FILES;
++}
++
++static GIcon *
++get_provider_icon (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_themed_icon_new_with_default_fallbacks ("contact-new-symbolic");
++}
++
++static gboolean
++build_object (GoaProvider         *provider,
++              GoaObjectSkeleton   *object,
++              GKeyFile            *key_file,
++              const gchar         *group,
++              GDBusConnection     *connection,
++              gboolean             just_added,
++              GError             **error)
++{
++  g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED, "There are no accounts of this type");
++  return FALSE;
++}
++
++static void
++refresh_account (GoaProvider         *provider,
++                 GoaClient           *client,
++                 GoaObject           *object,
++                 GtkWidget           *parent,
++                 GCancellable        *cancellable,
++                 GAsyncReadyCallback  callback,
++                 gpointer             user_data)
++{
++  g_task_report_new_error (provider, callback, user_data, refresh_account,
++                           GOA_ERROR, GOA_ERROR_NOT_SUPPORTED, "There are no accounts of this type");
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++typedef struct
++{
++  GoaAddressService *service;
++  GtkWidget *row;                   /* an AdwSwitchRow, or a row without a switch */
++  gboolean added;
++} ServiceRow;
++
++typedef struct
++{
++  GoaProviderDialog *dialog;
++  GoaClient *client;
++  GtkWidget *parent;                /* weak: of the group's dialog and of each member's */
++  GCancellable *cancellable;
++
++  GtkWidget *address;
++  GtkWidget *address_button;
++  char *looked_up;                  /* the address that the second page is for */
++
++  /* The second page; NULL and empty on the first. */
++  GtkWidget *page;
++  GtkWidget *services_group;
++  GtkWidget *services_button;
++  GtkWidget *nextcloud_entry;       /* nullable */
++  ServiceRow *typed_nextcloud;      /* nullable; in rows */
++  GPtrArray *rows;                  /* of ServiceRow */
++  gboolean grouped;                 /* FALSE: the provider has the whole domain */
++  char *group_id;
++  char *group_address;
++
++  guint next;                       /* the row that is being added */
++  gboolean failed;                  /* one of them, since the person continued */
++  GoaObject *added;                 /* the first account that was added */
++} AccountData;
++
++static void
++service_row_free (ServiceRow *row)
++{
++  goa_address_service_free (row->service);
++  g_free (row);
++}
++
++static void
++account_data_free (gpointer user_data)
++{
++  AccountData *data = user_data;
++
++  g_cancellable_cancel (data->cancellable);
++  g_clear_object (&data->cancellable);
++  g_clear_weak_pointer (&data->parent);
++  g_clear_object (&data->client);
++  g_clear_object (&data->added);
++  g_clear_pointer (&data->rows, g_ptr_array_unref);
++  g_free (data->group_id);
++  g_free (data->group_address);
++  g_free (data->looked_up);
++  g_free (data);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* What was found */
++
++typedef struct
++{
++  char *address;
++  const GoaAddressRoute *route;     /* nullable */
++  GoaDiscovery *discovery;          /* NULL: the route has the whole domain */
++} Lookup;
++
++static void
++lookup_free (Lookup *lookup)
++{
++  g_clear_pointer (&lookup->discovery, goa_discovery_free);
++  g_free (lookup->address);
++  g_free (lookup);
++}
++
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (Lookup, lookup_free)
++
++/* Only reads what the domain publishes. */
++static void
++lookup_thread (GTask        *task,
++               gpointer      source_object,
++               gpointer      task_data,
++               GCancellable *cancellable)
++{
++  g_autoptr(Lookup) lookup = g_new0 (Lookup, 1);
++  g_autofree char *domain = goa_address_dup_domain (task_data);
++  GError *error = NULL;
++
++  lookup->address = g_strdup (task_data);
++  lookup->route = goa_address_route_for_domain (domain);
++  if (lookup->route == NULL)
++    {
++      g_autoptr(SoupSession) session = goa_discovery_session_new ();
++      g_autoptr(GResolver) resolver = g_resolver_get_default ();
++
++      lookup->discovery = goa_discover (session, resolver, lookup->address, cancellable, &error);
++      if (lookup->discovery == NULL)
++        {
++          g_task_return_error (task, error);
++          return;
++        }
++      lookup->route = goa_address_route_lookup (resolver, lookup->discovery->domain, cancellable);
++    }
++
++  g_task_return_pointer (task, g_steal_pointer (&lookup), (GDestroyNotify) lookup_free);
++}
++
++static gboolean
++has_provider (const char *provider_type,
++              gpointer    user_data)
++{
++  g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (provider_type);
++
++  return provider != NULL;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The second page */
++
++static gboolean
++row_is_wanted (ServiceRow *row)
++{
++  return !row->added && row->service->provider_type != NULL && row->row != NULL
++         && (!ADW_IS_SWITCH_ROW (row->row) || adw_switch_row_get_active (ADW_SWITCH_ROW (row->row)));
++}
++
++/* The servers, what else there is to say, and what happened. From here on
++ * strings can come from a server, so no row reads markup.
++ */
++static void
++describe_row (ServiceRow *row,
++              const char *status)
++{
++  g_autofree char *hosts = g_strjoinv (", ", row->service->hosts);
++  g_autoptr(GString) text = g_string_new (hosts);
++
++  if (row->service->note != NULL)
++    g_string_append_printf (text, "%s%s", text->len > 0 ? "\n" : "", row->service->note);
++  if (status != NULL)
++    g_string_append_printf (text, "%s%s", text->len > 0 ? "\n" : "", status);
++  adw_action_row_set_subtitle (ADW_ACTION_ROW (row->row), text->str);
++}
++
++static void
++update_state (AccountData *data)
++{
++  gboolean wanted = FALSE;
++
++  for (guint i = 0; i < data->rows->len; i++)
++    wanted = wanted || row_is_wanted (data->rows->pdata[i]);
++  if (data->nextcloud_entry != NULL && gtk_widget_get_sensitive (data->nextcloud_entry)
++      && *gtk_editable_get_text (GTK_EDITABLE (data->nextcloud_entry)) != '\0')
++    wanted = TRUE;
++
++  goa_provider_dialog_set_state (data->dialog, wanted ? GOA_DIALOG_READY : GOA_DIALOG_IDLE);
++  gtk_widget_set_sensitive (data->services_button, wanted);
++}
++
++static ServiceRow *
++add_service_row (AccountData       *data,
++                 GoaAddressService *service,
++                 const char        *known)
++{
++  ServiceRow *row = g_new0 (ServiceRow, 1);
++  gboolean can_add = service->provider_type != NULL && known == NULL;
++
++  row->service = service;
++  row->added = known != NULL;
++  row->row = g_object_new (can_add ? ADW_TYPE_SWITCH_ROW : ADW_TYPE_ACTION_ROW,
++                           "use-markup", FALSE,
++                           "title", service->title,
++                           NULL);
++  describe_row (row, known);
++  if (can_add)
++    {
++      adw_switch_row_set_active (ADW_SWITCH_ROW (row->row), service->selected);
++      g_signal_connect_swapped (row->row, "notify::active", G_CALLBACK (update_state), data);
++    }
++  adw_preferences_group_add (ADW_PREFERENCES_GROUP (data->services_group), row->row);
++  g_ptr_array_add (data->rows, row);
++  return row;
++}
++
++static void
++on_page_popped (AdwNavigationView *view,
++                AdwNavigationPage *page,
++                AccountData       *data)
++{
++  g_signal_handlers_disconnect_by_func (view, on_page_popped, data);
++  g_ptr_array_set_size (data->rows, 0);
++  data->page = NULL;
++  data->services_group = NULL;
++  data->services_button = NULL;
++  data->nextcloud_entry = NULL;
++  data->typed_nextcloud = NULL;
++
++  adw_dialog_set_default_widget (ADW_DIALOG (data->dialog), data->address_button);
++  goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_READY);
++  gtk_widget_set_sensitive (data->address_button, TRUE);
++}
++
++static void
++show_services (AccountData *data,
++               Lookup      *lookup)
++{
++  g_autolist(GoaObject) accounts = goa_client_get_accounts (data->client);
++  const char *address = lookup->discovery != NULL ? lookup->discovery->address : lookup->address;
++  g_autoptr(GPtrArray) plan = goa_address_plan (address, lookup->route, lookup->discovery, has_provider, NULL);
++  g_autofree char *group_id = NULL;
++  g_autofree char *group_address = NULL;
++  GoaAddressKnown known;
++  GtkWidget *group;
++  guint kinds = 0;
++
++  goa_address_known_init (&known, accounts, address, lookup->discovery);
++  g_set_str (&data->looked_up, address);
++  group_id = known.group_id;
++  g_set_str (&data->group_id, group_id);
++  group_address = known.group_address;
++  g_set_str (&data->group_address, group_address != NULL ? group_address : address);
++  data->grouped = lookup->discovery != NULL;
++
++  /* The page is made in the state of the first one's end. */
++  goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_READY);
++  data->page = goa_provider_dialog_add_page (data->dialog, address, NULL);
++  data->services_button = adw_dialog_get_default_widget (ADW_DIALOG (data->dialog));
++  gtk_button_set_label (GTK_BUTTON (data->services_button), _("_Continue"));
++
++  data->services_group = goa_provider_dialog_add_group (data->dialog, plan->len > 0 ? _("Services") : NULL);
++
++  for (guint i = 0; i < plan->len; i++)
++    {
++      GoaAddressService *service = plan->pdata[i];
++      guint bit = 1u << service->kind;
++      const char *status = NULL;
++
++      if ((known.grouped & bit) != 0)
++        status = _("Already added");
++      else if ((known.ungrouped & bit) != 0)
++        status = _("Already added by itself");
++      kinds |= bit;
++      add_service_row (data, service, status);
++    }
++  g_ptr_array_set_free_func (plan, NULL);
++
++  adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (data->services_group),
++                                         plan->len > 0
++                                         ? _("Check that these are the servers you expect. Nothing is signed in to before you continue. You then sign in to each service by itself.")
++                                         : _("No services were found for this address. You can go back, or close this window and choose a type of account from the list."));
++
++  kinds |= known.grouped;
++  if (data->grouped && (kinds & (1u << GOA_ADDRESS_KIND_NEXTCLOUD)) == 0
++      && has_provider (GOA_OWNCLOUD_NAME, NULL))
++    {
++      group = goa_provider_dialog_add_group (data->dialog, NULL);
++      data->nextcloud_entry = goa_provider_dialog_add_entry (data->dialog, group, _("_Nextcloud Address (Optional)"));
++      goa_provider_dialog_add_description (data->dialog, data->nextcloud_entry,
++                                           _("No Nextcloud was found. If you have one, enter its address, for example cloud.example.org."));
++      g_signal_connect_swapped (data->nextcloud_entry, "changed", G_CALLBACK (update_state), data);
++    }
++
++  g_signal_connect (gtk_widget_get_ancestor (data->page, ADW_TYPE_NAVIGATION_VIEW),
++                    "popped", G_CALLBACK (on_page_popped), data);
++  update_state (data);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The members, one after the other */
++
++static void add_next_member (GTask *task);
++
++static ServiceRow *
++current_row (AccountData *data)
++{
++  return data->rows->pdata[data->next];
++}
++
++/* Whether the group's dialog was closed. Its task has then returned. */
++static gboolean
++is_over (AccountData *data)
++{
++  return g_cancellable_is_cancelled (data->cancellable);
++}
++
++static void
++member_done (GTask        *task,
++             const GError *error)
++{
++  AccountData *data = g_task_get_task_data (task);
++  ServiceRow *row = current_row (data);
++
++  row->added = TRUE;
++  gtk_widget_set_sensitive (row->row, FALSE);
++  if (row == data->typed_nextcloud)
++    gtk_widget_set_sensitive (data->nextcloud_entry, FALSE);
++  if (error == NULL)
++    describe_row (row, _("Added"));
++  else
++    {
++      g_autofree char *status = g_strdup_printf (_("Added, but not to the others: %s"), error->message);
++
++      describe_row (row, status);
++      data->failed = TRUE;
++    }
++  data->next++;
++  add_next_member (task);
++}
++
++static void
++group_cb (GObject      *source_object,
++          GAsyncResult *result,
++          gpointer      user_data)
++{
++  g_autoptr(GTask) task = user_data;
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *path = NULL;
++  g_autoptr(GError) error = NULL;
++
++  if (!goa_manager_call_add_account_finish (GOA_MANAGER (source_object), &path, result, &error))
++    g_dbus_error_strip_remote_error (error);
++  if (is_over (data))
++    return;
++  member_done (task, error);
++}
++
++static void
++member_cb (GObject      *source_object,
++           GAsyncResult *result,
++           gpointer      user_data)
++{
++  g_autoptr(GTask) task = user_data;
++  AccountData *data = g_task_get_task_data (task);
++  g_autoptr(GoaObject) object = NULL;
++  g_autoptr(GError) error = NULL;
++  GoaAccount *account;
++  GVariantBuilder credentials;
++  GVariantBuilder details;
++
++  object = goa_provider_add_account_finish (GOA_PROVIDER (source_object), result, &error);
++  account = object != NULL ? goa_object_peek_account (object) : NULL;
++
++  /* An account that has signed in belongs to the group even if the window
++   * was closed meanwhile, so this comes first.
++   */
++  if (account != NULL && data->grouped)
++    {
++      g_variant_builder_init (&credentials, G_VARIANT_TYPE_VARDICT);
++      g_variant_builder_init (&details, G_VARIANT_TYPE ("a{ss}"));
++      g_variant_builder_add (&details, "{ss}", "Id", goa_account_get_id (account));
++      g_variant_builder_add (&details, "{ss}", "Group", data->group_id);
++      g_variant_builder_add (&details, "{ss}", "GroupAddress", data->group_address);
++      goa_manager_call_add_account (goa_client_get_manager (data->client),
++                                    goa_account_get_provider_type (account),
++                                    goa_account_get_identity (account),
++                                    goa_account_get_presentation_identity (account),
++                                    g_variant_builder_end (&credentials),
++                                    g_variant_builder_end (&details),
++                                    NULL,
++                                    group_cb,
++                                    g_object_ref (task));
++    }
++
++  if (is_over (data))
++    return;
++
++  if (account != NULL)
++    {
++      if (data->added == NULL)
++        data->added = g_object_ref (object);
++      if (!data->grouped)
++        member_done (task, NULL);
++      return;
++    }
++
++  data->failed = TRUE;
++  if (error == NULL || g_error_matches (error, GOA_ERROR, GOA_ERROR_DIALOG_DISMISSED))
++    describe_row (current_row (data), _("Not added"));
++  else
++    {
++      g_autofree char *status = NULL;
++
++      g_dbus_error_strip_remote_error (error);
++      status = g_strdup_printf (_("Not added: %s"), error->message);
++      describe_row (current_row (data), status);
++    }
++  data->next++;
++  add_next_member (task);
++}
++
++static void
++add_next_member (GTask *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++
++  while (data->next < data->rows->len && !row_is_wanted (current_row (data)))
++    data->next++;
++
++  if (data->next < data->rows->len)
++    {
++      GoaAddressService *service = current_row (data)->service;
++      g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (service->provider_type);
++
++      goa_provider_set_prefill (provider, service->prefill);
++      goa_provider_add_account (provider, data->client, data->parent, data->cancellable, member_cb, g_object_ref (task));
++      return;
++    }
++
++  if (!data->failed)
++    {
++      goa_provider_task_return_account (task, g_steal_pointer (&data->added));
++      return;
++    }
++
++  gtk_button_set_label (GTK_BUTTON (data->services_button), _("_Try Again"));
++  adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (data->services_group),
++                                         data->added != NULL
++                                         ? _("Not every service was added. Try again, or close this window to keep the accounts that were added.")
++                                         : _("No service was added. Try again, or close this window."));
++  update_state (data);
++}
++
++/* The switches, and the address that the person typed for a Nextcloud, are
++ * now what they confirmed.
++ */
++static void
++add_members (GTask *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  const char *typed = data->nextcloud_entry != NULL ? gtk_editable_get_text (GTK_EDITABLE (data->nextcloud_entry)) : "";
++  AdwNavigationPage *page;
++
++  if (data->typed_nextcloud != NULL && !data->typed_nextcloud->added)
++    {
++      adw_preferences_group_remove (ADW_PREFERENCES_GROUP (data->services_group), data->typed_nextcloud->row);
++      g_ptr_array_remove (data->rows, data->typed_nextcloud);
++      data->typed_nextcloud = NULL;
++    }
++  if (*typed != '\0' && data->typed_nextcloud == NULL)
++    {
++      g_autoptr(GError) error = NULL;
++      GoaAddressService *service = goa_address_service_for_nextcloud (data->looked_up, typed, &error);
++
++      if (service == NULL)
++        {
++          goa_provider_dialog_add_toast (data->dialog,
++                                         g_object_new (ADW_TYPE_TOAST,
++                                                       "title", error->message,
++                                                       "use-markup", FALSE,
++                                                       NULL));
++          gtk_widget_add_css_class (data->nextcloud_entry, "error");
++          update_state (data);
++          return;
++        }
++      gtk_widget_remove_css_class (data->nextcloud_entry, "error");
++      data->typed_nextcloud = add_service_row (data, service, NULL);
++    }
++
++  /* Nobody goes back to another address with half a group. */
++  page = ADW_NAVIGATION_PAGE (gtk_widget_get_ancestor (data->page, ADW_TYPE_NAVIGATION_PAGE));
++  adw_navigation_page_set_can_pop (page, FALSE);
++
++  if (data->grouped && data->group_id == NULL)
++    data->group_id = g_uuid_string_random ();
++  data->next = 0;
++  data->failed = FALSE;
++  add_next_member (task);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++lookup_cb (GObject      *source_object,
++           GAsyncResult *result,
++           gpointer      user_data)
++{
++  g_autoptr(GTask) task = user_data;
++  AccountData *data = g_task_get_task_data (task);
++  g_autoptr(Lookup) lookup = NULL;
++  g_autoptr(GError) error = NULL;
++
++  lookup = g_task_propagate_pointer (G_TASK (result), &error);
++  if (is_over (data))
++    return;
++  if (lookup == NULL)
++    goa_provider_dialog_report_error (data->dialog, error);
++  else
++    show_services (data, lookup);
++}
++
++static void
++on_address_changed (GtkEditable *editable,
++                    AccountData *data)
++{
++  g_autofree char *address = g_strstrip (g_strdup (gtk_editable_get_text (editable)));
++  g_autofree char *domain = goa_address_dup_domain (address);
++
++  goa_provider_dialog_set_state (data->dialog,
++                                 domain != NULL && strchr (domain, '.') != NULL ? GOA_DIALOG_READY : GOA_DIALOG_IDLE);
++}
++
++static void
++add_account_action_cb (GoaProviderDialog *dialog,
++                       GParamSpec        *pspec,
++                       GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  GoaDialogState state = goa_provider_dialog_get_state (dialog);
++
++  if (state == GOA_DIALOG_DONE)
++    g_cancellable_cancel (data->cancellable);
++  else if (state == GOA_DIALOG_BUSY && data->page != NULL)
++    add_members (task);
++  else if (state == GOA_DIALOG_BUSY)
++    {
++      g_autoptr(GTask) lookup = g_task_new (NULL, data->cancellable, lookup_cb, g_object_ref (task));
++
++      g_task_set_source_tag (lookup, lookup_cb);
++      g_task_set_task_data (lookup, g_strstrip (g_strdup (gtk_editable_get_text (GTK_EDITABLE (data->address)))), g_free);
++      g_task_run_in_thread (lookup, lookup_thread);
++    }
++}
++
++static void
++add_account (GoaProvider         *provider,
++             GoaClient           *client,
++             GtkWidget           *parent,
++             GCancellable        *cancellable,
++             GAsyncReadyCallback  callback,
++             gpointer             user_data)
++{
++  AccountData *data = g_new0 (AccountData, 1);
++  g_autoptr(GTask) task = g_task_new (provider, cancellable, callback, user_data);
++  GtkWidget *group;
++
++  data->client = g_object_ref (client);
++  data->cancellable = g_cancellable_new ();
++  data->rows = g_ptr_array_new_with_free_func ((GDestroyNotify) service_row_free);
++  g_set_weak_pointer (&data->parent, parent);
++  data->dialog = goa_provider_dialog_new_full (provider, client, parent, 480, 600);
++  adw_dialog_set_title (ADW_DIALOG (data->dialog), _("Add Accounts by Address"));
++
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, add_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  goa_provider_dialog_add_page (data->dialog, NULL,
++                                _("Enter your address to find its chat, mail, calendar, contacts and files"));
++  data->address_button = adw_dialog_get_default_widget (ADW_DIALOG (data->dialog));
++  gtk_button_set_label (GTK_BUTTON (data->address_button), _("_Find Services"));
++  group = goa_provider_dialog_add_group (data->dialog, NULL);
++  data->address = goa_provider_dialog_add_entry (data->dialog, group, _("_Address"));
++  gtk_text_set_input_purpose (GTK_TEXT (gtk_editable_get_delegate (GTK_EDITABLE (data->address))), GTK_INPUT_PURPOSE_EMAIL);
++  goa_provider_dialog_add_description (data->dialog, data->address, _("Example: alice@example.org"));
++  g_signal_connect (data->address, "changed", G_CALLBACK (on_address_changed), data);
++  gtk_widget_grab_focus (data->address);
++
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++goa_address_provider_init (GoaAddressProvider *self)
++{
++}
++
++static void
++goa_address_provider_class_init (GoaAddressProviderClass *klass)
++{
++  GoaProviderClass *provider_class = GOA_PROVIDER_CLASS (klass);
++
++  provider_class->get_provider_type     = get_provider_type;
++  provider_class->get_provider_name     = get_provider_name;
++  provider_class->get_provider_group    = get_provider_group;
++  provider_class->get_provider_features = get_provider_features;
++  provider_class->get_provider_icon     = get_provider_icon;
++  provider_class->build_object          = build_object;
++  provider_class->add_account           = add_account;
++  provider_class->refresh_account       = refresh_account;
++}
+diff --git a/src/goabackend/goaaddressprovider.h b/src/goabackend/goaaddressprovider.h
+new file mode 100644
+index 0000000..a41a536
+--- /dev/null
++++ b/src/goabackend/goaaddressprovider.h
+@@ -0,0 +1,26 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#if !defined (__GOA_BACKEND_INSIDE_GOA_BACKEND_H__) && !defined (GOA_BACKEND_COMPILATION)
++#error "Only <goabackend/goabackend.h> can be included directly."
++#endif
++
++#ifndef __GOA_ADDRESS_PROVIDER_H__
++#define __GOA_ADDRESS_PROVIDER_H__
++
++#include <glib-object.h>
++
++#include "goaprovider-priv.h"
++
++G_BEGIN_DECLS
++
++#define GOA_TYPE_ADDRESS_PROVIDER (goa_address_provider_get_type ())
++G_DECLARE_FINAL_TYPE (GoaAddressProvider, goa_address_provider, GOA, ADDRESS_PROVIDER, GoaProvider);
++
++G_END_DECLS
++
++#endif /* __GOA_ADDRESS_PROVIDER_H__ */
+diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
+index dccfe66..ac18d69 100644
+--- a/src/goabackend/goaprovider.c
++++ b/src/goabackend/goaprovider.c
+@@ -30,6 +30,7 @@
+ #include "goawebdavprovider.h"
+ #include "goamsgraphprovider.h"
+ #include "goamatrixprovider.h"
++#include "goaaddressprovider.h"
+ 
+ #ifdef GOA_MAIL_OAUTH_ENABLED
+ #include "goamailoauthprovider.h"
+@@ -656,9 +657,10 @@ goa_provider_check_confirmed_url (GoaProvider  *self,
+           return TRUE;
+     }
+ 
++  /* A host is a server's text, and the dialog reads markup. */
+   g_set_error (error, GOA_ERROR, GOA_ERROR_FAILED,
+                _("The server led to “%s”, which is not one of the servers you confirmed"),
+-               host != NULL && *host != '\0' ? host : "");
++               host != NULL && strpbrk (host, "<>&") == NULL ? host : "");
+   return FALSE;
+ }
+ 
+@@ -1298,6 +1300,7 @@ static struct
+ #ifdef GOA_MATRIX_ENABLED
+   { GOA_MATRIX_NAME, goa_matrix_provider_get_type },
+ #endif
++  { GOA_ADDRESS_GROUP_NAME, goa_address_provider_get_type },
+ #ifdef GOA_MAIL_OAUTH_ENABLED
+   { GOA_MAIL_OAUTH_NAME, goa_mail_oauth_provider_get_type },
+ #endif
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index a1ae466..58cbc67 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -1,6 +1,9 @@
+ libgoa_backend_headers_built = []
+ 
+ libgoa_backend_sources = files(
++  'goaaddressplan.c',
++  'goaaddressprovider.c',
++  'goadiscovery.c',
+   'goaauthflowbutton.c',
+   'goaoauth2provider.c',
+   'goabackendinit.c',
+@@ -158,6 +161,17 @@ test_discovery = executable(
+ )
+ test('discovery', test_discovery, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
++# Which services an address leads to. GTK is only in the headers.
++test_address_plan = executable(
++  'test-address-plan',
++  files('test-address-plan.c', 'goaaddressplan.c'),
++  include_directories: incs,
++  dependencies: [gtk_dep, libadwaita_dep, libgoa_dep, libsoup_dep],
++  c_args: cflags,
++  install: false,
++)
++test('address-plan', test_address_plan, env: ['G_DEBUG=fatal-warnings'], timeout: 60)
++
+ pkg.generate(
+   libraries: libgoa_backend,
+   version: goa_version,
+diff --git a/src/goabackend/test-address-plan.c b/src/goabackend/test-address-plan.c
+new file mode 100644
+index 0000000..e4a3137
+--- /dev/null
++++ b/src/goabackend/test-address-plan.c
+@@ -0,0 +1,514 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * goaaddressplan.c: the table of addresses that a provider of its own signs
++ * in, what is offered for a discovery's result with and without the OAuth
++ * mail provider, and which accounts there are already.
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include "goaaddressplan.h"
++#include "goaprovider-priv.h"
++
++#define ADDRESS "alice@example.org"
++#define GROUP   "6f1f9a0e-1df5-4a24-93a5-6d4f3c1f2a10"
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++test_routes (void)
++{
++  static const struct
++  {
++    const char *domain;
++    const char *provider_type;
++  } domains[] = {
++    { "gmail.com", "google" },
++    { "GMail.COM", "google" },
++    { "gmail.com.", "google" },
++    { "googlemail.com", "google" },
++    { "outlook.com", "ms_graph" },
++    { "hotmail.com", "ms_graph" },
++    { "live.com", "ms_graph" },
++    { "msn.com", "ms_graph" },
++    /* The whole domain, and never one that only looks like it. */
++    { "example.org", NULL },
++    { "mail.gmail.com", NULL },
++    { "notgmail.com", NULL },
++    { "gmail.com.example.org", NULL },
++    { "gmail.co", NULL },
++    { "gmаil.com", NULL },   /* with a Cyrillic letter */
++    { "google.com", NULL },  /* a mail server's domain, not an address's */
++    { "", NULL },
++    { NULL, NULL },
++  }, servers[] = {
++    { "aspmx.l.google.com", "google" },
++    { "ASPMX.L.GOOGLE.COM.", "google" },
++    { "smtp.google.com", "google" },
++    { "aspmx2.googlemail.com", "google" },
++    { "example-org.mail.protection.outlook.com", "ms_graph" },
++    { "example-org.a-v1.mx.microsoft", "ms_graph" },
++    { "notgoogle.com", NULL },
++    { "google.com.example.org", NULL },
++    { "mx.example.org", NULL },
++    { "outlook.com", NULL },
++    { "gmail.com", NULL },
++    { "", NULL },
++    { NULL, NULL },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (domains); i++)
++    {
++      const GoaAddressRoute *route = goa_address_route_for_domain (domains[i].domain);
++
++      g_test_message ("%s", domains[i].domain);
++      g_assert_cmpstr (route != NULL ? route->provider_type : NULL, ==, domains[i].provider_type);
++    }
++  for (gsize i = 0; i < G_N_ELEMENTS (servers); i++)
++    {
++      const GoaAddressRoute *route = goa_address_route_for_mail_server (servers[i].domain);
++
++      g_test_message ("%s", servers[i].domain);
++      g_assert_cmpstr (route != NULL ? route->provider_type : NULL, ==, servers[i].provider_type);
++    }
++}
++
++static void
++test_domain (void)
++{
++  g_autofree char *domain = goa_address_dup_domain ("alice@Example.ORG");
++  g_autofree char *two = goa_address_dup_domain ("alice@gmail.com@example.org");
++  g_autofree char *idn = goa_address_dup_domain ("alice@bücher.example");
++
++  g_assert_cmpstr (domain, ==, "example.org");
++  g_assert_cmpstr (two, ==, "example.org");
++  g_assert_cmpstr (idn, ==, "xn--bcher-kva.example");
++  g_assert_null (goa_address_dup_domain ("alice"));
++  g_assert_null (goa_address_dup_domain ("@example.org"));
++  g_assert_null (goa_address_dup_domain ("alice@"));
++  g_assert_null (goa_address_dup_domain (NULL));
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* A resolver that knows the MX records it is given */
++
++#define TEST_TYPE_RESOLVER (test_resolver_get_type ())
++G_DECLARE_FINAL_TYPE (TestResolver, test_resolver, TEST, RESOLVER, GResolver)
++
++struct _TestResolver
++{
++  GResolver parent_instance;
++  const char *first;
++  const char *second;
++};
++
++G_DEFINE_FINAL_TYPE (TestResolver, test_resolver, G_TYPE_RESOLVER)
++
++static GList *
++test_resolver_lookup_records (GResolver            *resolver,
++                              const char           *rrname,
++                              GResolverRecordType   record_type,
++                              GCancellable         *cancellable,
++                              GError              **error)
++{
++  TestResolver *self = TEST_RESOLVER (resolver);
++  GList *records = NULL;
++
++  g_assert_cmpstr (rrname, ==, "example.org");
++  g_assert_cmpint (record_type, ==, G_RESOLVER_RECORD_MX);
++  if (self->first == NULL)
++    {
++      g_set_error (error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_TEMPORARY_FAILURE, "DNS is down");
++      return NULL;
++    }
++  /* Not in the order of preference. */
++  if (self->second != NULL)
++    records = g_list_append (records, g_variant_ref_sink (g_variant_new ("(qs)", 20, self->second)));
++  return g_list_append (records, g_variant_ref_sink (g_variant_new ("(qs)", 10, self->first)));
++}
++
++static void
++test_resolver_init (TestResolver *self)
++{
++}
++
++static void
++test_resolver_class_init (TestResolverClass *klass)
++{
++  G_RESOLVER_CLASS (klass)->lookup_records = test_resolver_lookup_records;
++}
++
++static void
++test_lookup (void)
++{
++  static const struct
++  {
++    const char *first;
++    const char *second;
++    const char *provider_type;
++  } cases[] = {
++    { "aspmx.l.google.com", "alt1.aspmx.l.google.com", "google" },
++    { "mx.example.org", NULL, NULL },
++    { "mx.example.org", "aspmx.l.google.com", NULL },
++    { "example-org.mail.protection.outlook.com", "mx.example.org", "ms_graph" },
++    { "", NULL, NULL },      /* RFC 7505: no mail at all */
++    { NULL, NULL, NULL },    /* DNS fails */
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(TestResolver) resolver = g_object_new (TEST_TYPE_RESOLVER, NULL);
++      const GoaAddressRoute *route;
++
++      resolver->first = cases[i].first;
++      resolver->second = cases[i].second;
++      route = goa_address_route_lookup (G_RESOLVER (resolver), "Example.org", NULL);
++      g_assert_cmpstr (route != NULL ? route->provider_type : NULL, ==, cases[i].provider_type);
++    }
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* What goadiscovery.c makes, by hand */
++
++static GoaDiscoveryMatrix matrix = {
++  .homeserver_url = "https://matrix.example.org", .issuer = "https://auth.example.org/", .user_id = "@alice:example.org",
++};
++static GoaDiscoveryServer imap = { "imap.example.org", 993, FALSE, ADDRESS };
++static GoaDiscoveryServer smtp = { "smtp.example.org", 465, FALSE, ADDRESS };
++static GoaDiscoveryServer imap_starttls = { "imap.example.org", 143, TRUE, "alice" };
++static GoaDiscoveryServer smtp_starttls = { "smtp.example.org", 587, TRUE, "alice" };
++static GoaDiscoveryDav calendar = {
++  .url = "https://dav.example.org/cal/", .username = ADDRESS, .issuer = "https://auth.example.org/",
++};
++static GoaDiscoveryDav contacts = {
++  .url = "https://dav.example.org/card/", .username = ADDRESS, .issuer = "https://auth.example.org/",
++};
++
++/* A provider that is not in the build, or switched off, is in @without. */
++static gboolean
++has_provider (const char *provider_type,
++              gpointer    without)
++{
++  return without == NULL || !g_strv_contains (without, provider_type);
++}
++
++static GPtrArray *
++plan (GoaDiscovery          *discovery,
++      const GoaAddressRoute *route,
++      const char * const    *without)
++{
++  discovery->address = (char *) ADDRESS;
++  discovery->domain = (char *) "example.org";
++  return goa_address_plan (ADDRESS, route, discovery, has_provider, (gpointer) without);
++}
++
++#define WITHOUT(...) ((const char * const []) { __VA_ARGS__, NULL })
++
++static void
++assert_service (GPtrArray      *services,
++                guint           index,
++                GoaAddressKind  kind,
++                const char     *provider_type,
++                const char     *hosts,
++                gboolean        selected)
++{
++  GoaAddressService *service;
++  g_autofree char *joined = NULL;
++  const char *prefilled = NULL;
++
++  g_assert_cmpuint (index, <, services->len);
++  service = services->pdata[index];
++  joined = g_strjoinv (" ", service->hosts);
++  g_test_message ("%s: %s", service->title, joined);
++  g_assert_cmpint (service->kind, ==, kind);
++  g_assert_cmpstr (service->provider_type, ==, provider_type);
++  g_assert_cmpstr (joined, ==, hosts);
++  g_assert_cmpint (service->selected, ==, selected);
++  /* What the person sees is what the provider is held to. */
++  g_assert_true (g_variant_lookup (service->prefill, GOA_PREFILL_HOSTS, "&s", &prefilled));
++  g_assert_cmpstr (prefilled, ==, hosts);
++}
++
++static void
++assert_prefill (GPtrArray  *services,
++                guint       index,
++                const char *key,
++                const char *expected)
++{
++  GoaAddressService *service = services->pdata[index];
++  const char *value = NULL;
++
++  g_variant_lookup (service->prefill, key, "&s", &value);
++  g_assert_cmpstr (value, ==, expected);
++}
++
++static void
++test_everything (void)
++{
++  GoaDiscoveryMail mail = { .imap = &imap, .smtp = &smtp, .issuer = "https://auth.example.org/" };
++  GoaDiscovery discovery = {
++    .matrix = &matrix, .mail = &mail, .calendar = &calendar, .contacts = &contacts,
++    .nextcloud_url = "https://cloud.example.org/nc/",
++  };
++  g_autoptr(GPtrArray) services = plan (&discovery, NULL, NULL);
++
++  g_assert_cmpuint (services->len, ==, 3);
++  assert_service (services, 0, GOA_ADDRESS_KIND_CHAT, "matrix", "matrix.example.org auth.example.org", TRUE);
++  assert_prefill (services, 0, GOA_PREFILL_MATRIX_ID, "@alice:example.org");
++  assert_service (services, 1, GOA_ADDRESS_KIND_MAIL, "mail_oauth",
++                  "auth.example.org imap.example.org smtp.example.org dav.example.org", TRUE);
++  assert_prefill (services, 1, GOA_PREFILL_ADDRESS, ADDRESS);
++  assert_prefill (services, 1, GOA_PREFILL_ISSUER, "https://auth.example.org/");
++  assert_prefill (services, 1, GOA_PREFILL_IMAP_HOST, "imap.example.org");
++  assert_prefill (services, 1, GOA_PREFILL_SMTP_HOST, "smtp.example.org");
++  assert_prefill (services, 1, GOA_PREFILL_CALDAV_URI, "https://dav.example.org/cal/");
++  assert_prefill (services, 1, GOA_PREFILL_CARDDAV_URI, "https://dav.example.org/card/");
++  assert_service (services, 2, GOA_ADDRESS_KIND_NEXTCLOUD, "owncloud", "cloud.example.org", TRUE);
++  assert_prefill (services, 2, GOA_PREFILL_NEXTCLOUD_URL, "https://cloud.example.org/nc");
++}
++
++/* The image: mail is found, and only a password can add it. That is a choice
++ * the person has to make.
++ */
++static void
++test_mail_without_oauth (void)
++{
++  GoaDiscoveryMail mail = { .imap = &imap, .smtp = &smtp, .issuer = "https://auth.example.org/" };
++  GoaDiscovery discovery = { .mail = &mail, .calendar = &calendar };
++  g_autoptr(GPtrArray) services = plan (&discovery, NULL, WITHOUT ("mail_oauth"));
++  g_autoptr(GPtrArray) none = plan (&discovery, NULL, WITHOUT ("mail_oauth", "imap_smtp"));
++  GoaAddressService *service = services->pdata[0];
++
++  g_assert_cmpuint (services->len, ==, 1);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "imap_smtp", "imap.example.org smtp.example.org", FALSE);
++  assert_prefill (services, 0, GOA_PREFILL_IMAP_USER, ADDRESS);
++  assert_prefill (services, 0, GOA_PREFILL_IMAP_STARTTLS, NULL);
++  g_assert_nonnull (strstr (service->note, "password"));
++  g_assert_nonnull (strstr (service->note, "calendar"));
++
++  g_assert_cmpuint (none->len, ==, 1);
++  assert_service (none, 0, GOA_ADDRESS_KIND_MAIL, NULL, "imap.example.org smtp.example.org", FALSE);
++}
++
++static void
++test_mail_that_oauth_cannot_use (void)
++{
++  GoaDiscoveryServer odd_port = { "imap.example.org", 1993, FALSE, ADDRESS };
++  GoaDiscoveryMail no_issuer = { .imap = &imap, .smtp = &smtp };
++  GoaDiscoveryMail starttls = { .imap = &imap_starttls, .smtp = &smtp_starttls, .issuer = "https://auth.example.org/" };
++  GoaDiscoveryMail odd = { .imap = &odd_port, .smtp = &smtp, .issuer = "https://auth.example.org/" };
++  GoaDiscoveryMail jmap = { .jmap_url = "https://jmap.example.org/", .issuer = "https://auth.example.org/" };
++  GoaDiscovery discovery = { .mail = &no_issuer };
++  g_autoptr(GPtrArray) services = plan (&discovery, NULL, NULL);
++
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "imap_smtp", "imap.example.org smtp.example.org", FALSE);
++
++  discovery.mail = &starttls;
++  g_ptr_array_unref (services);
++  services = plan (&discovery, NULL, NULL);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "imap_smtp", "imap.example.org smtp.example.org", FALSE);
++  assert_prefill (services, 0, GOA_PREFILL_IMAP_USER, "alice");
++  assert_prefill (services, 0, GOA_PREFILL_IMAP_STARTTLS, "true");
++  assert_prefill (services, 0, GOA_PREFILL_SMTP_STARTTLS, "true");
++
++  discovery.mail = &odd;
++  g_ptr_array_unref (services);
++  services = plan (&discovery, NULL, NULL);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, NULL, "imap.example.org smtp.example.org", FALSE);
++
++  discovery.mail = &jmap;
++  g_ptr_array_unref (services);
++  services = plan (&discovery, NULL, NULL);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, NULL, "jmap.example.org", FALSE);
++}
++
++/* One sign-in covers the calendar only if it is the same service's. */
++static void
++test_calendar_of_another_issuer (void)
++{
++  GoaDiscoveryDav other = calendar;
++  GoaDiscoveryMail mail = { .imap = &imap, .smtp = &smtp, .issuer = "https://auth.example.org/" };
++  GoaDiscovery discovery = { .mail = &mail, .calendar = &other, .contacts = &contacts };
++  g_autoptr(GPtrArray) services = NULL;
++
++  other.issuer = "https://elsewhere.example.org/";
++  other.url = "https://calendar.example.org/";
++  services = plan (&discovery, NULL, NULL);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "mail_oauth",
++                  "auth.example.org imap.example.org smtp.example.org dav.example.org", TRUE);
++  assert_prefill (services, 0, GOA_PREFILL_CALDAV_URI, NULL);
++}
++
++static void
++test_routed (void)
++{
++  GoaDiscoveryMail mail = { .imap = &imap, .smtp = &smtp, .issuer = "https://auth.example.org/" };
++  GoaDiscovery discovery = { .matrix = &matrix, .mail = &mail };
++  const GoaAddressRoute *gmail = goa_address_route_for_domain ("gmail.com");
++  const GoaAddressRoute *workspace = goa_address_route_for_mail_server ("aspmx.l.google.com");
++  const GoaAddressRoute *microsoft = goa_address_route_for_domain ("outlook.com");
++  g_autoptr(GPtrArray) services = goa_address_plan ("alice@gmail.com", gmail, NULL, has_provider, NULL);
++
++  g_assert_cmpuint (services->len, ==, 1);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "google", "accounts.google.com", TRUE);
++  assert_prefill (services, 0, GOA_PREFILL_ADDRESS, "alice@gmail.com");
++
++  g_ptr_array_unref (services);
++  services = goa_address_plan ("alice@outlook.com", microsoft, NULL, has_provider, NULL);
++  g_assert_cmpuint (services->len, ==, 1);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "ms_graph", "login.microsoftonline.com", TRUE);
++
++  /* A domain of one's own with Google's mail servers may have a chat server. */
++  g_ptr_array_unref (services);
++  services = plan (&discovery, workspace, NULL);
++  g_assert_cmpuint (services->len, ==, 2);
++  assert_service (services, 0, GOA_ADDRESS_KIND_CHAT, "matrix", "matrix.example.org auth.example.org", TRUE);
++  assert_service (services, 1, GOA_ADDRESS_KIND_MAIL, "google", "accounts.google.com", TRUE);
++
++  g_ptr_array_unref (services);
++  services = plan (&discovery, workspace, WITHOUT ("google"));
++  assert_service (services, 1, GOA_ADDRESS_KIND_MAIL, "mail_oauth",
++                  "auth.example.org imap.example.org smtp.example.org", TRUE);
++}
++
++static void
++test_errors (void)
++{
++  GoaDiscovery discovery = { 0 };
++  g_autoptr(GPtrArray) services = plan (&discovery, NULL, NULL);
++  GoaAddressService *service;
++
++  g_assert_cmpuint (services->len, ==, 0);
++
++  discovery.errors[GOA_DISCOVERY_SERVICE_MATRIX] =
++    g_error_new_literal (G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "evil.example is not part of example.org");
++  g_ptr_array_unref (services);
++  services = plan (&discovery, NULL, NULL);
++  g_assert_cmpuint (services->len, ==, 1);
++  assert_service (services, 0, GOA_ADDRESS_KIND_CHAT, NULL, "", FALSE);
++  service = services->pdata[0];
++  g_assert_nonnull (strstr (service->note, "evil.example is not part of example.org"));
++  g_clear_error (&discovery.errors[GOA_DISCOVERY_SERVICE_MATRIX]);
++}
++
++static void
++test_nextcloud_address (void)
++{
++  static const struct { const char *input; const char *url; const char *host; } good[] = {
++    { "cloud.example.org", "https://cloud.example.org", "cloud.example.org" },
++    { "  https://Cloud.Example.org/ ", "https://cloud.example.org", "cloud.example.org" },
++    { "https://example.org:8443/nextcloud/", "https://example.org:8443/nextcloud", "example.org" },
++    { "192.168.0.82", "https://192.168.0.82", "192.168.0.82" },
++  };
++  static const char * const bad[] = {
++    "", " ", "http://cloud.example.org", "ftp://cloud.example.org", "https://", "https:///",
++    "https://alice@cloud.example.org", "https://cloud.example.org@evil.example",
++    "https://cloud.example.org/?a", "https://cloud.example.org/#a", "https://cloud.example.org/../x",
++    "https://cloud.example.org/%2e%2e", "https://evil.example\\@cloud.example.org", "javascript:alert(1)",
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (good); i++)
++    {
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GoaAddressService) service = goa_address_service_for_nextcloud (ADDRESS, good[i].input, &error);
++      const char *url = NULL;
++
++      g_assert_no_error (error);
++      g_assert_cmpstr (service->hosts[0], ==, good[i].host);
++      g_assert_true (g_variant_lookup (service->prefill, GOA_PREFILL_NEXTCLOUD_URL, "&s", &url));
++      g_assert_cmpstr (url, ==, good[i].url);
++    }
++  for (gsize i = 0; i < G_N_ELEMENTS (bad); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      g_test_message ("%s", bad[i]);
++      g_assert_null (goa_address_service_for_nextcloud (ADDRESS, bad[i], &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++    }
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static GoaObject *
++make_account (const char *provider_type,
++              const char *identity,
++              const char *group_id,
++              const char *address)
++{
++  GoaObjectSkeleton *object = goa_object_skeleton_new ("/org/gnome/OnlineAccounts/Accounts/a");
++  g_autoptr(GoaAccount) account = goa_account_skeleton_new ();
++
++  goa_account_set_provider_type (account, provider_type);
++  goa_account_set_identity (account, identity);
++  goa_account_set_presentation_identity (account, identity);
++  goa_object_skeleton_set_account (object, account);
++  if (group_id != NULL)
++    {
++      g_autoptr(GoaAccountGroup) group = goa_account_group_skeleton_new ();
++
++      goa_account_group_set_group_id (group, group_id);
++      goa_account_group_set_address (group, address);
++      goa_object_skeleton_set_account_group (object, group);
++    }
++  return GOA_OBJECT (object);
++}
++
++static void
++test_known (void)
++{
++  GoaDiscovery discovery = { .matrix = &matrix };
++  g_autolist(GoaObject) accounts = NULL;
++  GoaAddressKnown known;
++
++  goa_address_known_init (&known, NULL, ADDRESS, &discovery);
++  g_assert_null (known.group_id);
++  g_assert_cmpuint (known.grouped | known.ungrouped, ==, 0);
++
++  /* Somebody else's, and one's own without a group. */
++  accounts = g_list_append (accounts, make_account ("matrix", "@bob:example.org", NULL, NULL));
++  accounts = g_list_append (accounts, make_account ("owncloud", "bob", "0b0a2c55-6c25-4b8f-8e53-0a6f8f0d9f11", "bob@example.org"));
++  accounts = g_list_append (accounts, make_account ("imap_smtp", "Alice@example.org", NULL, NULL));
++  goa_address_known_init (&known, accounts, ADDRESS, &discovery);
++  g_assert_null (known.group_id);
++  g_assert_cmpuint (known.grouped, ==, 0);
++  g_assert_cmpuint (known.ungrouped, ==, 1u << GOA_ADDRESS_KIND_MAIL);
++
++  accounts = g_list_append (accounts, make_account ("matrix", "@alice:example.org", NULL, NULL));
++  accounts = g_list_append (accounts, make_account ("owncloud", "alice", GROUP, "ALICE@example.org"));
++  goa_address_known_init (&known, accounts, ADDRESS, &discovery);
++  g_assert_cmpstr (known.group_id, ==, GROUP);
++  g_assert_cmpuint (known.grouped, ==, 1u << GOA_ADDRESS_KIND_NEXTCLOUD);
++  g_assert_cmpuint (known.ungrouped, ==, 1u << GOA_ADDRESS_KIND_MAIL | 1u << GOA_ADDRESS_KIND_CHAT);
++  /* Not as it was typed this time: a group has one address. */
++  g_assert_cmpstr (known.group_address, ==, "ALICE@example.org");
++  g_free (known.group_id);
++  g_free (known.group_address);
++}
++
++int
++main (int    argc,
++      char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/address-plan/routes", test_routes);
++  g_test_add_func ("/address-plan/domain", test_domain);
++  g_test_add_func ("/address-plan/lookup", test_lookup);
++  g_test_add_func ("/address-plan/everything", test_everything);
++  g_test_add_func ("/address-plan/mail-without-oauth", test_mail_without_oauth);
++  g_test_add_func ("/address-plan/mail-that-oauth-cannot-use", test_mail_that_oauth_cannot_use);
++  g_test_add_func ("/address-plan/calendar-of-another-issuer", test_calendar_of_another_issuer);
++  g_test_add_func ("/address-plan/routed", test_routed);
++  g_test_add_func ("/address-plan/errors", test_errors);
++  g_test_add_func ("/address-plan/nextcloud-address", test_nextcloud_address);
++  g_test_add_func ("/address-plan/known", test_known);
++
++  return g_test_run ();
++}

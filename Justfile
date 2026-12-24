@@ -623,7 +623,7 @@ test-ownership-buildstream:
 test-gvfs-google-drive:
     scripts/gvfs-google-drive-test.sh
 
-# Build GNOME Online Accounts with Ohio's patches and run its sign-in tests.
+# Build GNOME Online Accounts with Ohio's patches and run its sign-in and add-by-address tests.
 [group('test')]
 test-goa-providers:
     scripts/goa-provider-test.sh
