@@ -361,6 +361,19 @@ class BuildTests(unittest.TestCase):
         self.assertIn("systemd.mask=bluefin-swapfile-init.service", options)
         # Optional digest: the seed has no fs-verity.
         self.assertEqual(options[-2:], ["quiet", "composefs.digest=?v1-sha512-12:abc"])
+        self.assertEqual(lines[6:], ["sort-key dakota-live-1"])
+
+    def test_basic_graphics_entry_sorts_after_the_normal_one(self) -> None:
+        normal = build.loader_entry("Bluefin", "51", "EFI/Linux/b", "abc", ["quiet"]).splitlines()
+        basic = build.loader_entry("Bluefin", "51", "EFI/Linux/b", "abc", ["quiet"],
+                                   basic_graphics=True).splitlines()
+        self.assertEqual(basic[0], "title Bluefin Live (basic graphics)")
+        # The same boot, with only nomodeset added.
+        self.assertEqual(basic[1:5], normal[1:5])
+        options = normal[5].split()
+        self.assertEqual(basic[5].split(), [*options[:-1], "nomodeset", options[-1]])
+        # systemd-boot boots the first entry in sort-key order.
+        self.assertLess(normal[6], basic[6])
 
     def test_origin_file_and_boot_image(self) -> None:
         text = build.origin_file("ghcr.io/a/b:c", "d1", "sha256:m")
@@ -382,7 +395,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(build.with_wheel_member("wheel:x:10:a,b\n", "live"), "wheel:x:10:a,b,live\n")
         self.assertEqual(build.with_wheel_member("wheel:x:10:live\n", "live"), "wheel:x:10:live\n")
         self.assertEqual(build.with_automatic_login("[daemon]\nWaylandEnable=true\n", "live"),
-                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\nWaylandEnable=true\n")
+                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\n"
+                         "TimedLoginEnable=True\nTimedLogin=live\nTimedLoginDelay=5\nWaylandEnable=true\n")
         kept = "[daemon]\nAutomaticLogin=someone\n"
         self.assertEqual(build.with_automatic_login(kept, "live"), kept)
         self.assertIn("[daemon]\nAutomaticLoginEnable=True", build.with_automatic_login("[security]\n", "live"))
@@ -403,8 +417,17 @@ class BuildTests(unittest.TestCase):
             (tree / "var/opt/installer").mkdir(parents=True)
             (tree / "var/opt/installer/daemon.py").write_text("#!/usr/bin/python3\n")
             (tree / "var/opt/installer/daemon.py").chmod(0o755)
+            # As it comes out of a BuildStream artifact, and a rule of the image's own.
+            (tree / "etc/sudoers.d").mkdir()
+            (tree / "etc/sudoers.d/zz-dakota-live").write_text("live ALL=(ALL) NOPASSWD: ALL\n")
+            (tree / "etc/sudoers.d/zz-dakota-live").chmod(0o644)
+            (etc / "sudoers.d").mkdir()
+            (etc / "sudoers.d/wheel").write_text("%wheel ALL=(ALL) ALL\n")
+            (etc / "sudoers.d/wheel").chmod(0o600)
             for _ in range(2):  # a second run changes nothing
                 build.live_session(etc, var, tree)
+            self.assertEqual(stat.S_IMODE((etc / "sudoers.d/zz-dakota-live").stat().st_mode), 0o440)
+            self.assertEqual(stat.S_IMODE((etc / "sudoers.d/wheel").stat().st_mode), 0o600)
             self.assertEqual((etc / "passwd").read_text().count("live:x:900:900:"), 1)
             self.assertIn("wheel:x:10:live\n", (etc / "group").read_text())
             self.assertEqual(stat.S_IMODE((etc / "shadow").stat().st_mode), 0)
