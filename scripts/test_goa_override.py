@@ -123,13 +123,13 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
     def test_the_tuta_helper_client_is_carried_but_not_shipped(self) -> None:
         # The session boundary for Tuta accounts (#399). Using the unofficial
         # SDK is a maintainer's decision: nothing but the test builds it.
-        patch = next(PATCHES.glob("0017-*.patch")).read_text()
+        patch = next(PATCHES.glob("0018-*.patch")).read_text()
         for name in ("goatutahelper.c", "goatutahelper.h", "test-tuta-helper.c", "test-tuta-helper.py"):
             self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
         self.assertIn("+test('tuta-helper', test_tuta_helper,", patch)
         self.assertNotRegex(patch, r"(?m)^\+  'goatutahelper\.c',$")
         self.assertNotIn("libgoa_backend_sources", patch)
-        self.assertIn("# - 0017 ", ELEMENT.read_text())
+        self.assertIn("# - 0018 ", ELEMENT.read_text())
 
     def test_the_mail_oauth_provider_is_carried_but_off(self) -> None:
         # It touches sign-in, so turning it on is a decision of its own
@@ -294,6 +294,16 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn(
             "\ntest-goa-caller-filter-flatpak:\n    scripts/goa-caller-filter-flatpak-test.sh\n", justfile
         )
+
+    def test_a_sign_in_may_end_early(self) -> None:
+        # A quit before the loopback thread ran its loop was lost, and the
+        # sign-in then waited for that thread for ever. A dialog that was
+        # closed meanwhile was used after it was freed.
+        patch = next(PATCHES.glob("0017-*.patch")).read_text()
+        self.assertIn("\n-      g_main_loop_quit (self->loop);\n", patch)
+        self.assertIn("\n+      g_source_attach (source, self->context);\n", patch)
+        self.assertEqual(patch.count("+  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));"), 4)
+        self.assertIn("# - 0017 ", ELEMENT.read_text())
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()

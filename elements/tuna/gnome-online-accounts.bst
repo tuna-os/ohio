@@ -61,7 +61,11 @@
 # - 0016 makes 0013's provider register as "Tuna Accounts", the name that the
 #   server's sign-in page shows (#387). The Matrix provider keeps its name.
 #   Ohio's own until it lands in the fork, as 0010.
-# - 0017 adds the client of tuta-helper, from the unofficial Tuta SDK
+# - 0017 fixes two faults of a Matrix or OAuth mail sign-in that ends early:
+#   the dialog waited for ever when it failed right after it began, and
+#   Settings used freed memory when the person closed the dialog. Fixes of
+#   0002 and 0013, so they go into the fork.
+# - 0018 adds the client of tuta-helper, from the unofficial Tuta SDK
 #   (#399): it keeps one helper and the session of a Tuta account. Only its
 #   test is built, against a fake helper; `just test-goa-providers` runs it.
 #   There is no provider and no helper in the image. Offering the unofficial
