@@ -6,10 +6,16 @@
 #   sign-in to mail servers (#359), to the webdav collection backend (#365).
 #   Without it such an account gets no mail, calendar or contacts here.
 #   Carried for as long as that provider is.
+# - 0002 adds the SASL mechanism OAUTHBEARER (RFC 7628), which the servers of
+#   that provider must offer; 3.62.2 has only XOAUTH2 (#372).
+# - 0003 uses it for the mail of "mail_oauth" accounts. Others keep XOAUTH2.
+#
+# scripts/eds-mail-oauth-test.sh builds the release with the patches and runs
+# their tests.
 #
 # Keep the source, dependencies and options in step with upstream's element;
 # when gnome-build-meta moves evolution-data-server to a new release, rebase
-# the patch onto it and copy the new release's function into
+# the patches onto it and copy the new release's function into
 # scripts/testdata/evolution-data-server/. The build tools are
 # freedesktop-sdk's cmake stack in place of GNOME's recc wrapper.
 kind: cmake

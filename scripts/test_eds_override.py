@@ -65,8 +65,9 @@ class EdsOverrideTests(unittest.TestCase):
             self.assertRegex(header, r"\nExit: \S", patch.name)
 
     def test_the_patched_module_maps_each_goa_provider_type(self) -> None:
-        # Applies the patch queue to the release's own mapping function and
-        # runs the result.
+        # Applies the patch of the mapping to the release's own function and
+        # runs the result. scripts/eds-mail-oauth-test.sh applies the whole
+        # queue to the release and tests the other patches.
         version = re.search(r"evolution-data-server-([0-9.]+)\.tar\.xz", ELEMENT.read_text())[1]
         expected = {
             "mail_oauth": "webdav",  # the OAuth mail provider (#365)
@@ -84,12 +85,12 @@ class EdsOverrideTests(unittest.TestCase):
             module = Path(tmp) / MODULE
             module.parent.mkdir(parents=True)
             shutil.copy(FIXTURES / f"get-backend-name-{version}.c", module)
-            for patch in sorted(PATCHES.glob("*.patch")):
-                applied = subprocess.run(
-                    ["patch", "-d", tmp, "-p1", "--fuzz=0", "-i", str(patch)],
-                    text=True, capture_output=True,
-                )
-                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            (patch,) = PATCHES.glob("0001-*.patch")
+            applied = subprocess.run(
+                ["patch", "-d", tmp, "-p1", "--fuzz=0", "-i", str(patch)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
             program = Path(tmp) / "mapping"
             source = Path(tmp) / "mapping.c"
             source.write_text(PROGRAM % module)

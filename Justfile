@@ -621,6 +621,11 @@ test-gvfs-google-drive:
 test-goa-providers:
     scripts/goa-provider-test.sh
 
+# Build evolution-data-server's mail parts with Ohio's patches and run the OAUTHBEARER tests.
+[group('test')]
+test-eds-mail-oauth:
+    scripts/eds-mail-oauth-test.sh
+
 # Build goa-daemon with Ohio's patches and run the tests of its sandbox caller filter.
 [group('test')]
 test-goa-caller-filter:
