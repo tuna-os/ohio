@@ -16,6 +16,7 @@ disagrees with this page.
 | `build-iso.yml` | After each build, PRs, manual, called by promotion | The live ISO and its boot gate |
 | `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system |
 | `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` in lockstep on `ohio` and `ohio-nvidia` by digest after both ISO and install gates |
+| `merge-dakota.yml` | Daily, manual | One pull request that merges Dakota's newest green `testing` build ([rules](../scripts/merge_dakota.py)). Merge it with a merge commit, never a squash. It leaves Ohio's workflows and signing files alone, and fails with a list of files when a conflict needs a person |
 | `track-bst-sources.yml`, `track-tuna-desktop.yml`, `follow-dakota.yml` | Daily | Pull requests that update `.bst` sources, Tuna Desktop and the Dakota junctions |
 
 The tracking workflows open their pull requests with the tuna-os `BOT_TOKEN`

@@ -83,6 +83,11 @@ LIVE_ACCOUNT = {
 }
 
 
+# How long GDM shows its login screen before the live session starts again.
+RELOGIN_SECONDS = 5
+SUDOERS_MODE = 0o440
+
+
 class BuildFailed(Exception):
     """The ISO cannot be built. The message says why."""
 
@@ -155,21 +160,29 @@ def os_release(path: Path) -> dict[str, str]:
     return values
 
 
-def loader_entry(name: str, version: str, bootdir: str, image_id: str, arguments: list[str]) -> str:
-    """The one boot entry of the ISO.
+def loader_entry(name: str, version: str, bootdir: str, image_id: str, arguments: list[str],
+                 basic_graphics: bool = False) -> str:
+    """A boot entry of the ISO.
 
     The composefs digest is optional ("?"): the seed has no fs-verity, the
-    installer turns it on.
+    installer turns it on. The basic graphics entry keeps the GPU drivers
+    from taking the screen over (nomodeset), for computers whose desktop
+    does not come up otherwise; the firmware's display does the drawing.
     """
     masks = "".join(f" systemd.mask={unit}" for unit in LIVE_MASKS)
+    title = f"{name} Live (basic graphics)" if basic_graphics else f"{name} Live"
+    if basic_graphics:
+        arguments = [*arguments, "nomodeset"]
     return (
-        f"title {name} Live\n"
+        f"title {title}\n"
         f"version {version}\n"
         f"linux /{bootdir}/vmlinuz\n"
         f"initrd /{bootdir}/initrd\n"
         f"initrd /{bootdir}/live.cpio\n"
         f"options root=LABEL=dakota-live rootfstype=btrfs ro dakota.live{masks}"
         f" systemd.firstboot=no {' '.join(arguments)} composefs.digest=?v1-sha512-12:{image_id}\n"
+        # The menu sorts by this, and boots the first entry: the normal one.
+        f"sort-key dakota-live-{2 if basic_graphics else 1}\n"
     )
 
 
@@ -211,13 +224,19 @@ def with_wheel_member(group: str, user: str) -> str:
 
 
 def with_automatic_login(config: str, user: str) -> str:
-    """GDM's custom.conf with automatic login for `user`."""
+    """GDM's custom.conf with automatic login for `user`.
+
+    GDM logs a user in automatically once per boot. The timed login is what
+    brings the live session back after it ended or failed to start: without
+    it the screen stays on a login prompt the live user cannot pass.
+    """
     if re.search(r"^AutomaticLogin=", config, re.MULTILINE):
         return config
     if not re.search(r"^\[daemon\]$", config, re.MULTILINE):
         config = "[daemon]\n" + config
-    return re.sub(r"^\[daemon\]$", f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={user}",
-                  config, count=1, flags=re.MULTILINE)
+    login = (f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={user}\n"
+             f"TimedLoginEnable=True\nTimedLogin={user}\nTimedLoginDelay={RELOGIN_SECONDS}")
+    return re.sub(r"^\[daemon\]$", login, config, count=1, flags=re.MULTILINE)
 
 
 # -- files ---------------------------------------------------------------
@@ -302,6 +321,10 @@ def live_session(etc: Path, var: Path, tree: Path) -> None:
         rewrite(path, lambda text, entry=entry: text if re.search(r"^live:", text, re.MULTILINE)
                 else text + entry + "\n")
     rewrite(etc / "group", lambda text: with_wheel_member(text, "live"))
+    # BuildStream keeps only the executable bit of a file's mode, so the
+    # mode sudo expects for its rules is given here.
+    for rule in (etc / "sudoers.d").glob("*dakota-live"):
+        rule.chmod(SUDOERS_MODE)
     gdm = etc / "gdm/custom.conf"
     gdm.parent.mkdir(parents=True, exist_ok=True)
     if not gdm.exists():
@@ -439,9 +462,11 @@ def build(image: Path, out: Path, reference: str) -> None:
     tool("mkcpio.py", hook, esp / bootdir / "live.cpio")
 
     release = os_release(extracted / "usr/lib/os-release")
-    (esp / "loader/entries/dakota-live.conf").write_text(loader_entry(
-        release.get("NAME", "Bluefin"), release.get("VERSION_ID", "0"), bootdir, image_id,
-        kernel_arguments(extracted / "usr/lib/bootc/kargs.d", machine)))
+    entry = (release.get("NAME", "Bluefin"), release.get("VERSION_ID", "0"), bootdir, image_id,
+             kernel_arguments(extracted / "usr/lib/bootc/kargs.d", machine))
+    (esp / "loader/entries/dakota-live.conf").write_text(loader_entry(*entry))
+    (esp / "loader/entries/dakota-live-basic-graphics.conf").write_text(
+        loader_entry(*entry, basic_graphics=True))
     (esp / "loader/loader.conf").write_text("timeout 3\n")
     set_times(esp, epoch)
 
