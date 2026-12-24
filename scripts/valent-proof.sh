@@ -137,7 +137,6 @@ valent_wait || { echo "::error::Valent did not start"; exit 1; }
 answered=""
 for attempt in 1 2 3; do
     if [ "$attempt" -gt 1 ]; then
-        sleep 3
         # A failed restart shows as a failed attempt below.
         valent_on_bus || { valent_activate && valent_wait; } || true
     fi
@@ -146,8 +145,14 @@ for attempt in 1 2 3; do
         answered=$attempt
         break
     fi
+    # Before the diagnostics: systemd-coredump needs a moment.
+    sleep 3
     echo "GetManagedObjects attempt ${attempt} of 3 failed; recent user journal lines about Valent:"
     journalctl --user --boot --no-pager --lines=500 2>/dev/null | grep -i valent | tail -n 20 || true
+    # The cause: a crash's backtrace, whose frames the grep above drops.
+    echo "Valent's latest coredump, if it crashed:"
+    { sudo -n coredumpctl -1 --no-pager info valent 2>/dev/null ||
+        coredumpctl -1 --no-pager info valent 2>&1; } | head -n 300 || true
 done
 [ -n "$answered" ] || { echo "::error::Valent's device model did not answer"; exit 1; }
 [ "$answered" -eq 1 ] ||
