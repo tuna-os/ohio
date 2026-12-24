@@ -339,6 +339,29 @@ class RuntimeCheckTests(unittest.TestCase):
         self.entry("boot/efi", "new", "Bluefin", self.BOOTED)
         self.assert_failed("boot.bls")
 
+    def test_installed_proof_reads_the_root_only_esp(self):
+        # systemd mounts the ESP for root only, and the proof's ssh user is
+        # not root: run the proof's own contract section against such an ESP.
+        proof = (ROOT / "scripts/branding-proof.sh").read_text()
+        section = proof[proof.index("# The image's own branding contract"):]
+        section = section[:section.index('\nif [ "$fails"')]
+        section = section.replace("/usr/libexec/tunaos/", f"{self.root}/usr/libexec/tunaos/")
+        loader = self.root / "boot/efi/loader"
+        loader.chmod(0)
+        self.addCleanup(loader.chmod, 0o755)
+        # Root reads it: the stub opens the directory, then runs the command.
+        self.stub("sudo", "")
+        (self.bin / "sudo").write_text(
+            f'#!/bin/sh\n[ "$1" = -n ] || exit 1\nshift\nchmod 755 "{loader}"\nexec "$@"\n')
+        result = subprocess.run(
+            ["bash", "-uo", "pipefail", "-c",
+             'fails=0\nok() { echo "ok: $*"; }\nfail() { echo "FAIL: $*"; fails=$((fails + 1)); }\n'
+             + section + '\necho "fails=$fails"'],
+            check=False, capture_output=True, text=True, timeout=60,
+            env={**os.environ, "SIBLING_BRANDING_ROOT": str(self.root),
+                 "PATH": f"{self.bin}:{os.environ['PATH']}"})
+        self.assertIn("fails=0", result.stdout, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

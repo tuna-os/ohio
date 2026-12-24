@@ -1,0 +1,112 @@
+#!/usr/bin/python3 -I
+"""Move a bluefin-cli inherited from Bluefin's experimental tap to tuna-os/tap.
+
+ublue-os/experimental-tap dropped the bluefin-cli formula, so on a machine
+switched in place from Bluefin `brew upgrade` never moves the old release,
+which prints its own greeting beside uwelcome's (tuna-os/ohio#257).
+
+The formula is downloaded before the old install is removed, so a failed
+download changes nothing. If the final install fails, a marker in the user's
+state directory makes the next login finish the job. Every failure prints the
+manual commands and exits 0. Any other bluefin-cli, or none, is left alone.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+NAME = "bluefin-cli"
+OLD_TAP = "ublue-os/experimental-tap"
+NEW_TAP = "tuna-os/tap"
+FORMULA = f"{NEW_TAP}/{NAME}"
+MANUAL_STEPS = f"""\
+ohio-bluefin-cli-migrate: {{reason}}. To move {NAME} to {NEW_TAP} yourself, run:
+  brew tap {NEW_TAP}
+  brew uninstall --ignore-dependencies {NAME}
+  brew install {FORMULA}"""
+
+
+def installed_tap(keg: Path) -> str | None:
+    """The tap in the keg's install receipt; None if it has none.
+
+    `brew info` cannot answer this: the old tap no longer has the formula.
+    """
+    try:
+        receipt = json.loads((keg / "INSTALL_RECEIPT.json").read_text(encoding="utf-8"))
+        return receipt["source"]["tap"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def migrate(brew: Path, pending: Path, installed: bool) -> str | None:
+    """Reinstall from the new tap; return why it failed, or None."""
+    # Touch nothing but bluefin-cli.
+    env = {**os.environ, "HOMEBREW_NO_AUTOREMOVE": "1", "HOMEBREW_NO_INSTALL_CLEANUP": "1"}
+
+    def run(*args: str) -> bool:
+        return subprocess.run(
+            [brew, *args], env=env, stdin=subprocess.DEVNULL, check=False
+        ).returncode == 0
+
+    if not run("tap", NEW_TAP):
+        return f"could not tap {NEW_TAP}"
+    # Homebrew refuses to load an untrusted tap's formula. `brew install` trusts
+    # one named in full, `brew fetch` does not. Older releases have no `trust`.
+    run("trust", "--formula", FORMULA)
+    if not run("fetch", "--formula", FORMULA):
+        return f"could not download {FORMULA}"
+    if installed:
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.touch()
+        if not run("uninstall", "--ignore-dependencies", NAME):
+            return f"could not uninstall the {OLD_TAP} release"
+    if not run("install", "--formula", FORMULA):
+        return f"could not install {FORMULA}"
+    pending.unlink(missing_ok=True)
+    return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # Not /var/home/linuxbrew: Homebrew rejects bottles under that spelling.
+    parser.add_argument("--prefix", type=Path, default=Path("/home/linuxbrew/.linuxbrew"))
+    parser.add_argument(
+        "--wait-online", action="store_true", help="wait up to a minute for the network"
+    )
+    args = parser.parse_args()
+
+    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    pending = Path(state) / "ohio/bluefin-cli-migrate-pending"
+    keg = args.prefix / "opt" / NAME
+    installed = keg.exists()
+
+    if installed and installed_tap(keg) != OLD_TAP:
+        pending.unlink(missing_ok=True)
+        return 0
+    if not installed and not pending.exists():
+        return 0
+    # Homebrew belongs to one user; the others cannot change it.
+    if not os.access(args.prefix / "Cellar", os.W_OK):
+        return 0
+
+    brew = args.prefix / "bin/brew"
+    if not os.access(brew, os.X_OK):
+        reason = f"{brew} is missing"
+    else:
+        if args.wait_online and os.access("/usr/bin/nm-online", os.X_OK):
+            subprocess.run(["/usr/bin/nm-online", "-q", "-t", "60"], check=False)
+        try:
+            reason = migrate(brew, pending, installed)
+        except OSError as error:
+            reason = str(error)
+    if reason:
+        print(MANUAL_STEPS.format(reason=reason), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

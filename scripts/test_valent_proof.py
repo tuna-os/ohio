@@ -67,13 +67,44 @@ FAKE_GSETTINGS = r'''#!/usr/bin/bash
 FAKE_GDBUS = r'''#!/usr/bin/bash
 case "$*" in
     *Extensions.List*)
+        if [ -n "${FAKE_LIST:-}" ]; then printf '%s\n' "$FAKE_LIST"; exit 0; fi
         state=running; [ "$FAKE_GUEST" = not-running ] && state=failed
-        echo "('[{\"id\":\"org.tuna.extensions.Valent\",\"state\":\"$state\"}]',)" ;;
-    *Application.Activate*) [ "$FAKE_GUEST" != activate ] ;;
-    *NameHasOwner*) [ "$FAKE_GUEST" = not-started ] && echo "(false,)" || echo "(true,)" ;;
-    *GetManagedObjects*) [ "$FAKE_GUEST" != no-model ] ;;
+        valent='{"capabilities":[{"name":"add-quick-settings-toggle"}],"error":null,"id":"org.tuna.extensions.Valent",'
+        valent+='"sandbox":{"dbus_talk":["org.tunaos.valent"]},"state":"'$state'"}'
+        # gdbus prints GVariant text: a string holding an apostrophe (Agent
+        # Quota's "agents' quota") is double-quoted, with each " escaped.
+        if [ "${FAKE_APOSTROPHE:-1}" = 1 ]; then
+            list='[{"description":"your agents'\'' quota","id":"org.tuna.extensions.AgentQuota","state":"off"},'"$valent]"
+            printf '("%s",)\n' "${list//\"/\\\"}"
+        else
+            printf "('%s',)\n" "[$valent]"
+        fi ;;
+    *Application.Activate*)
+        [ "$FAKE_GUEST" != activate ] || exit 1
+        [ -z "${FAKE_STATE:-}" ] || { echo activate >>"$FAKE_STATE/calls"; rm -f "$FAKE_STATE/gone"; } ;;
+    *NameHasOwner*)
+        if [ "$FAKE_GUEST" = not-started ] || [ -e "${FAKE_STATE:-/nonexistent}/gone" ]; then
+            echo "(false,)"
+        else
+            echo "(true,)"
+        fi ;;
+    *GetManagedObjects*)
+        [ "$FAKE_GUEST" != no-model ] || exit 1
+        [ -n "${FAKE_STATE:-}" ] || exit 0
+        echo model >>"$FAKE_STATE/calls"
+        # The first FAKE_DROPS calls get no reply: Valent leaves the bus.
+        if [ "$(grep -c model "$FAKE_STATE/calls")" -le "${FAKE_DROPS:-0}" ]; then
+            : >"$FAKE_STATE/gone"
+            exit 1
+        fi ;;
     *) exit 99 ;;
 esac
+'''
+
+FAKE_JOURNALCTL = r'''#!/usr/bin/bash
+[ "${FAKE_JOURNAL_FAILS:-0}" != 1 ] || exit 1
+echo "host valent[1]: Valent crashed here"
+echo "host other[2]: unrelated line"
 '''
 
 DECL = "[Flatpak Preinstall org.tunaos.valent]\nBranch=stable\nIsRuntime=false\n"
@@ -85,7 +116,8 @@ class ValentProof(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             bindir = pathlib.Path(d)
             for name, body in (("sshpass", FAKE_SSHPASS), ("sleep", "#!/usr/bin/bash\nexit 0\n"),
-                               ("gsettings", FAKE_GSETTINGS), ("gdbus", FAKE_GDBUS)):
+                               ("gsettings", FAKE_GSETTINGS), ("gdbus", FAKE_GDBUS),
+                               ("journalctl", FAKE_JOURNALCTL)):
                 p = bindir / name
                 p.write_text(body)
                 p.chmod(0o755)
@@ -152,6 +184,70 @@ class ValentProof(unittest.TestCase):
         r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "ok"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("::error::", r.stdout)
+
+    def run_drops(self, drops, **env):
+        with tempfile.TemporaryDirectory() as state:
+            r = self.run_proof(installed="1", extra_env={
+                "FAKE_GUEST": "ok", "FAKE_STATE": state, "FAKE_DROPS": str(drops), **env})
+            return r, (pathlib.Path(state) / "calls").read_text().split()
+
+    def test_dropped_model_call_is_retried_and_warned(self):
+        for drops in (1, 2):
+            with self.subTest(drops=drops):
+                r, calls = self.run_drops(drops)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("::error::", r.stdout)
+                self.assertIn("::warning::Valent dropped the first call", r.stdout)
+                self.assertEqual(r.stdout.count("Valent crashed here"), drops)
+                self.assertNotIn("unrelated line", r.stdout)
+                # Valent left the bus, so each retry activates it again first.
+                self.assertEqual(calls, ["activate", "model"] * (drops + 1))
+
+    def test_model_call_gives_up_after_three_attempts(self):
+        r, calls = self.run_drops(3)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::Valent's device model did not answer", r.stdout)
+        self.assertNotIn("Valent dropped the first call", r.stdout)
+        self.assertEqual(calls.count("model"), 3)
+        self.assertEqual(r.stdout.count("Valent crashed here"), 3)
+
+    def test_unreadable_journal_does_not_fail_the_retry(self):
+        r, _ = self.run_drops(1, FAKE_JOURNAL_FAILS="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_answering_model_is_not_warned(self):
+        r, calls = self.run_drops(0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Valent dropped", r.stdout)
+        self.assertEqual(calls, ["activate", "model"])
+
+    def test_running_extension_is_read_from_either_gvariant_quoting(self):
+        for apostrophe in ("1", "0"):
+            with self.subTest(apostrophe=apostrophe):
+                r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "ok",
+                                                             "FAKE_APOSTROPHE": apostrophe})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_not_running_reports_valents_state(self):
+        # The whole list is longer than a GitHub annotation keeps.
+        r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "not-running"})
+        self.assertIn("::error::the shell is not running Valent's extension: state=failed error=None",
+                      r.stdout)
+
+    def test_escaped_gdbus_reply(self):
+        # An apostrophe in any description makes gdbus quote the whole reply
+        # with double quotes and escape every inner quote.
+        for state, code in (("running", 0), ("failed", 1)):
+            with self.subTest(state):
+                reply = (r'''("[{\"id\":\"org.tuna.extensions.AgentQuota\",'''
+                         r'''\"description\":\"agents' quota\",\"state\":\"running\"},'''
+                         r'''{\"id\":\"org.tuna.extensions.Valent\",'''
+                         r'''\"state\":\"STATE\"}]",)''').replace("STATE", state)
+                r = self.run_proof(installed="1",
+                                   extra_env={"FAKE_GUEST": "ok", "FAKE_LIST": reply})
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                errors = [line for line in r.stdout.splitlines() if line.startswith("::error::")]
+                self.assertEqual(len(errors), code, r.stdout)
 
     def test_missing_preinstall_optional_skips_for_pr(self):
         r = self.run_proof(preinstall_exists="0", extra_env={"OHIO_VALENT_PROOF": "optional"})

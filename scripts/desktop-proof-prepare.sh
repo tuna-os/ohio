@@ -7,7 +7,9 @@
 # In each deployment's /etc it turns on GDM automatic login for <user>, so the
 # first boot lands on the Tuna desktop, enables sshd with password logins,
 # so scripts/desktop-fastfetch-proof.sh can open a terminal in that session,
-# and gives <user> passwordless sudo for scripts/system-proof.sh.
+# and gives <user> passwordless sudo for scripts/system-proof.sh. It also keeps
+# that desktop bare and lit: no welcome dialog, no Initial Setup window and no
+# idle blanking, each of which hides the terminal from the proof's OCR.
 # Only the E2E harness calls this; an installed system never gets it.
 set -euo pipefail
 
@@ -37,5 +39,20 @@ for etc in "${etcs[@]}"; do
     mkdir -p "$etc/sudoers.d"
     printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER_NAME" > "$etc/sudoers.d/90-ohio-e2e"
     chmod 0440 "$etc/sudoers.d/90-ohio-e2e"
+    # The image's dconf profile reads the distro database
+    # (elements/bluefin/common.bst). Mark Tuna's welcome dialog as shown.
+    mkdir -p "$etc/dconf/db/distro.d"
+    cat > "$etc/dconf/db/distro.d/99-ohio-e2e" <<'DCONF'
+[org/gnome/shell]
+welcome-dialog-last-shown-version='99.0'
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+DCONF
+    dconf update "$etc/dconf/db"
+    # Initial Setup's AI Assistant page opens over the desktop at first login
+    # (patches/gnome-initial-setup/).
+    mkdir -p "$etc/systemd/user"
+    ln -sf /dev/null "$etc/systemd/user/gnome-initial-setup-first-login.service"
     echo "desktop proof: autologin ${USER_NAME} and sshd in ${etc#"$ROOT"}"
 done

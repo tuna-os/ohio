@@ -1,16 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unknown <unknown@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 03:18:38 +0000
-Subject: [PATCH 2/2] fix(brightness): replay dimming after scanout resumes
+Subject: [PATCH] fix(brightness): replay dimming after scanout resumes
 
 Upstream-Status: Pending
 Exit: Drop when the tracked Tuna Desktop revision defers dimming until the owned connector is enabled.
 Signed-off-by: James Reilly <jreilly1821@gmail.com>
 ---
- crates/backlight/src/lib.rs                |  27 +-
- crates/shell-gtk/src/brightness_service.rs | 283 ++++++++++++++-------
- scripts/lib/gnome-brightness-proof.py      |  20 ++
- 3 files changed, 236 insertions(+), 94 deletions(-)
+ crates/backlight/src/lib.rs                |  27 +++-
+ crates/shell-gtk/src/brightness_service.rs | 244 +++++++++++++++++++++--------
+ scripts/lib/gnome-brightness-proof.py      |  20 +++
+ 3 files changed, 227 insertions(+), 64 deletions(-)
 
 diff --git a/crates/backlight/src/lib.rs b/crates/backlight/src/lib.rs
 index 36a02e2e4..cf6e53d3c 100644
@@ -80,7 +80,7 @@ index 36a02e2e4..cf6e53d3c 100644
          assert!(owner_current(&selected).is_err());
          assert!(readback(device).is_err());
 diff --git a/crates/shell-gtk/src/brightness_service.rs b/crates/shell-gtk/src/brightness_service.rs
-index c62378243..6fd63a08a 100644
+index fe01eb4fc..a5cdcef81 100644
 --- a/crates/shell-gtk/src/brightness_service.rs
 +++ b/crates/shell-gtk/src/brightness_service.rs
 @@ -6,6 +6,8 @@ use glib::variant::ToVariant;
@@ -92,37 +92,35 @@ index c62378243..6fd63a08a 100644
  
  const NAME: &str = "org.gnome.Shell.Brightness";
  const PATH: &str = "/org/gnome/Shell/Brightness";
-@@ -16,6 +18,13 @@ const XML: &str = r#"<node><interface name="org.gnome.Shell.Brightness">
- <signal name="BrightnessChanged"/>
- </interface></node>"#;
- type Done = Box<dyn FnOnce(Result<f64, String>)>;
-+
+@@ -53,6 +55,13 @@ impl PolicyChange {
+         self.dimming == Some(true) || self.auto.is_some_and(|auto| auto >= 0.0)
+     }
+ }
++/// A policy write in flight: what to commit, and the request to replay when
++/// scanout stops before it can be read back.
 +#[derive(Clone, Copy)]
 +struct PolicyWrite {
 +    target: Policy,
-+    dimming_request: Option<bool>,
++    change: PolicyChange,
 +}
-+
  pub struct Controller {
      model: RefCell<Model>,
      outputs: Rc<dyn Fn() -> Vec<tuna_output::NativeOutputInfo>>,
-@@ -26,9 +35,12 @@ pub struct Controller {
-     busy: Cell<bool>,
+@@ -64,8 +73,12 @@ pub struct Controller {
      available: Cell<bool>,
      idle_requested: Cell<Option<f64>>,
--    /// The latest dimming / auto-brightness policy that arrived while a
--    /// write was in flight; applied when it completes (gsd-power never retries).
--    policy_requested: Cell<Option<(Policy, bool)>>,
-+    auto_requested: Cell<Option<f64>>,
-+    /// The latest request while a write is in flight or scanout is disabled.
-+    dimming_requested: Cell<Option<bool>>,
-+    dimming_retry_queued: Cell<bool>,
+     /// The dimming / auto-brightness changes that arrived while a write was
+-    /// in flight; applied when it completes (gsd-power never retries).
++    /// in flight, or a dimming change while scanout is disabled; applied when
++    /// the write completes or scanout resumes (gsd-power never retries).
+     policy_requested: Cell<Option<PolicyChange>>,
++    scanout_retry_queued: Cell<bool>,
 +    /// Successful logind writes whose readback was blocked by scanout reset.
 +    unread_dimming: RefCell<Vec<(String, u32)>>,
      settings: RefCell<Option<gio::Settings>>,
      /// `org.tuna.shell.brightness` `floor`, the user's setting.
      floor_setting: Cell<Floor>,
-@@ -65,6 +77,10 @@ impl InventoryError {
+@@ -102,6 +115,10 @@ impl InventoryError {
                  None
              }
              Err(e) if self.0.as_deref() == Some(e) => None,
@@ -133,7 +131,16 @@ index c62378243..6fd63a08a 100644
              Err(e) => {
                  self.0 = Some(e.to_owned());
                  Some(format!("tuna-shell-gtk: brightness inventory: {e}"))
-@@ -118,7 +134,20 @@ impl Controller {
+@@ -147,6 +164,8 @@ impl Controller {
+             available: Cell::new(false),
+             idle_requested: Cell::new(None),
+             policy_requested: Cell::new(None),
++            scanout_retry_queued: Cell::new(false),
++            unread_dimming: RefCell::new(Vec::new()),
+             settings: RefCell::new(None),
+             floor_setting: Cell::new(Floor::Gnome),
+             locked: Cell::new(false),
+@@ -182,7 +201,20 @@ impl Controller {
              self.watch(devices.iter().map(|d| d.path.join("actual_brightness")));
          }
          let changed = match devices {
@@ -155,30 +162,28 @@ index c62378243..6fd63a08a 100644
              Err(_) => {
                  // Preserve the user baseline across transient read failures.
                  false
-@@ -144,7 +173,7 @@ impl Controller {
+@@ -208,7 +240,7 @@ impl Controller {
          // The current!=target filter below avoids redundant writes; when
          // an external change on one output cancels global dimming, remaining
          // outputs (which still reflect the dimmed value) are restored here.
 -        if available && changed {
-+        if available && changed && self.dimming_requested.get().is_none() {
++        if available && changed && !self.dimming_pending() {
              let targets = self.model.borrow().targets();
              if let Ok(targets) = targets {
                  let pending: Vec<_> = targets
-@@ -424,17 +453,31 @@ impl Controller {
-                 return;
+@@ -231,6 +263,11 @@ impl Controller {
              }
          }
--        if let Some((policy, reset)) = self.policy_requested.take() {
--            self.policy(
--                policy,
--                reset,
-+        if let Some(value) = self.dimming_requested.get() {
-+            self.set_dimming(
-+                value,
-                 Box::new(|result| {
-                     if let Err(error) = result {
--                        eprintln!("tuna-shell-gtk: deferred brightness policy: {error}");
-+                        eprintln!("tuna-shell-gtk: deferred dimming: {error}");
+     }
++    fn dimming_pending(&self) -> bool {
++        self.policy_requested
++            .get()
++            .is_some_and(|change| change.dimming.is_some())
++    }
+     /// Re-read the inventory on the main loop soon, once however often
+     /// this is called before it runs: the outputs changed, or a watched
+     /// backlight did.
+@@ -497,7 +534,9 @@ impl Controller {
                      }
                  }),
              );
@@ -186,109 +191,78 @@ index c62378243..6fd63a08a 100644
 +            if self.busy.get() {
 +                return;
 +            }
-+        }
-+        if let Some(value) = self.auto_requested.take() {
-+            self.set_auto(
-+                value,
-+                Box::new(|result| {
-+                    if let Err(error) = result {
-+                        eprintln!("tuna-shell-gtk: deferred automatic brightness: {error}");
-+                    }
-+                }),
-+            );
-+            if self.busy.get() {
-+                return;
-+            }
          }
          let Some(idle) = self.idle_requested.take() else {
              return;
-@@ -449,6 +492,7 @@ impl Controller {
-         self.policy(
-             policy,
-             true,
-+            None,
-             Box::new(|result| {
-                 if let Err(error) = result {
-                     eprintln!("tuna-shell-gtk: live idle brightness: {error}");
-@@ -465,19 +509,57 @@ impl Controller {
-             }
+@@ -529,7 +568,6 @@ impl Controller {
          });
      }
--    fn policy(self: &Rc<Self>, policy: Policy, reset: bool, done: Done) {
-+    fn set_dimming(self: &Rc<Self>, value: bool, done: Done) {
-+        // Do not reconcile the old policy on the first active inventory.
-+        self.dimming_requested.set(Some(value));
-         self.refresh();
--        if !policy.auto.is_finite() {
--            done(Err("non-finite automatic brightness target".into()));
--            return;
--        }
+     fn policy(self: &Rc<Self>, change: PolicyChange, done: Done) {
+-        self.refresh();
+         if change.auto.is_some_and(|auto| !auto.is_finite()) {
+             done(Err("non-finite automatic brightness target".into()));
+             return;
+@@ -537,13 +575,25 @@ impl Controller {
+         // A change still waiting for its turn comes before this one.
+         let earlier = self.policy_requested.take().unwrap_or_default();
+         let merged = earlier.then(change);
++        // Queued before the refresh, so the first inventory after scanout
++        // resumes does not reconcile the old dimming.
++        self.policy_requested.set(Some(merged));
++        self.refresh();
          if self.busy.get() {
--            // Dropping SetDimming(false) here left `dimming` set and every
--            // brightness target clamped to the idle level. Keep the latest.
--            self.policy_requested.set(Some((policy, reset)));
+             // Dropping SetDimming(false) here left `dimming` set and every
+             // brightness target clamped to the idle level.
+-            self.policy_requested.set(Some(merged));
              done(Ok(0.0));
              return;
          }
-+        if self.inventory_error.borrow().0.as_deref() == Some(CONNECTOR_DISABLED)
++        if merged.dimming.is_some()
++            && self.inventory_error.borrow().0.as_deref() == Some(CONNECTOR_DISABLED)
 +            && self.system.borrow().is_some()
 +        {
-+            // Re-modesetting the same connector need not change the output
-+            // inventory or notify actual_brightness. Probe only while a
-+            // request is waiting, with at most one timer outstanding.
-+            if !self.dimming_retry_queued.replace(true) {
-+                let weak = Rc::downgrade(self);
-+                glib::timeout_add_local_once(Duration::from_millis(250), move || {
-+                    if let Some(service) = weak.upgrade() {
-+                        service.dimming_retry_queued.set(false);
-+                        if service.dimming_requested.get().is_some() {
-+                            service.drain_idle();
-+                        }
-+                    }
-+                });
-+            }
++            self.retry_after_scanout();
 +            done(Ok(0.0));
 +            return;
 +        }
-+        self.dimming_requested.set(None);
-+        let mut policy = self.model.borrow().policy;
-+        policy.dimming = value;
-+        self.policy(policy, !value, Some(value), done);
-+    }
-+    fn set_auto(self: &Rc<Self>, value: f64, done: Done) {
-+        self.refresh();
-+        if self.busy.get() {
-+            self.auto_requested.set(Some(value));
-+            done(Ok(0.0));
-+            return;
-+        }
-+        let mut policy = self.model.borrow().policy;
-+        policy.auto = value;
-+        self.policy(policy, value < 0.0, None, done);
-+    }
-+    fn policy(
-+        self: &Rc<Self>,
-+        policy: Policy,
-+        reset: bool,
-+        dimming_request: Option<bool>,
-+        done: Done,
-+    ) {
++        self.policy_requested.set(None);
          if !self.available.get() {
-             if reset {
-                 self.model.borrow_mut().policy = policy;
-@@ -495,7 +577,10 @@ impl Controller {
+             let old = self.model.borrow().policy;
+             self.model.borrow_mut().policy = merged.without_hardware().onto(old);
+@@ -563,19 +613,39 @@ impl Controller {
              Ok(targets) => self.apply(
                  targets.into_iter().map(|(d, n)| (d, n, None)).collect(),
                  false,
 -                Some(policy),
 +                Some(PolicyWrite {
 +                    target: policy,
-+                    dimming_request,
++                    change: merged,
 +                }),
                  done,
              ),
              Err(e) => done(Err(e)),
-@@ -507,7 +592,7 @@ impl Controller {
+         }
+     }
++    /// Re-modesetting the same connector need not change the output inventory
++    /// or notify `actual_brightness`. Probe only while a dimming change is
++    /// waiting, with at most one timer outstanding.
++    fn retry_after_scanout(self: &Rc<Self>) {
++        if self.scanout_retry_queued.replace(true) {
++            return;
++        }
++        let weak = Rc::downgrade(self);
++        glib::timeout_add_local_once(Duration::from_millis(250), move || {
++            if let Some(service) = weak.upgrade() {
++                service.scanout_retry_queued.set(false);
++                if service.dimming_pending() {
++                    service.drain_idle();
++                }
++            }
++        });
++    }
+     /// One bounded batch at a time. A failed request never reports its requested
+     /// percentage as observed; partial hardware writes are returned as failures.
+     fn apply(
          self: &Rc<Self>,
          targets: Vec<(Device, u32, Option<u32>)>,
          user: bool,
@@ -297,11 +271,13 @@ index c62378243..6fd63a08a 100644
          done: Done,
      ) {
          if targets.is_empty() {
-@@ -535,20 +620,55 @@ impl Controller {
+@@ -603,20 +673,57 @@ impl Controller {
              level: 0.0,
              done: Some(done),
          }));
-+        let dimming_request = policy.and_then(|write| write.dimming_request);
++        let dimming_request = policy
++            .map(|write| write.change)
++            .filter(|change| change.dimming.is_some());
 +        let finish = move |service: &Rc<Self>, result: Result<f64, String>| {
 +            let mut b = batch.borrow_mut();
 +            match result {
@@ -330,12 +306,12 @@ index c62378243..6fd63a08a 100644
 +                    }
 +                }
 +                Ok(b.level)
-+            } else if let Some(value) =
++            } else if let Some(change) =
 +                dimming_request.filter(|_| b.error.iter().all(|e| e == CONNECTOR_DISABLED))
 +            {
-+                if service.dimming_requested.get().is_none() {
-+                    service.dimming_requested.set(Some(value));
-+                }
++                // Whatever arrived during the write is newer.
++                let later = service.policy_requested.take().unwrap_or_default();
++                service.policy_requested.set(Some(change.then(later)));
 +                Ok(0.0)
 +            } else {
 +                Err(b.error.join("; "))
@@ -362,7 +338,7 @@ index c62378243..6fd63a08a 100644
              conn.call(
                  Some("org.freedesktop.login1"),
                  "/org/freedesktop/login1/session/auto",
-@@ -560,7 +680,7 @@ impl Controller {
+@@ -628,7 +735,7 @@ impl Controller {
                  2000,
                  gio::Cancellable::NONE,
                  move |reply| {
@@ -371,7 +347,7 @@ index c62378243..6fd63a08a 100644
                          if !service
                              .output_inventory()?
                              .iter()
-@@ -568,53 +688,37 @@ impl Controller {
+@@ -636,53 +743,37 @@ impl Controller {
                          {
                              return Err("output disappeared during brightness update".into());
                          }
@@ -448,76 +424,16 @@ index c62378243..6fd63a08a 100644
                  },
              );
          }
-@@ -643,7 +747,10 @@ pub fn start(
-         busy: Cell::new(false),
-         available: Cell::new(false),
-         idle_requested: Cell::new(None),
--        policy_requested: Cell::new(None),
-+        auto_requested: Cell::new(None),
-+        dimming_requested: Cell::new(None),
-+        dimming_retry_queued: Cell::new(false),
-+        unread_dimming: RefCell::new(Vec::new()),
-         settings: RefCell::new(None),
-         floor_setting: Cell::new(Floor::Gnome),
-         locked: Cell::new(false),
-@@ -679,10 +786,14 @@ pub fn start(
+@@ -730,8 +821,6 @@ pub fn start(
              let result = conn
                  .register_object(PATH, &info)
                  .method_call(move |_, _, _, _, method, params, invocation| {
 -                    // Observe external user changes before deriving the next policy.
 -                    methods.refresh();
--                    let mut policy = methods.model.borrow().policy;
--                    let reset = match method {
-+                    let done = |invocation: gio::DBusMethodInvocation| -> Done {
-+                        Box::new(move |result| match result {
-+                            Ok(_) => invocation.return_value(Some(&().to_variant())),
-+                            Err(e) => invocation
-+                                .return_dbus_error("org.gnome.Shell.Brightness.Error.Failed", &e),
-+                        })
-+                    };
-+                    match method {
+                     let change = match method {
                          "SetDimming" => {
                              let Some((value,)) = params.get::<(bool,)>() else {
-                                 invocation.return_dbus_error(
-@@ -691,8 +802,7 @@ pub fn start(
-                                 );
-                                 return;
-                             };
--                            policy.dimming = value;
--                            !value
-+                            methods.set_dimming(value, done(invocation));
-                         }
-                         "SetAutoBrightnessTarget" => {
-                             let Some((value,)) = params.get::<(f64,)>() else {
-@@ -709,8 +819,7 @@ pub fn start(
-                                 );
-                                 return;
-                             }
--                            policy.auto = value;
--                            value < 0.0
-+                            methods.set_auto(value, done(invocation));
-                         }
-                         _ => {
-                             invocation.return_dbus_error(
-@@ -719,16 +828,7 @@ pub fn start(
-                             );
-                             return;
-                         }
--                    };
--                    methods.policy(
--                        policy,
--                        reset,
--                        Box::new(move |result| match result {
--                            Ok(_) => invocation.return_value(Some(&().to_variant())),
--                            Err(e) => invocation
--                                .return_dbus_error("org.gnome.Shell.Brightness.Error.Failed", &e),
--                        }),
--                    );
-+                    }
-                 })
-                 .property(move |_, _, _, _, name| match name {
-                     "HasBrightnessControl" => {
-@@ -745,9 +845,8 @@ pub fn start(
+@@ -798,9 +887,8 @@ pub fn start(
          |_, _| {},
          |_, _| {},
      );
@@ -529,11 +445,50 @@ index c62378243..6fd63a08a 100644
      service
  }
  
+@@ -915,6 +1003,38 @@ mod tests {
+         assert_eq!(policy.auto, -1.0);
+     }
+ 
++    #[test]
++    fn a_disabled_connector_is_not_logged_but_later_failures_are() {
++        let mut latch = InventoryError::default();
++        assert_eq!(latch.note(Err(CONNECTOR_DISABLED)), None);
++        assert_eq!(latch.0.as_deref(), Some(CONNECTOR_DISABLED));
++        assert!(latch.note(Err("owned connector inactive")).is_some());
++    }
++
++    /// Reconciling the old policy first would flash the old brightness.
++    #[test]
++    fn only_a_waiting_dimming_change_holds_back_reconciliation() {
++        let service = controller();
++        service.busy.set(true);
++        service.policy(
++            PolicyChange {
++                auto: Some(-1.0),
++                ..Default::default()
++            },
++            Box::new(|r| assert!(r.is_ok())),
++        );
++        assert!(!service.dimming_pending());
++        service.policy(
++            PolicyChange {
++                dimming: Some(true),
++                ..Default::default()
++            },
++            Box::new(|r| assert!(r.is_ok())),
++        );
++        assert!(service.dimming_pending());
++        assert_eq!(service.policy_requested.get().unwrap().auto, Some(-1.0));
++    }
++
+     #[test]
+     fn a_repeated_inventory_failure_is_logged_once_per_change() {
+         let mut latch = InventoryError::default();
 diff --git a/scripts/lib/gnome-brightness-proof.py b/scripts/lib/gnome-brightness-proof.py
-index 737c68a18..5d957538a 100644
+index e8e66aecc..33cfd802b 100644
 --- a/scripts/lib/gnome-brightness-proof.py
 +++ b/scripts/lib/gnome-brightness-proof.py
-@@ -274,6 +274,26 @@ def main():
+@@ -283,6 +283,26 @@ def main():
              request('SetAutoBrightnessTarget',0.8);observe(absolute(0.8+relative-0.5))
              request('SetAutoBrightnessTarget',-1.0);observe(baseline)
              request('SetAutoBrightnessTarget',float('nan'),True);observe(baseline)
@@ -560,3 +515,5 @@ index 737c68a18..5d957538a 100644
              if args.other_device:
                  request('SetDimming',True);observe(absolute(min(idle,relative)))
                  other_dimmed=other_abs(min(idle,other_rel))
+-- 
+2.54.0

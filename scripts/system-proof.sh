@@ -18,14 +18,23 @@
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
 #     (files/dconf/10-tuna-blur);
+#   - tuna-identityd, its user unit and its D-Bus activation file are
+#     installed, and D-Bus activation of org.tunaos.Identity1 answers;
 #   - after the Tuna login, the boot transaction finished: no systemd job
 #     left (plymouth-quit-wait), multi-user.target and graphical.target
-#     active, the system not "starting", and Power Profiles answers on D-Bus.
+#     active, the system not "starting", and Power Profiles answers on D-Bus;
+#   - ohio-bluefin-cli-migrate.service runs at login, moves a stand-in for
+#     Bluefin's old bluefin-cli to tuna-os/tap, and a terminal greets once.
+#     A pull request run whose payload lacks the hook runs this checkout's
+#     hook and unit instead. That proves the move and the single greeting
+#     under the real systemd and Homebrew, but not that the image ships the
+#     hook or that it starts at login; an image with the hook proves those.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
 # OHIO_SYSTEM_PROOF=optional skips it, with a warning, when the installed
-# payload predates these fixes (a pull request installs :testing).
+# payload predates these fixes (a pull request installs :testing). The
+# bluefin-cli check is the exception described above.
 # Needs sshpass on the host; the user has passwordless sudo
 # (desktop-proof-prepare.sh).
 set -euo pipefail
@@ -51,6 +60,13 @@ fi
 
 for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
+done
+
+# Used when the installed payload predates the hook; the guest then fails if
+# either file is missing.
+for file in ohio-bluefin-cli-migrate ohio-bluefin-cli-migrate.service; do
+    sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/../files/tuna/bluefin-cli-migrate/$file" \
+        "${USER_NAME}@127.0.0.1:/var/tmp/$file" || echo "::warning::could not copy $file to the installed system"
 done
 
 # shellcheck disable=SC2016 # expanded by the guest shell
@@ -151,6 +167,27 @@ if [ -z "$missing" ]; then
     ok "kinit, klist, kdestroy, ldapsearch, adcli, libldap, libtalloc, libtevent, libtdb, libldb, libdhash, libini_config, sssd, sssctl, sssd_kcm, pam_sss.so, pam_mkhomedir.so and goa-identity-service are installed, PAM and NSS are wired for sss, and root still resolves"
 elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates the enterprise login clients (missing:$missing)"
+else
+    fail "not installed:$missing"
+fi
+
+echo "Identity service (#385)"
+# tuna-identityd is D-Bus activated: the binary, its user unit and the
+# activation file must all be there.
+missing=""
+[ -x /usr/bin/tuna-identityd ] || missing="$missing /usr/bin/tuna-identityd"
+unit=/usr/lib/systemd/user/tuna-identityd.service
+activation=/usr/share/dbus-1/services/org.tunaos.Identity1.service
+for line in ExecStart=/usr/bin/tuna-identityd BusName=org.tunaos.Identity1; do
+    grep -qxF "$line" "$unit" 2>/dev/null || missing="$missing $unit:$line"
+done
+for line in Name=org.tunaos.Identity1 SystemdService=tuna-identityd.service; do
+    grep -qxF "$line" "$activation" 2>/dev/null || missing="$missing $activation:$line"
+done
+if [ -z "$missing" ]; then
+    ok "tuna-identityd, its user unit and its D-Bus activation file are installed"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates tuna-identityd (missing:$missing)"
 else
     fail "not installed:$missing"
 fi
@@ -427,6 +464,22 @@ else:
     fi
 fi
 
+echo "Tuna identity service"
+# "Identity service (#385)" above reports missing files.
+if [ -x /usr/bin/tuna-identityd ]; then
+    # The test account has no Matrix account, so WhoAmI must say so. gdbus,
+    # because busctl prints the error's message without its name.
+    reply=$(timeout 60 gdbus call --session --dest org.tunaos.Identity1 \
+        --object-path /org/tunaos/Identity1 --method org.tunaos.Identity1.WhoAmI 2>&1 || true)
+    case "$reply" in
+        *org.tunaos.Identity1.Error.NoAccount*) ok "WhoAmI activated the daemon: NoAccount" ;;
+        *) fail "WhoAmI did not return NoAccount: ${reply:-no reply}"
+           systemctl --user status tuna-identityd.service --no-pager 2>&1 | sed 's/^/    | /' ;;
+    esac
+else
+    echo "  skipped: tuna-identityd is not installed"
+fi
+
 echo "System targets"
 # elements/tuna/tuna-desktop.bst now carries the GDM session-registration fix
 # (tuna-desktop#1846), so problems here fail the proof by default.
@@ -468,6 +521,139 @@ if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
     ok "Power Profiles answered in $(( $(date +%s) - start )) s"
 else
     tfail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
+fi
+
+echo "bluefin-cli migration"
+# Last, because it changes the Homebrew prefix.
+cli_unit=ohio-bluefin-cli-migrate.service
+cli_copy=""
+if [ ! -x /usr/libexec/ohio-bluefin-cli-migrate ] && [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    cli_copy=$HOME/.config/systemd/user/$cli_unit
+fi
+if [ ! -x /usr/libexec/ohio-bluefin-cli-migrate ] && [ -z "$cli_copy" ]; then
+    fail "/usr/libexec/ohio-bluefin-cli-migrate is not installed"
+elif [ -n "$cli_copy" ] && ! { [ -s /var/tmp/ohio-bluefin-cli-migrate ] && [ -s "/var/tmp/$cli_unit" ]; }; then
+    fail "the installed payload predates ohio-bluefin-cli-migrate, and this checkout's hook and unit could not be copied to /var/tmp"
+else
+    if [ -n "$cli_copy" ]; then
+        echo "  note: the installed payload predates ohio-bluefin-cli-migrate; testing this checkout's copy, so its start at login is not proven here"
+        chmod 0755 /var/tmp/ohio-bluefin-cli-migrate
+        mkdir -p "${cli_copy%/*}"
+        sed 's#^ExecStart=/usr/libexec/#ExecStart=/var/tmp/#' "/var/tmp/$cli_unit" >"$cli_copy"
+        systemctl --user daemon-reload
+    fi
+    brew_prefix=/home/linuxbrew/.linuxbrew
+    cli_prop() { systemctl --user show "$cli_unit" -p "$1" --value; }
+    # Wait up to 5 minutes for the unit to finish.
+    cli_finished() {
+        for _ in $(seq 1 60); do
+            case "$(systemctl --user is-active "$cli_unit")" in
+                active|activating|deactivating) sleep 5 ;;
+                *) return 0 ;;
+            esac
+        done
+        return 1
+    }
+
+    # At login: nothing above started the unit, so a condition check on record
+    # is the user manager's own.
+    tried=$(cli_prop ConditionTimestampMonotonic)
+    if [ -n "$cli_copy" ]; then
+        : # The copied unit was not there at login.
+    elif [ "${tried:-0}" = 0 ]; then
+        fail "the user manager never tried to start $cli_unit in this login"
+    elif [ "$(cli_prop ConditionResult)" = yes ]; then
+        if ! cli_finished; then
+            fail "$cli_unit, started at login, still runs after 5 minutes"
+        else
+            result="Result=$(cli_prop Result) ExecMainStatus=$(cli_prop ExecMainStatus)"
+            if [ "$result" = "Result=success ExecMainStatus=0" ]; then
+                ok "$cli_unit ran at login: $result"
+            else
+                fail "$cli_unit ran at login: $result"
+            fi
+        fi
+    else
+        # Each condition is (type, trigger, negate, parameter, state); a
+        # negative state is unmet.
+        unmet=$(busctl --user --json=short get-property org.freedesktop.systemd1 \
+            /org/freedesktop/systemd1/unit/ohio_2dbluefin_2dcli_2dmigrate_2eservice \
+            org.freedesktop.systemd1.Unit Conditions </dev/null | python3 -I -c '
+import json, sys
+print(*(f"{c[0]}={c[3]}" for c in json.load(sys.stdin)["data"] if c[4] < 0))')
+        if [ "$unmet" = "ConditionPathExists=$brew_prefix/Cellar" ]; then
+            ok "$cli_unit was tried at login and had nothing to do: $brew_prefix/Cellar did not exist at login"
+        else
+            fail "$cli_unit was tried at login, but its condition was not met: ${unmet:-unknown}"
+        fi
+    fi
+
+    # A switched machine: a stand-in for the release Bluefin's tap installed.
+    if [ ! -w "$brew_prefix" ] || [ ! -w "$brew_prefix/Cellar" ]; then
+        echo "  skipped: the switched-machine case, because $brew_prefix or its Cellar is missing or not writable by $(id -un)"
+    else
+        keg=$brew_prefix/Cellar/bluefin-cli/0.11.15
+        rm -rf "$brew_prefix/Cellar/bluefin-cli"
+        mkdir -p "$keg/bin" "$brew_prefix/opt" "$brew_prefix/bin"
+        printf '#!/bin/sh\necho "bluefin-cli 0.11.15 stand-in"\n' >"$keg/bin/bluefin-cli"
+        chmod 0755 "$keg/bin/bluefin-cli"
+        echo '{"source": {"tap": "ublue-os/experimental-tap", "spec": "stable"}}' >"$keg/INSTALL_RECEIPT.json"
+        ln -sfn ../Cellar/bluefin-cli/0.11.15 "$brew_prefix/opt/bluefin-cli"
+        ln -sfn ../Cellar/bluefin-cli/0.11.15/bin/bluefin-cli "$brew_prefix/bin/bluefin-cli"
+
+        since=$(date '+%Y-%m-%d %H:%M:%S')
+        systemctl --user restart "$cli_unit"
+        cli_finished || echo "    | $cli_unit still runs after 5 minutes"
+        sudo -n journalctl --sync
+        log=$(journal --since "$since" "_SYSTEMD_USER_UNIT=$cli_unit" + "USER_UNIT=$cli_unit")
+        tap=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["source"]["tap"])' \
+            "$brew_prefix/opt/bluefin-cli/INSTALL_RECEIPT.json" 2>/dev/null)
+        if [ "$tap" = tuna-os/tap ]; then
+            ok "$cli_unit moved the experimental-tap install to tuna-os/tap"
+
+            # The setup from the issue: bluefin-cli's init in ~/.bashrc. Trace
+            # an interactive login shell on a pty and count the greeting
+            # commands it ran. /etc/profile.d/uwelcome.sh runs a bare
+            # `uwelcome`, bluefin-cli's init `bluefin-cli motd show`.
+            work=$(mktemp -d)
+            [ ! -e ~/.bashrc ] || cp -p ~/.bashrc "$work/bashrc"
+            # shellcheck disable=SC2016 # expanded by the login shell
+            printf '\nexport PATH="$PATH:%s/bin"\neval "$(bluefin-cli init bash)"\n' "$brew_prefix" >>~/.bashrc
+            # Repeat `exit`: a program querying the terminal may swallow one.
+            for _ in $(seq 1 30); do sleep 2; echo exit; done 2>/dev/null |
+                env -u UWELCOME_SHOWN -u BLUEFIN_MOTD_SHOWN -u BLUEFIN_SHELL_ENABLE_MOTD TERM=xterm-256color \
+                    timeout 90 python3 -I -c '
+import os, pty, sys
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "-c", "exec bash -xil 2>\"$0\"", sys.argv[1]])))
+' "$work/trace" >"$work/screen" 2>&1
+            shell_status=${PIPESTATUS[1]}
+            if [ -e "$work/bashrc" ]; then cp -p "$work/bashrc" ~/.bashrc; else rm -f ~/.bashrc; fi
+
+            greeted=$(grep -E '^\++ (uwelcome|bluefin-cli motd( show.*)?)$' "$work/trace")
+            count=$(printf '%s' "$greeted" | grep -c .)
+            if [ "$shell_status" = 124 ]; then
+                fail "an interactive login shell did not exit within 90 s"
+            elif ! grep -Eq '^\++ bluefin-cli init bash$' "$work/trace" ||
+                 ! "$brew_prefix/bin/bluefin-cli" init bash </dev/null 2>/dev/null | grep . >/dev/null; then
+                fail "bluefin-cli's init did not run in an interactive login shell, so its greeting is not proven"
+            elif [ "$count" = 1 ]; then
+                ok "an interactive login shell with bluefin-cli's init ran exactly one greeting: $greeted"
+            else
+                fail "an interactive login shell greeted $count times"
+                printf '%s\n' "$greeted" | sed 's/^/    | /'
+            fi
+            rm -rf "$work"
+        elif printf '%s\n' "$log" | grep -Eq 'ohio-bluefin-cli-migrate: could not (tap|download) '; then
+            echo "  warning: not proven, network: $(printf '%s\n' "$log" | grep -Eo 'could not (tap|download) [^ ]+' | head -1)"
+        else
+            fail "$cli_unit left bluefin-cli from ${tap:-no tap}, not tuna-os/tap:"
+            printf '%s\n' "$log" | sed 's/^/    | /'
+        fi
+    fi
+    if [ -n "$cli_copy" ]; then
+        rm -f "$cli_copy"
+        systemctl --user daemon-reload
+    fi
 fi
 
 echo "${fails} failure(s)"

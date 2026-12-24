@@ -159,7 +159,7 @@ validate:
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate
-    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof
+    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_branding_proof
     python3 -m unittest scripts.test_mimeapps_migrate
     python3 -m unittest scripts.test_systemd_links_migrate
     python3 -m unittest scripts.test_nvidia_migrate
@@ -168,6 +168,7 @@ validate:
     python3 -m unittest scripts.test_just_overrides
     python3 -m unittest scripts.test_validate_coverage
     python3 -m unittest scripts.test_aurora
+    python3 -m unittest scripts.test_bluefin_cli_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
