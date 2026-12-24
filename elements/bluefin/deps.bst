@@ -192,6 +192,7 @@ depends:
   - tuna/mimeapps-migrate.bst
   - tuna/systemd-links-migrate.bst
   - tuna/nvidia-migrate.bst
+  - tuna/bluefin-cli-migrate.bst
 
   # Incus — system container and VM manager.
   - bluefin/incus.bst

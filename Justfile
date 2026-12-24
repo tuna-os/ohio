@@ -167,6 +167,7 @@ validate:
     python3 -m unittest scripts.test_migrate_var_home_passwd
     python3 -m unittest scripts.test_just_overrides
     python3 -m unittest scripts.test_validate_coverage
+    python3 -m unittest scripts.test_bluefin_cli_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst

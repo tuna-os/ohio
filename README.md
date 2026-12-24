@@ -45,6 +45,14 @@ Use `:testing` for the daily build.
 
 If Ohio does not work for you, `sudo bootc rollback` returns to the previous deployment.
 
+**Switching from Bluefin with `bluefin-cli` from Homebrew?** The old `ublue-os/experimental-tap` no longer has it, so it stops updating and each terminal greets you twice. Ohio moves it to `tuna-os/tap` when you log in. If that fails (see `journalctl --user -u ohio-bluefin-cli-migrate`), run:
+
+```sh
+brew tap tuna-os/tap
+brew uninstall --ignore-dependencies bluefin-cli
+brew install tuna-os/tap/bluefin-cli
+```
+
 **NVIDIA GPUs:** `ghcr.io/tuna-os/ohio` is the non-NVIDIA image (AMD, Intel, and Nouveau). To keep the proprietary NVIDIA driver stack (open kernel modules), switch to `ghcr.io/tuna-os/ohio-nvidia` instead:
 
 ```sh
