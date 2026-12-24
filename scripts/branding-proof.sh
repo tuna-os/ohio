@@ -17,7 +17,8 @@
 #     xdg-terminals.list, and xdg-terminal-exec resolves to it.
 # It also screendumps the desktop, before any window opens, to
 # <out_dir>/desktop-wallpaper.png, and writes its log to
-# <out_dir>/branding-proof.log.
+# <out_dir>/branding-proof.log. A failure also names the failed checks in a
+# GitHub annotation.
 #
 # OHIO_BRANDING_PROOF=optional skips the assertions, with a warning, when the
 # installed payload predates Ohio's branding (a pull request installs
@@ -51,6 +52,7 @@ if ! "${SSH[@]}" test -r /usr/share/tunaos/sibling-branding.env; then
         exit 0
     fi
     echo "OHIO_BRANDING_FAIL reason=no-sibling-branding (/usr/share/tunaos/sibling-branding.env)" | tee "$LOG" >&2
+    echo "::error::branding proof failed: no-sibling-branding"
     exit 1
 fi
 
@@ -142,4 +144,12 @@ if [ "$fails" -eq 0 ]; then echo "OHIO_BRANDING_OK wallpaper=$WALLPAPER accent=$
 else echo "OHIO_BRANDING_FAIL failures=$fails"; exit 1; fi
 GUEST
 cat "$LOG"
+if [ "$status" != 0 ]; then
+    # Quoted command output is prefixed with "|", so it never matches.
+    fails=$(awk 'sub(/^ *FAIL:/, "FAIL:") { sub(/\r$/, ""); out = out sep $0; sep = "; " } END { print out }' "$LOG")
+    fails=${fails:0:600}
+    fails=${fails:-no FAIL line, see branding-proof.log}
+    # GitHub decodes %XX in annotations.
+    echo "::error::branding proof failed: ${fails//%/%25}"
+fi
 exit "$status"
