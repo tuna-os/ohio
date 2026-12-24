@@ -88,10 +88,14 @@ jobs:
           image=$(sudo find .aurora-initramfs -name initramfs.img)
           sudo chmod -R a+rX .aurora-initramfs
           python3 -I scripts/initramfs-list.py "${image}" >initramfs.txt
-          for name in nvme-apple apple-dart appledrm aurora-load-vendor-firmware \
-              aurora-blacklist.conf aurora-firmware-initrd.service; do
-            grep -q "${name}" initramfs.txt || { echo "::error::${name} is not in the initramfs"; exit 1; }
+          grep -E 'apple|aurora' initramfs.txt
+          # apple-dart, PCIe and the mailbox are built into the kernel.
+          missing=0
+          for name in nvme-apple.ko appledrm.ko dockchannel-hid.ko spi-hid-apple-of.ko \
+              aurora-load-vendor-firmware aurora-blacklist.conf aurora-firmware-initrd.service; do
+            grep -q "${name}" initramfs.txt || { echo "::error::${name} is not in the initramfs"; missing=1; }
           done
+          [ "${missing}" = 0 ]
 
       - name: Disk usage
         if: always()
