@@ -70,7 +70,7 @@ jobs:
       matrix: ${{ fromJSON(needs.tracking-matrix.outputs.matrix) }}
     steps:
       - name: Setup Just
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: just
 
@@ -132,7 +132,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Just
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: just
 
@@ -218,7 +218,7 @@ jobs:
           token: ${{ secrets.BST_BOT_TOKEN || secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}  # zizmor: ignore[artipacked] the PR step pushes the tracking branch with the persisted token
 
       - name: Setup Just
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: just
 

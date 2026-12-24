@@ -22,6 +22,7 @@ import os
 import pwd
 import re
 import secrets
+import signal
 import struct
 import subprocess
 import sys
@@ -36,6 +37,7 @@ from gi.repository import GLib
 
 import disks
 import origin
+import strength
 
 BUS = 'org.gnome.Installer1'
 OBJ = '/org/gnome/Installer'
@@ -47,12 +49,33 @@ STATE = f'{WORK}/state.json'
 MAPPING = 'root'
 CLEANUP_MARKER = '/etc/dakota-live-cleanup-pending'
 AUTOSTART = '/etc/xdg/autostart/org.projectbluefin.Installer.desktop'
+LIVE_USER = 'live'
+# The application reads these two to tell the user when the image's Flatpaks
+# are in (ui/installer.py).
+APPS_UNIT = 'dakota-flatpak-preinstall'
+APPS_RESULT = f'{WORK}/apps-result'
+# GDM's account setup, and how long to give it. It shows nothing for the
+# first seconds, so the live session stays up behind it for a moment.
+SETUP_PROCESS = 'libexec/gnome-initial-setup'
+SETUP_WAIT_SECONDS = 30
+SETUP_SETTLE_SECONDS = 2
 LIVE_FS = '/var'  # writable mount of the live btrfs; /sysroot is read-only
 FS_IOC_ENABLE_VERITY = 0x40806685
 NO_TPM = ("This computer has no TPM 2.0 security chip, or it is turned off "
-          "in the firmware setup. Disk encryption needs it.")
+          "in the firmware setup. The disk can be unlocked with a passphrase "
+          "instead.")
+# How an encrypted disk opens at startup: by itself with the TPM, or with a
+# passphrase the user types. The recovery key opens it either way.
+UNLOCK_TPM, UNLOCK_PASSPHRASE = 'tpm', 'passphrase'
+UNLOCK_WAITS = 'rootflags=x-systemd.device-timeout=infinity'
 STOPPED = ('The installer stopped unexpectedly. Restart from the install '
            'media to try again.')
+# What logind refuses while the disk is written: suspending or shutting down
+# in the middle leaves the session spread over two devices. The install
+# outlives the live session (account setup takes the screen while it runs),
+# so the block is the daemon's, not a session's.
+BLOCKED = ('sleep:shutdown:handle-lid-switch:handle-suspend-key:'
+           'handle-hibernate-key')
 
 # %s is the root partition. The partition label would not do: another disk
 # can carry a partition with the same label.
@@ -99,6 +122,34 @@ def run(*args, **kwargs):
 def quiet(*args, **kwargs):
     """Run a command whose failure does not matter."""
     return subprocess.run(args, capture_output=True, text=True, **kwargs)
+
+
+def block_sleep():
+    """Keep the computer from sleeping or shutting down until unblock().
+
+    The lock lives as long as the returned process. If the daemon dies,
+    systemd ends the process with it and the lock goes too.
+    """
+    try:
+        return subprocess.Popen(
+            ['systemd-inhibit', f'--what={BLOCKED}', '--mode=block',
+             '--who=Bluefin installer', '--why=Installing Bluefin',
+             'sleep', 'infinity'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        log(f'could not block sleep: {e}')
+        return None
+
+
+def unblock(process):
+    if process is None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def os_release():
@@ -215,14 +266,22 @@ def new_recovery_key():
 
 
 def strip_autologin():
+    """Stop GDM from logging the live user in, now and on the installed disk.
+
+    The live session logs in again when it ends (the timed login). Once an
+    install has started it must not: the next thing on the screen is
+    account setup. GDM reads its configuration again on reload.
+    """
     conf = '/etc/gdm/custom.conf'
     if not os.path.exists(conf):
         return
     with open(conf) as f:
         lines = [l for l in f
-                 if not l.startswith(('AutomaticLogin', 'InitialSetupEnable'))]
+                 if not l.startswith(('AutomaticLogin', 'TimedLogin',
+                                      'InitialSetupEnable'))]
     with open(conf, 'w') as f:
         f.writelines(lines)
+    quiet('systemctl', 'reload', 'gdm.service')
 
 
 def enable_unit(name, text):
@@ -235,31 +294,116 @@ def enable_unit(name, text):
         os.symlink(f'../{name}', link)
 
 
+def start_flatpak_preinstall():
+    """Install the image's preinstalled Flatpaks now that /var is on the disk.
+
+    flatpak-preinstall.service is masked for the whole live boot, from the
+    kernel command line, so it cannot be started here: the same command runs
+    as a transient unit with that service's settings. It needs a network and
+    gives up without one. The installed system's first boot runs the real
+    service, which then installs whatever is still missing.
+    """
+    # An image whose Flatpak has no preinstall command has nothing to run.
+    if quiet('flatpak', 'preinstall', '--help').returncode != 0:
+        return
+    # The unit is collected when it ends, so its outcome is written down for
+    # the application: the last attempt's result is the one that stays.
+    try:
+        os.unlink(APPS_RESULT)
+    except FileNotFoundError:
+        pass
+    record = f"/bin/sh -c 'echo \"$$SERVICE_RESULT\" >{APPS_RESULT}'"
+    r = quiet('systemd-run', f'--unit={APPS_UNIT}', '--no-block',
+              '--collect', '--description=Preinstall Flatpaks after the install',
+              '-p', 'Type=oneshot', '-p', 'After=network-online.target',
+              '-p', 'Wants=network-online.target', '-p', 'Restart=on-failure',
+              '-p', 'RestartSec=30', '-p', 'StartLimitIntervalSec=600',
+              '-p', 'StartLimitBurst=3', '-p', f'ExecStopPost={record}',
+              '/usr/bin/flatpak', 'preinstall', '-y')
+    if r.returncode != 0:
+        log(f'flatpak preinstall not started: {(r.stderr or r.stdout).strip()}')
+
+
+def end_users(disk):
+    """End the programs that keep the disk in use. Returns what was ended.
+
+    The user has confirmed that the disk is to be erased. A terminal left
+    in a folder on it, or a document opened from it, must not be what stops
+    the install.
+    """
+    tree = json.loads(run('lsblk', '--json', '--output', disks.RELEASE_COLUMNS,
+                          disk))['blockdevices'][0]
+    devices = disks.device_numbers(tree)
+    with open('/proc/self/mountinfo') as f:
+        filesystems = disks.filesystems_on(devices, f.read())
+
+    def holding():
+        return disks.users(filesystems, devices,
+                           spare=frozenset({os.getpid()}))
+    ended = holding()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in holding():
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        for _ in range(30):
+            if not holding():
+                break
+            time.sleep(0.1)
+    for pid, name in ended.items():
+        log(f'ended {name} ({pid}): it kept {disk} in use')
+    return ended
+
+
 def release_disk(disk):
     """Take the disk out of use and make the kernel forget its partitions.
 
-    The desktop mounts a partition when the user opens it in Files. And
-    systemd-repart cannot create a partition while the kernel still has an
-    old one under the same number, so the old table goes first: wipefs
-    makes the kernel read the now empty disk again, which also fails
-    cleanly when something still uses a partition.
+    A disk that was in use before carries more than filesystems: the
+    desktop mounts a partition when the user opens it in Files, and the
+    live session activates the volume groups and RAID arrays it finds. Any
+    of them keeps the kernel from letting go of a partition, and
+    systemd-repart cannot create one while the kernel still has an old one
+    under the same number. Erasing first would not help: it would leave an
+    empty disk that still cannot be partitioned.
+
+    A program that still has a file open on the disk is ended. This runs
+    after the user confirmed the erase.
     """
-    def unmount(devices):
-        for device in devices:
-            unmount(device.get('children', []))
-            for mountpoint in device.get('mountpoints') or []:
-                if mountpoint == '[SWAP]':
-                    run('swapoff', device['path'])
-                elif mountpoint:
-                    run('umount', mountpoint)
-    tree = json.loads(run('lsblk', '--json', '--output', 'PATH,MOUNTPOINTS',
-                          disk))
-    unmount(tree['blockdevices'])
-    run('wipefs', '--all', '--quiet', disk)
+    def tree():
+        return json.loads(run('lsblk', '--json', '--output',
+                              disks.RELEASE_COLUMNS, disk))['blockdevices'][0]
+    groups = disks.parse_groups(quiet(
+        'pvs', '--noheadings', '-o', 'pv_name,vg_name').stdout)
+    for step in disks.release_steps(tree(), groups):
+        try:
+            run(*step)
+        except RuntimeError:
+            if not end_users(disk):
+                raise
+            run('udevadm', 'settle')
+            run(*step)
+    run('udevadm', 'settle')
+    now = tree()
+    left = disks.stacked(now)
+    if left:
+        raise RuntimeError(f'{", ".join(left)} is still in use')
+    # The signatures inside the partitions first: they outlive the table,
+    # and a new partition that starts where an old one did would be taken
+    # for a physical volume or a RAID member again.
+    for path in disks.partitions(now) + [disk]:
+        run('wipefs', '--all', '--quiet', path)
     run('udevadm', 'settle')
     left = run('lsblk', '-ln', '-o', 'PATH', disk).split()[1:]
     if left:
         raise RuntimeError(f'{", ".join(left)} is still in use')
+
+
+def secret_file(path, text):
+    """Write a key to a file only root can read. It lives in /run."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(text)
 
 
 def close_mapping():
@@ -281,8 +425,11 @@ class Installer(dbus.service.Object):
         self._step = ''
         self._fraction = 0.0
         self._key = ''
+        self._unlock = ''
+        self._passphrase = ''
         self._mok_queued = False
         self._message = ''  # the error of a failed install, or a warning
+        self._handing_over = False
         self._restore()
 
     # -- state ------------------------------------------------------------
@@ -298,6 +445,7 @@ class Installer(dbus.service.Object):
                      0o600)
         with os.fdopen(fd, 'w') as f:
             json.dump({'state': self._state, 'key': self._key,
+                       'unlock': self._unlock,
                        'mok_queued': self._mok_queued,
                        'message': self._message}, f)
         os.replace(f'{STATE}.new', STATE)
@@ -310,10 +458,12 @@ class Installer(dbus.service.Object):
             return
         self._state = saved['state']
         self._key = saved['key']
+        self._unlock = saved.get('unlock', '')
         self._mok_queued = saved['mok_queued']
         self._message = saved['message']
         if self._state == 'preparing':
             self._state, self._key = 'idle', ''
+            self._unlock = self._passphrase = ''
         elif self._state == 'installing':
             self._state, self._message = 'failed', STOPPED
         log(f'restarted; the install is {self._state}')
@@ -359,9 +509,18 @@ class Installer(dbus.service.Object):
     @dbus.service.method(BUS, in_signature='', out_signature='s',
                          sender_keyword='sender')
     def GetEncryptionBlocker(self, sender=None):
-        """Why the disk cannot be encrypted on this computer, or ''."""
+        """Why an encrypted disk cannot unlock by itself on this computer,
+        or ''. It can still be encrypted, and unlocked with a passphrase."""
         self._authorize(sender)
         return '' if has_tpm2() else NO_TPM
+
+    @dbus.service.method(BUS, in_signature='', out_signature='s',
+                         sender_keyword='sender')
+    def GetUnlock(self, sender=None):
+        """How the installed disk opens at startup: 'tpm', 'passphrase', or
+        '' when it is not encrypted."""
+        self._authorize(sender)
+        return self._unlock
 
     @dbus.service.method(BUS, in_signature='', out_signature='a(sssstbs)',
                          sender_keyword='sender')
@@ -400,14 +559,24 @@ class Installer(dbus.service.Object):
         `ident` is the identity GetDisks gave for it, so a disk that took
         over the name since then is not erased in its place. The options
         are `encrypt` and `secure-boot`, both on unless given as false.
+        `unlock` says how an encrypted disk opens at startup: 'tpm' (the
+        default) or 'passphrase', which needs `passphrase` too.
         """
         self._authorize(sender)
         with self._lock:
             if self._state != 'idle':
                 raise Refused('An installation is already running.')
             encrypt = bool(options.get('encrypt', True))
-            if encrypt and not has_tpm2():
+            unlock = str(options.get('unlock', UNLOCK_TPM)) if encrypt else ''
+            passphrase = str(options.get('passphrase', ''))
+            if unlock not in ('', UNLOCK_TPM, UNLOCK_PASSPHRASE):
+                raise Refused(f'Unknown way to unlock the disk: {unlock}')
+            if unlock == UNLOCK_TPM and not has_tpm2():
                 raise Refused(NO_TPM)
+            # The image's password policy, as for the account password.
+            weak = strength.refusal(passphrase) if unlock == UNLOCK_PASSPHRASE else ''
+            if weak:
+                raise Refused(weak)
             try:
                 disk = disks.choose(installable_disks(), str(device),
                                     str(ident))
@@ -419,17 +588,22 @@ class Installer(dbus.service.Object):
             self._state = 'preparing'
             self._message = ''
             self._key = new_recovery_key() if encrypt else ''
+            self._unlock = unlock
+            # In memory only, and only until the disk has it.
+            self._passphrase = passphrase if unlock == UNLOCK_PASSPHRASE else ''
             self._mok_queued = want_sb and not key_enrolled()
             self._save()
-        log(f'installing on {disk.name} ({disk.model}, {disk.size} bytes), '
-            f'{"encrypted" if encrypt else "not encrypted"}')
+        how = {UNLOCK_TPM: 'encrypted, unlocked by the TPM',
+               UNLOCK_PASSPHRASE: 'encrypted, unlocked with a passphrase',
+               '': 'not encrypted'}[unlock]
+        log(f'installing on {disk.name} ({disk.model}, {disk.size} bytes), {how}')
         threading.Thread(target=self._install, daemon=True,
                          args=(f'/dev/{disk.name}', encrypt, want_sb)).start()
 
     @dbus.service.method(BUS, in_signature='', out_signature='',
                          sender_keyword='sender')
     def HandOver(self, sender=None):
-        """End the live session so GDM runs initial setup for the real account.
+        """Hand the screen to GDM's initial setup, for the real account.
 
         Refused until the session is moving to the disk: an account made
         before that would be on a system that may never be installed.
@@ -437,13 +611,43 @@ class Installer(dbus.service.Object):
         self._authorize(sender)
         if self._state not in ('installing', 'finished'):
             raise Refused('The installation has not started.')
+        with self._lock:
+            if self._handing_over:
+                return
+            self._handing_over = True
         strip_autologin()
         # GDM refuses initial setup once any session has started this boot
         try:
             os.unlink('/run/gdm/gdm.ran-initial-setup')
         except FileNotFoundError:
             pass
-        subprocess.Popen(['loginctl', 'terminate-user', 'live'])
+        threading.Thread(target=self._hand_over, daemon=True).start()
+
+    def _hand_over(self):
+        """Start initial setup on a display of its own, then end the live session.
+
+        In that order the screen goes from the installer to the starting
+        setup session. Ending the live session first leaves it black until
+        GDM has noticed and started one. The live session is not held any
+        longer than this: taking the screen back from the new session while
+        it starts leaves it without input devices.
+
+        If GDM does not start the display, ending the live session makes it
+        start initial setup anyway, which is the black-screen order.
+        """
+        r = quiet('busctl', 'call', 'org.gnome.DisplayManager',
+                  '/org/gnome/DisplayManager/LocalDisplayFactory',
+                  'org.gnome.DisplayManager.LocalDisplayFactory',
+                  'CreateTransientDisplay')
+        if r.returncode == 0:
+            deadline = time.monotonic() + SETUP_WAIT_SECONDS
+            while (quiet('pgrep', '-f', SETUP_PROCESS).returncode != 0
+                   and time.monotonic() < deadline):
+                time.sleep(0.2)
+            time.sleep(SETUP_SETTLE_SECONDS)
+        else:
+            log(f'no display for initial setup: {(r.stderr or r.stdout).strip()}')
+        quiet('loginctl', 'terminate-user', LIVE_USER)
 
     @dbus.service.method(BUS, in_signature='', out_signature='',
                          sender_keyword='sender')
@@ -472,6 +676,13 @@ class Installer(dbus.service.Object):
 
     # -- the install ------------------------------------------------------
     def _install(self, disk, encrypt, want_sb):
+        blocker = block_sleep()
+        try:
+            self._install_blocked(disk, encrypt, want_sb)
+        finally:
+            unblock(blocker)
+
+    def _install_blocked(self, disk, encrypt, want_sb):
         try:
             esp, root, target = self._prepare(disk, encrypt)
         except Exception as e:  # report every failure to the UI
@@ -487,6 +698,8 @@ class Installer(dbus.service.Object):
         self._state = 'finished'
         self._save()
         log('finished')
+        # The system is installed whether or not this works.
+        start_flatpak_preinstall()
         GLib.idle_add(lambda: self.InstallationFinished() and False)
 
     def _failed(self, error, can_retry):
@@ -499,6 +712,7 @@ class Installer(dbus.service.Object):
             except Exception:
                 traceback.print_exc()
             self._state, self._key = 'idle', ''
+            self._unlock = self._passphrase = ''
         else:
             message += '. Restart from the install media to try again.'
             self._state, self._message = 'failed', message
@@ -527,45 +741,66 @@ class Installer(dbus.service.Object):
         with open(f'{WORK}/repart.d/10-esp.conf', 'w') as f:
             f.write('[Partition]\nType=esp\nFormat=vfat\nSizeMinBytes=2G\n'
                     f'SizeMaxBytes=2G\nCopyFiles={live_esp()}:/\n')
+        tpm = self._unlock == UNLOCK_TPM
         with open(f'{WORK}/repart.d/50-root.conf', 'w') as f:
-            f.write(disks.root_partition(encrypt))
+            f.write(disks.root_partition(encrypt, tpm))
         repart = ['systemd-repart', '--dry-run=no', '--empty=force',
                   f'--definitions={WORK}/repart.d', '--no-pager']
-        if encrypt:
-            # With Secure Boot off the policy would change when it is turned
-            # on, so bind to no PCR now and let the reseal unit bind to PCR 7
-            # later.
-            pcrs = '7' if secure_boot_enabled() else ''
-            keyfile = f'{WORK}/key'
-            fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, self._key.encode())
-                os.close(fd)
-                run(*repart, f'--key-file={keyfile}', '--tpm2-device=auto',
-                    f'--tpm2-pcrs={pcrs}', disk)
-            finally:
-                os.unlink(keyfile)
-        else:
+        # The recovery key, as the key file that creates and opens the disk.
+        keyfile = f'{WORK}/key'
+        try:
+            if encrypt:
+                secret_file(keyfile, self._key)
+                repart.append(f'--key-file={keyfile}')
+            if tpm:
+                # With Secure Boot off the policy would change when it is
+                # turned on, so bind to no PCR now and let the reseal unit
+                # bind to PCR 7 later.
+                pcrs = '7' if secure_boot_enabled() else ''
+                repart += ['--tpm2-device=auto', f'--tpm2-pcrs={pcrs}']
             run(*repart, disk)
-        run('udevadm', 'settle')
-        parts = run('lsblk', '-ln', '-o', 'PATH', disk).split()[1:]
-        if len(parts) != 2:
-            raise RuntimeError(f'expected two partitions on {disk}, '
-                               f'found {len(parts)}')
-        esp, root = parts
-        # systemd-repart flags a root partition to be grown at boot, also
-        # with GrowFileSystem=no. The filesystem fills it already, and on
-        # an unencrypted root systemd-growfs-root.service would fail on
-        # every boot: / is the composefs image, which cannot be grown.
-        run('sfdisk', '--part-attrs', disk, '2', '')
-        run('udevadm', 'settle')
-        if not encrypt:
-            return esp, root, root
+            run('udevadm', 'settle')
+            parts = run('lsblk', '-ln', '-o', 'PATH', disk).split()[1:]
+            if len(parts) != 2:
+                raise RuntimeError(f'expected two partitions on {disk}, '
+                                   f'found {len(parts)}')
+            esp, root = parts
+            # systemd-repart flags a root partition to be grown at boot,
+            # also with GrowFileSystem=no. The filesystem fills it already,
+            # and on an unencrypted root systemd-growfs-root.service would
+            # fail on every boot: / is the composefs image, which cannot be
+            # grown.
+            run('sfdisk', '--part-attrs', disk, '2', '')
+            run('udevadm', 'settle')
+            if not encrypt:
+                return esp, root, root
+            if tpm:
+                self._progress('Unlocking the new disk with the security chip',
+                               0.12)
+                run('/usr/bin/systemd-cryptsetup', 'attach', MAPPING, root,
+                    '-', 'tpm2-device=auto,headless=1')
+            else:
+                self._progress('Setting the passphrase', 0.10)
+                self._add_passphrase(root, keyfile)
+                self._progress('Unlocking the new disk', 0.12)
+                run('/usr/bin/systemd-cryptsetup', 'attach', MAPPING, root,
+                    keyfile, 'headless=1')
+            return esp, root, f'/dev/mapper/{MAPPING}'
+        finally:
+            if os.path.exists(keyfile):
+                os.unlink(keyfile)
 
-        self._progress('Unlocking the new disk with the security chip', 0.12)
-        run('/usr/bin/systemd-cryptsetup', 'attach', MAPPING, root, '-',
-            'tpm2-device=auto,headless=1')
-        return esp, root, f'/dev/mapper/{MAPPING}'
+    def _add_passphrase(self, root, keyfile):
+        """Give the disk the user's passphrase, next to the recovery key."""
+        passfile = f'{WORK}/passphrase'
+        try:
+            secret_file(passfile, self._passphrase)
+            run('cryptsetup', 'luksAddKey', '--batch-mode',
+                f'--key-file={keyfile}', f'--new-keyfile={passfile}', root)
+        finally:
+            if os.path.exists(passfile):
+                os.unlink(passfile)
+        self._passphrase = ''
 
     def _move(self, esp, root, target, want_sb):
         self._progress('Moving this session to your disk', 0.15)
@@ -622,7 +857,8 @@ class Installer(dbus.service.Object):
                                    0.78 + 0.12 * n / len(objects))
             run('bootc', 'internals', 'cfs', '--repo', repo,
                 '--require-verity', 'fsck')
-            for old_ref, new_ref in origin.configure_target(f'{WORK}/fs'):
+            switched = origin.configure_target(f'{WORK}/fs')
+            for old_ref, new_ref in switched:
                 log(f'no NVIDIA GPU detected: switched update origin from '
                     f'{old_ref} to {new_ref}')
         finally:
@@ -637,8 +873,18 @@ class Installer(dbus.service.Object):
                  if not a.startswith(('initrd=', 'systemd.mask=', 'root=',
                                       'rootfstype=', 'rootflags=',
                                       'composefs.digest=', 'BOOT_IMAGE='))
-                 and a not in ('dakota.live', 'ro', 'rw')]
+                 # nomodeset comes from the live basic graphics entry. The
+                 # installed system starts with its GPU driver.
+                 and a not in ('dakota.live', 'ro', 'rw', 'nomodeset')]
         kargs.insert(0, 'rw')
+        if target != root:
+            # A question at startup must be able to wait for its answer.
+            # systemd gives the root device 90 seconds and then drops to
+            # emergency mode, from which the right passphrase no longer
+            # boots. That is too short to type a recovery key, which is
+            # what a disk that normally unlocks by itself asks for after a
+            # firmware update.
+            kargs.append(UNLOCK_WAITS)
         kargs.append(f'composefs.digest={digest}')
         os.makedirs(f'{WORK}/esp', exist_ok=True)
         run('mount', esp, f'{WORK}/esp')
@@ -647,6 +893,7 @@ class Installer(dbus.service.Object):
             bootdir = next(d for d in os.listdir(f'{e}/EFI/Linux')
                            if d.startswith('bootc_composefs-'))
             for junk in (f'{e}/loader/entries/dakota-live.conf',
+                         f'{e}/loader/entries/dakota-live-basic-graphics.conf',
                          f'{e}/EFI/Linux/{bootdir}/live.cpio',
                          f'{e}/Enroll Dakota Secure Boot key.cer'):
                 if os.path.exists(junk):
@@ -672,7 +919,13 @@ class Installer(dbus.service.Object):
         # making the install any less complete.
         open(CLEANUP_MARKER, 'w').close()
         strip_autologin()
-        if target != root and not secure_boot_enabled():
+        if switched:
+            # Until the first update the system still runs the NVIDIA image.
+            try:
+                origin.hold_nvidia_back()
+            except OSError as e:
+                log(f'the NVIDIA drivers were not held back: {e}')
+        if self._unlock == UNLOCK_TPM and not secure_boot_enabled():
             partuuid = run('lsblk', '-dno', 'PARTUUID', root).strip()
             open('/etc/dakota-tpm-reseal-pending', 'w').close()
             enable_unit('dakota-tpm-reseal.service',

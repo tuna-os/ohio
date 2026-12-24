@@ -110,6 +110,13 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue((REPOSITORY / "elements" / element).is_file(), element)
             self.assertTrue(reason.strip(), element)
 
+    def test_p11_kit_units_never_track_apart_from_the_sdk(self):
+        # Only sync_p11_kit_units moves this pin; a track pattern would let a
+        # manual or --deps all `bst source track` pull a newer p11-kit tag.
+        text = (REPOSITORY / "elements/bluefin/p11-kit-server-units.bst").read_text()
+        self.assertEqual(updater.DERIVED["bluefin/p11-kit-server-units.bst"], updater.CORE)
+        self.assertNotRegex(text, r"(?m)^\s*track:")
+
     def test_hyperv_daemons_tracks_the_kernel_source(self):
         # Hyper-V daemons build from the kernel's tools/hv. Sharing url, track
         # and exclude with the kernel moves both to the same tag on each run.
@@ -131,6 +138,46 @@ class SelectionTests(unittest.TestCase):
             return re.search(rf"^  track: v([0-9]+\.[0-9]+){suffix}$", text, re.MULTILINE)[1]
         self.assertEqual(series("core/linux-ogc.bst", r"\.\*-ogc\*"),
                          series("core/linux-fdsdk.bst", r"\*"))
+
+
+class BlingSourceTests(unittest.TestCase):
+    """bluefin-bling ships one flat release zip per extension.
+
+    Renovate's custom.regex manager in .github/renovate.json5 matches the URL
+    tag and the source digest together, so both elements must keep this shape.
+    """
+
+    ELEMENTS = {
+        "bluefin/shell-extensions/power-status-color.bst": "power-status-color",
+        "bluefin/shell-extensions/syncthing-toggle.bst": "syncthing-toggle",
+    }
+
+    def test_release_archives_are_flat_zip_sources(self):
+        versions = set()
+        for element, asset in self.ELEMENTS.items():
+            with self.subTest(element=element):
+                text = (REPOSITORY / "elements" / element).read_text()
+                source = re.search(
+                    r"^- kind: zip\n  base-dir: \"\"\n"
+                    r"  url: github_files:projectbluefin/bluefin-bling/releases/download/"
+                    r"(?P<version>[0-9]{2}\.[0-9]{2}\.[0-9]+)/(?P<asset>[a-z-]+)\.zip\n"
+                    r"  ref: (?P<digest>[0-9a-f]{64})$",
+                    text, re.MULTILINE)
+                self.assertIsNotNone(source, element)
+                self.assertEqual(source["asset"], asset)
+                versions.add(source["version"])
+                # A branch pin would bypass the verified release archive and
+                # fight Renovate's digest update.
+                self.assertNotIn("github:projectbluefin/bluefin-bling.git", text)
+                self.assertIsNone(re.search(r"^\s*track:", text, re.MULTILINE))
+                # Archives are flat at the extension root, not the monorepo
+                # layout, and carry no repository README.
+                self.assertNotIn("cd extensions/", text)
+                self.assertNotIn("README.md", text)
+                self.assertIn(element, updater.PINNED)
+                self.assertNotIn(element, {item[0] for item in updater.TRACKED})
+                self.assertNotIn(element, updater.RELEASES)
+        self.assertEqual(len(versions), 1, "both extensions must share one release")
 
 
 # A tag and asset name each release's patterns accept, newer than any pin.
@@ -290,7 +337,7 @@ with open(os.environ["CALL_LOG"], "a") as log:
 FEEDS = {
     "extensions.gnome.org": '{"version_tag": 99999, "version": 77}',
     # Only the pinned 615 branch qualifies; 999 is another driver branch.
-    "download.nvidia.com": "href='615.99.77/' href='999.1.2/' href='615.1.2/'",
+    "download.nvidia.com": "href='620.99.77/' href='999.1.2/' href='620.1.2/'",
     "steampowered.com": "Filename: pool/steam/s/steam/steam-launcher_99.88.77.66_amd64.deb",
     "ftp-master.debian.org": '[{"libgtk2.0-0": {"oldstable": {"2.24.99-9+deb12u9": {}}}}]',
     "alsa-project.org": "alsa-utils-9.8.7.tar.bz2 alsa-utils-9.8.8.tar.bz2 alsa-utils-1.2.14.tar.bz2",
@@ -322,6 +369,11 @@ elif name == "curl" and "core-deps%2Fvte.bst" in args[-1]:
 elif name == "curl" and "alsa-lib.bst" in args[-1]:
     assert "ref=" + "c" * 40 in args[-1]
     print(os.environ.get("UPSTREAM_ALSA", "sources:\n- kind: git_repo\n  url: github:alsa-project/alsa-lib.git\n  track: v*.*.*\n  ref: v9.8.7.1-0-g" + "a" * 40))
+elif name == "curl" and "components%2Fp11-kit.bst" in args[-1]:
+    assert "ref=" + "c" * 40 in args[-1]
+    print(os.environ.get("UPSTREAM_P11KIT", "kind: meson\nsources:\n- kind: git_repo\n  url: github:p11-glue/p11-kit.git\n  track: '*.*.*'\n  ref: 9.8.7-0-g" + "a" * 40 + "\n- kind: git_module\n  path: subprojects/pkcs11-json\n  url: github:p11-glue/pkcs11-json.git\n  ref: " + "e" * 40))
+elif name == "curl" and "core-deps%2Fevolution-data-server.bst" in args[-1]:
+    print(os.environ.get("UPSTREAM_EDS", "kind: cmake\n\nsources:\n- kind: tar\n  url: gnome_downloads:evolution-data-server/99.88/evolution-data-server-99.88.77.tar.xz\n  ref: " + "a" * 64 + "\nbuild-depends:\n"))
 elif name == "curl" and args[-1] == "https://pkgs.tailscale.com/stable/?mode=json":
     if os.environ.get("FAIL_FEED"):
         sys.exit(22)
@@ -657,8 +709,20 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"ref={SHA}", calls[3][-1])
         self.assertIn("elements%2Fcomponents%2Falsa-lib.bst", calls[4][-1])
         self.assertEqual(calls[5][-1], updater.ALSA_UTILS.feed)
-        self.assertEqual(calls[6:], [["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
-                                      "source", "track", "bluefin/alsa-utils.bst"]])
+        self.assertEqual(calls[6], ["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
+                                    "source", "track", "bluefin/alsa-utils.bst"])
+        self.assertIn("elements%2Fcomponents%2Fp11-kit.bst", calls[7][-1])
+        self.assertIn("elements%2Fcore-deps%2Fevolution-data-server.bst", calls[8][-1])
+        self.assertIn(f"ref={SHA}", calls[8][-1])
+        self.assertEqual(calls[9:], [["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
+                                      "source", "track", "bluefin/evolution-ews.bst"]])
+        # The units come from the SDK's own p11-kit commit, never a separate track.
+        p11kit = (self.root / "elements/bluefin/p11-kit-server-units.bst").read_text()
+        self.assertIn("url: github:p11-glue/p11-kit.git\n", p11kit)
+        self.assertIn("  ref: 9.8.7-0-g" + "a" * 40 + "\n", p11kit)
+        # evolution-ews needs an EDS at least as new as itself: same release.
+        ews = (self.root / "elements/bluefin/evolution-ews.bst").read_text()
+        self.assertIn("  url: gnome:evolution-ews.git\n  track: '99.88.77'\n", ews)
         vte = (self.root / "elements/bluefin/vte.bst").read_text()
         self.assertIn("url: gnome_downloads:vte/99.88/vte-99.88.77.tar.xz\n  ref: " + "a" * 64, vte)
         # The alsa-lib 9.8.7.1 hotfix pairs with alsa-utils 9.8.7, never 9.8.8.
@@ -695,11 +759,29 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(self.calls()), 3)
 
+    def test_core_leaves_evolution_ews_alone_while_eds_is_unchanged(self):
+        path = self.root / "elements/bluefin/evolution-ews.bst"
+        before = path.read_text()
+        version = re.search(r"^  track: '([0-9.]+)'$", before, re.MULTILINE)[1]
+        eds = ("kind: cmake\nsources:\n- kind: tar\n  url: gnome_downloads:evolution-data-server/"
+               f"{version.rsplit('.', 1)[0]}/evolution-data-server-{version}.tar.xz\n  ref: " + "a" * 64 + "\n")
+        result = self.cli("--group", "core-junctions", UPSTREAM_EDS=eds)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("bluefin/evolution-ews.bst", [c[-1] for c in self.calls()])
+        self.assertEqual(path.read_text(), before)
+
     def test_core_rejects_unreadable_derived_pins_and_restores_everything(self):
         before = self.snapshot()
         for env in ({"UPSTREAM_VTE": "kind: meson\nsources:\n- kind: git_repo\n"},
                     {"UPSTREAM_ALSA": "sources:\n- kind: git_repo\n  ref: main\n"},
-                    {"UPSTREAM_ALSA": "  ref: v5.5.5-0-g" + "a" * 40 + "\n"}):
+                    {"UPSTREAM_ALSA": "  ref: v5.5.5-0-g" + "a" * 40 + "\n"},
+                    # A well-formed ref on another source must not stand in for p11-kit's.
+                    {"UPSTREAM_P11KIT": "sources:\n- kind: git_repo\n  url: github:p11-glue/p11-kit.git\n"
+                                        "  ref: main\n- kind: git_module\n"
+                                        "  url: github:p11-glue/pkcs11-json.git\n"
+                                        "  ref: 1.0-0-g" + "e" * 40 + "\n"},
+                    {"UPSTREAM_EDS": "kind: cmake\nsources:\n- kind: git_repo\n"
+                                     "  url: gnome:evolution-data-server.git\n  ref: main\n"}):
             with self.subTest(env=env):
                 result = self.cli("--group", "core-junctions", **env)
                 self.assertEqual(result.returncode, 1)
@@ -709,12 +791,12 @@ class CliTests(unittest.TestCase):
         path = self.root / "elements/bluefin-nvidia/nvidia-drivers.bst"
         result = self.cli("--element", "bluefin-nvidia/nvidia-drivers.bst", "--record-dir", "tracked")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("nvidia-version: '615.99.77'", path.read_text())
+        self.assertIn("nvidia-version: '620.99.77'", path.read_text())
         meta = json.loads((self.root / "tracked/meta/nvidia-drivers.json").read_text())
-        self.assertIn("-> 615.99.77", meta["title"])
+        self.assertIn("-> 620.99.77", meta["title"])
         self.assertIn("NVIDIA kernel modules", meta["note"])
         before = self.snapshot()
-        for body in ("href='615.1.2/'", '{"version_tag": 1}'):
+        for body in ("href='620.1.2/'", '{"version_tag": 1}'):
             for element in ("bluefin-nvidia/nvidia-drivers.bst",
                             "bluefin/shell-extensions/tilingshell.bst"):
                 result = self.cli("--element", element, FEED_BODY=body)
