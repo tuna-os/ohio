@@ -1,11 +1,19 @@
 name: Testsuite (nightly, advisory)
 
 # Runs projectbluefin/testsuite's `lifecycle` suite (bootc upgrade and
-# rollback, over SSH) as a real update: the VM installs :stable, then upgrades
-# to the exact image the successful testing build pushed (`target-image`).
-# With no target the installed image is already the newest, `bootc upgrade`
-# changes nothing, and the suite fails every upgrade and rollback scenario on
-# purpose. The same happens when the candidate has the same digest as :stable.
+# rollback, over SSH) as a real update: the VM installs a pinned older Ohio
+# image (`image`), then upgrades to the exact image the successful testing
+# build pushed (`target-image`). With no target the installed image is already
+# the newest, `bootc upgrade` changes nothing, and the suite fails every
+# upgrade and rollback scenario on purpose. The same happens when the candidate
+# has the same digest as the base.
+#
+# The base must reach the desktop under the testsuite's own
+# /etc/gdm/custom.conf, which sets autologin and nothing else, so Ohio's
+# FallbackSession line is gone. The suite starts only after `wayland-0` appears;
+# on an image that fails this, no scenario runs. That needs GDM's built-in
+# fallback to be Tuna (#249) and a tuna-desktop that creates `wayland-0`.
+# Images from before #249, such as the :stable built from b7ef00fe, lack it.
 #
 # Expected to fail on Ohio until the testsuite changes: "Bluefin version is
 # tracked in os-release", which accepts only a Fedora or Bluefin identity.
@@ -32,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: 'Image to upgrade TO (the VM starts from :stable)'
+        description: 'Image to upgrade TO (the VM starts from the older image pinned in this workflow; the digests must differ)'
         type: string
         default: 'ghcr.io/tuna-os/ohio:testing'
 
@@ -54,7 +62,11 @@ jobs:
     # Pinned by full SHA (tuna-os/.github#152); this is projectbluefin/testsuite's v1 tag.
     uses: projectbluefin/testsuite/.github/workflows/e2e.yml@060e3fa6830822cb2127d3cae97ea82a62bf991a # v1
     with:
-      image: ghcr.io/tuna-os/ohio:stable
+      # Base: the testing image built from 788a9621, which reaches the desktop
+      # here. Move to ghcr.io/tuna-os/ohio:stable once a promoted image has #249
+      # and a tuna-desktop that creates `wayland-0`, to test the update that
+      # :stable users get.
+      image: ghcr.io/tuna-os/ohio@sha256:1ab096958c1e56a4a1128d4be4239011ab6e98aaa9dbfe9f3f85e45adcc868fc
       # The build tags every pushed image with its commit, so this is the
       # exact candidate rather than whatever :testing points at by now.
       target-image: ${{ github.event_name == 'workflow_dispatch' && inputs.image || format('ghcr.io/tuna-os/ohio:{0}', github.event.workflow_run.head_sha) }}

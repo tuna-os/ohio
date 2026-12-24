@@ -9,14 +9,19 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/testsuite.ym
 
 class TestsuiteWorkflowTest(unittest.TestCase):
     def setUp(self):
-        job = WORKFLOW.read_text().split("\n    with:\n", 1)[1]
+        triggers, job = WORKFLOW.read_text().split("\n    with:\n", 1)
+        self.dispatch_default = re.search(r"^        default: '(.+)'$", triggers, re.M)[1]
         self.inputs = dict(re.findall(r"^      ([\w-]+): (.+)$", job, re.M))
 
-    def test_lifecycle_upgrades_from_stable_to_the_candidate(self):
-        # Without a target-image `bootc upgrade` is a no-op and every upgrade
-        # and rollback scenario fails.
-        self.assertEqual(self.inputs["image"], "ghcr.io/tuna-os/ohio:stable")
+    def test_lifecycle_upgrades_a_fixed_base_to_the_candidate(self):
+        # Without a distinct target-image `bootc upgrade` is a no-op and every
+        # upgrade and rollback scenario fails. The base is one fixed Ohio image,
+        # by tag or digest, and never the candidate.
+        base = self.inputs["image"]
+        self.assertRegex(base, r"^ghcr\.io/tuna-os/ohio(:[\w.-]+|@sha256:[0-9a-f]{64})$")
+        self.assertNotEqual(base, self.dispatch_default)
         target = self.inputs.get("target-image", "")
+        self.assertNotEqual(base, target)
         self.assertIn("inputs.image", target)
         self.assertIn("github.event.workflow_run.head_sha", target)
 
