@@ -22,7 +22,8 @@
 #
 # OHIO_BRANDING_PROOF=optional skips the assertions, with a warning, when the
 # installed payload predates Ohio's branding (a pull request installs
-# :testing). Needs sshpass, socat and imagemagick on the host.
+# :testing). Needs sshpass, socat and imagemagick on the host, and passwordless
+# sudo for the user (desktop-proof-prepare.sh).
 set -euo pipefail
 
 PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT_DIR=${5:?}
@@ -138,8 +139,10 @@ if grep -qi 'projectbluefin' /usr/lib/os-release; then fail "os-release names pr
 
 # The image's own branding contract against tunaos.toml (verify-sibling-branding,
 # which tunaos-sibling-branding.service also runs at boot). As root, like that
-# service: the session's user cannot read the boot loader entries on the ESP.
-# </dev/null keeps sudo from reading the rest of this script.
+# service: systemd mounts the ESP for root only, so the session's user cannot
+# read the boot loader entries, and the check fails when the ESP is mounted and
+# no entry is readable. </dev/null keeps sudo from reading the rest of this
+# script.
 if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding </dev/null 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
 else printf '%s\n' "$verdict" | sed 's/^/    | /'; fail "$(printf '%s\n' "$verdict" | tail -1)"; fi
 

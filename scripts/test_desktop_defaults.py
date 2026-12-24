@@ -452,6 +452,51 @@ class AgentFeatureDefaultsTests(unittest.TestCase):
         )
 
 
+class IdentityServiceTests(unittest.TestCase):
+    """tuna-identityd serves org.tunaos.Identity1, D-Bus activated (#385)."""
+
+    ELEMENT = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+
+    def test_the_daemon_is_built_and_installed(self) -> None:
+        self.assertRegex(self.ELEMENT, r"cargo build [^$]*-p tuna-identityd\b")
+        binaries = re.search(r"for bin in ([^;]*); do", self.ELEMENT)
+        self.assertIsNotNone(binaries)
+        self.assertIn("tuna-identityd", binaries.group(1).split())
+
+    def test_unit_and_activation_file_are_installed_unchanged(self) -> None:
+        for source, target in (
+            ("share/systemd/user/tuna-identityd.service",
+             "%{prefix}/lib/systemd/user/tuna-identityd.service"),
+            ("share/dbus-1/services/org.tunaos.Identity1.service",
+             "%{datadir}/dbus-1/services/org.tunaos.Identity1.service"),
+        ):
+            # A plain command: a source without the file fails the build.
+            self.assertIn(f'\n  - install -Dm0644 {source} "%{{install-root}}{target}"\n',
+                          self.ELEMENT)
+
+    def test_the_unit_is_neither_enabled_nor_overridden(self) -> None:
+        for directory in ("elements", "files"):
+            for path in (ROOT / directory).rglob("*"):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                self.assertNotIn("tuna-identityd.service.d", str(path))
+                self.assertNotRegex(path.read_text(errors="replace"),
+                                    r"enable\s+(--\S+\s+)*tuna-identityd", path)
+
+    def test_the_system_proof_checks_the_installed_files(self) -> None:
+        proof = (ROOT / "scripts/system-proof.sh").read_text()
+        for text in (
+            "/usr/bin/tuna-identityd",
+            "/usr/lib/systemd/user/tuna-identityd.service",
+            "/usr/share/dbus-1/services/org.tunaos.Identity1.service",
+            "ExecStart=/usr/bin/tuna-identityd",
+            "BusName=org.tunaos.Identity1",
+            "Name=org.tunaos.Identity1",
+            "SystemdService=tuna-identityd.service",
+        ):
+            self.assertIn(text, proof)
+
+
 class QuarterTilingDefaultsTests(unittest.TestCase):
     """Quarter tiling is off in Tuna and on in Ohio (owner decision, tuna-desktop#1644)."""
 

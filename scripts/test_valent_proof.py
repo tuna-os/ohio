@@ -68,7 +68,16 @@ FAKE_GDBUS = r'''#!/usr/bin/bash
 case "$*" in
     *Extensions.List*)
         state=running; [ "$FAKE_GUEST" = not-running ] && state=failed
-        echo "('[{\"id\":\"org.tuna.extensions.Valent\",\"state\":\"$state\"}]',)" ;;
+        valent='{"capabilities":[{"name":"add-quick-settings-toggle"}],"error":null,"id":"org.tuna.extensions.Valent",'
+        valent+='"sandbox":{"dbus_talk":["org.tunaos.valent"]},"state":"'$state'"}'
+        # gdbus prints GVariant text: a string holding an apostrophe (Agent
+        # Quota's "agents' quota") is double-quoted, with each " escaped.
+        if [ "${FAKE_APOSTROPHE:-1}" = 1 ]; then
+            list='[{"description":"your agents'\'' quota","id":"org.tuna.extensions.AgentQuota","state":"off"},'"$valent]"
+            printf '("%s",)\n' "${list//\"/\\\"}"
+        else
+            printf "('%s',)\n" "[$valent]"
+        fi ;;
     *Application.Activate*) [ "$FAKE_GUEST" != activate ] ;;
     *NameHasOwner*) [ "$FAKE_GUEST" = not-started ] && echo "(false,)" || echo "(true,)" ;;
     *GetManagedObjects*) [ "$FAKE_GUEST" != no-model ] ;;
@@ -152,6 +161,19 @@ class ValentProof(unittest.TestCase):
         r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "ok"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("::error::", r.stdout)
+
+    def test_running_extension_is_read_from_either_gvariant_quoting(self):
+        for apostrophe in ("1", "0"):
+            with self.subTest(apostrophe=apostrophe):
+                r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "ok",
+                                                             "FAKE_APOSTROPHE": apostrophe})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_not_running_reports_valents_state(self):
+        # The whole list is longer than a GitHub annotation keeps.
+        r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "not-running"})
+        self.assertIn("::error::the shell is not running Valent's extension: state=failed error=None",
+                      r.stdout)
 
     def test_missing_preinstall_optional_skips_for_pr(self):
         r = self.run_proof(preinstall_exists="0", extra_env={"OHIO_VALENT_PROOF": "optional"})

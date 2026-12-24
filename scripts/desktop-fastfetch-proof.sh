@@ -131,7 +131,10 @@ for attempt in $(seq 1 24); do
                 "${SSH[@]}" flatpak kill "$APP" >/dev/null 2>&1 || true
             fi
             "${SSH[@]}" 'systemctl --user stop ohio-e2e-fastfetch' >/dev/null 2>&1 || true
-            [ "$BRANDING" = 0 ] || echo "the branding proof failed; see $(dirname "$OUT")/branding-proof.log" >&2
+            [ "$BRANDING" = 0 ] || {
+                echo "the branding proof failed; see $(dirname "$OUT")/branding-proof.log" >&2
+                grep FAIL "$(dirname "$OUT")/branding-proof.log" >&2 || true
+            }
             [ "$PREINSTALL" = 0 ] || echo "Blueshell was not installed on first boot" >&2
             exit $(( BRANDING || PREINSTALL ))
         fi

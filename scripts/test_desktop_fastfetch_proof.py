@@ -72,7 +72,8 @@ class DesktopFastfetchProof(unittest.TestCase):
                 stub.chmod(0o755)
             for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh"):
                 shutil.copy(SCRIPTS / name, root / name)
-            (root / "branding-proof.sh").write_text(f"exit {branding}\n")
+            (root / "branding-proof.sh").write_text(
+                f'echo "  FAIL: stub check" >"$5/branding-proof.log"\nexit {branding}\n')
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
                        FAKE_DECLARED=declared, FAKE_READY_AFTER=str(ready_after),
@@ -138,6 +139,8 @@ class DesktopFastfetchProof(unittest.TestCase):
         r = self.run_proof(branding=1)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("OHIO_TERMINAL_OK", r.stdout)
+        # The failed checks close the log, where a truncated CI log shows them.
+        self.assertIn("FAIL: stub check", r.stderr)
 
 
 if __name__ == "__main__":
