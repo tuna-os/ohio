@@ -1,0 +1,898 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 00:34:50 +0000
+Subject: [PATCH] camel: Add the SASL OAUTHBEARER mechanism
+
+draft-ietf-mailmaint-oauth-public requires SASL OAUTHBEARER (RFC 7628) of
+IMAP and SMTP servers. Camel had only XOAUTH2, so it could not log in to a
+server which offers OAUTHBEARER alone (tuna-os/ohio#372). Neither 3.62.2 nor
+the main branch at 6d84f593b52b has the mechanism.
+
+- The initial response carries the user name, the host and the port.
+- When the server asks again, it reports an error: the reply is a single
+  %x01, as in RFC 7628, section 3.2.3, and the server then fails the login.
+  The token is sent only once per attempt.
+- The mechanism refuses to run, before it asks for a token, when the account
+  does not use TLS or STARTTLS, or when IMAPX runs a shell command in place
+  of a connection. The providers already fail to connect when they cannot
+  set up the TLS the account asks for.
+
+It is not an alias of XOAUTH2, nor is it listed among the mechanisms a user
+can choose from, so no existing account changes.
+
+Upstream-Status: Pending [to be submitted by a person]
+Exit: Drop when evolution-data-server has an OAUTHBEARER mechanism
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ docs/reference/camel/camel-docs.sgml.in       |   1 +
+ po/POTFILES.in                                |   1 +
+ src/camel/CMakeLists.txt                      |   2 +
+ src/camel/camel-autocleanups.h                |   1 +
+ src/camel/camel-sasl-oauthbearer.c            | 186 +++++++
+ src/camel/camel-sasl-oauthbearer.h            |  52 ++
+ src/camel/camel-sasl.c                        |   4 +-
+ src/camel/camel.h                             |   1 +
+ src/camel/tests/CMakeLists.txt                |   1 +
+ src/camel/tests/test-camel-sasl-oauthbearer.c | 488 ++++++++++++++++++
+ 10 files changed, 736 insertions(+), 1 deletion(-)
+ create mode 100644 src/camel/camel-sasl-oauthbearer.c
+ create mode 100644 src/camel/camel-sasl-oauthbearer.h
+ create mode 100644 src/camel/tests/test-camel-sasl-oauthbearer.c
+
+diff --git a/docs/reference/camel/camel-docs.sgml.in b/docs/reference/camel/camel-docs.sgml.in
+index 582ca09..b1f4234 100644
+--- a/docs/reference/camel/camel-docs.sgml.in
++++ b/docs/reference/camel/camel-docs.sgml.in
+@@ -146,6 +146,7 @@
+       <xi:include href="xml/camel-sasl-gssapi.xml"/>
+       <xi:include href="xml/camel-sasl-login.xml"/>
+       <xi:include href="xml/camel-sasl-ntlm.xml"/>
++      <xi:include href="xml/camel-sasl-oauthbearer.xml"/>
+       <xi:include href="xml/camel-sasl-plain.xml"/>
+       <xi:include href="xml/camel-sasl-popb4smtp.xml"/>
+       <xi:include href="xml/camel-sasl-xoauth2.xml"/>
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index b53323d..6e98b1e 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -107,6 +107,7 @@ src/camel/camel-sasl-digest-md5.c
+ src/camel/camel-sasl-gssapi.c
+ src/camel/camel-sasl-login.c
+ src/camel/camel-sasl-ntlm.c
++src/camel/camel-sasl-oauthbearer.c
+ src/camel/camel-sasl-plain.c
+ src/camel/camel-sasl-popb4smtp.c
+ src/camel/camel-sasl-xoauth2.c
+diff --git a/src/camel/CMakeLists.txt b/src/camel/CMakeLists.txt
+index 228defd..477b923 100644
+--- a/src/camel/CMakeLists.txt
++++ b/src/camel/CMakeLists.txt
+@@ -105,6 +105,7 @@ set(SOURCES
+ 	camel-sasl-gssapi.c
+ 	camel-sasl-login.c
+ 	camel-sasl-ntlm.c
++	camel-sasl-oauthbearer.c
+ 	camel-sasl-plain.c
+ 	camel-sasl-popb4smtp.c
+ 	camel-sasl-xoauth2.c
+@@ -249,6 +250,7 @@ set(HEADERS
+ 	camel-sasl-gssapi.h
+ 	camel-sasl-login.h
+ 	camel-sasl-ntlm.h
++	camel-sasl-oauthbearer.h
+ 	camel-sasl-plain.h
+ 	camel-sasl-popb4smtp.h
+ 	camel-sasl-xoauth2.h
+diff --git a/src/camel/camel-autocleanups.h b/src/camel/camel-autocleanups.h
+index aa022a1..c2bd660 100644
+--- a/src/camel/camel-autocleanups.h
++++ b/src/camel/camel-autocleanups.h
+@@ -92,6 +92,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslDigestMd5, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslGssapi, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslLogin, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslNTLM, g_object_unref)
++G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslOAuthBearer, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslPlain, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslPOPB4SMTP, g_object_unref)
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(CamelSaslXOAuth2, g_object_unref)
+diff --git a/src/camel/camel-sasl-oauthbearer.c b/src/camel/camel-sasl-oauthbearer.c
+new file mode 100644
+index 0000000..de86d34
+--- /dev/null
++++ b/src/camel/camel-sasl-oauthbearer.c
+@@ -0,0 +1,186 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/* The OAUTHBEARER mechanism of RFC 7628. */
++
++#include "evolution-data-server-config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "camel-network-settings.h"
++#include "camel-session.h"
++
++#include "camel-sasl-oauthbearer.h"
++
++struct _CamelSaslOAuthBearerPrivate {
++	gboolean token_sent;
++	gboolean error_acknowledged;
++};
++
++static CamelServiceAuthType sasl_oauthbearer_auth_type = {
++	N_("OAuth2"),
++	N_("This option will use an OAuth 2.0 "
++	   "access token to connect to the server"),
++	"OAUTHBEARER",
++	FALSE
++};
++
++G_DEFINE_TYPE_WITH_PRIVATE (CamelSaslOAuthBearer, camel_sasl_oauthbearer, CAMEL_TYPE_SASL)
++
++/* A bearer token is usable by whoever reads it. The providers fail to connect
++ * when they cannot set up the TLS connection which the settings ask for. */
++static gboolean
++sasl_oauthbearer_uses_tls (CamelSettings *settings)
++{
++	gboolean use_shell_command = FALSE;
++
++	/* IMAPX can run a command instead of connecting to the server; then
++	 * it ignores the security method. */
++	if (g_object_class_find_property (G_OBJECT_GET_CLASS (settings), "use-shell-command"))
++		g_object_get (settings, "use-shell-command", &use_shell_command, NULL);
++
++	return !use_shell_command &&
++		camel_network_settings_get_security_method (CAMEL_NETWORK_SETTINGS (settings)) !=
++		CAMEL_NETWORK_SECURITY_METHOD_NONE;
++}
++
++static GByteArray *
++sasl_oauthbearer_build_initial_response (CamelNetworkSettings *network_settings,
++					 const gchar *access_token)
++{
++	GString *response;
++	GByteArray *byte_array;
++	gchar *host, *user;
++	const gchar *ptr;
++	guint16 port;
++
++	host = camel_network_settings_dup_host_ensure_ascii (network_settings);
++	port = camel_network_settings_get_port (network_settings);
++	user = camel_network_settings_dup_user (network_settings);
++
++	response = g_string_sized_new (512);
++
++	/* The GS2 header, with the user name escaped as in RFC 5801. */
++	g_string_append (response, "n,");
++	if (user && *user) {
++		g_string_append (response, "a=");
++		for (ptr = user; *ptr; ptr++) {
++			if (*ptr == ',')
++				g_string_append (response, "=2C");
++			else if (*ptr == '=')
++				g_string_append (response, "=3D");
++			else
++				g_string_append_c (response, *ptr);
++		}
++	}
++	g_string_append (response, ",\001");
++
++	if (host && *host)
++		g_string_append_printf (response, "host=%s\001", host);
++	if (port)
++		g_string_append_printf (response, "port=%u\001", port);
++	g_string_append_printf (response, "auth=Bearer %s\001\001", access_token);
++
++	byte_array = g_byte_array_new ();
++	g_byte_array_append (byte_array, (const guint8 *) response->str, response->len);
++
++	g_string_free (response, TRUE);
++	g_free (host);
++	g_free (user);
++
++	return byte_array;
++}
++
++static GByteArray *
++sasl_oauthbearer_challenge_sync (CamelSasl *sasl,
++				 GByteArray *token,
++				 GCancellable *cancellable,
++				 GError **error)
++{
++	CamelSaslOAuthBearerPrivate *priv = CAMEL_SASL_OAUTHBEARER (sasl)->priv;
++	GByteArray *byte_array = NULL;
++	CamelService *service;
++	CamelSession *session;
++	CamelSettings *settings;
++	gchar *access_token = NULL;
++	gint expires_in = -1;
++
++	/* The server only asks again to report an error. The client replies
++	 * with a single %x01, then the server fails the authentication (RFC
++	 * 7628, section 3.2.3). Never send the token a second time. */
++	if (priv->token_sent) {
++		if (priv->error_acknowledged) {
++			g_set_error_literal (
++				error, CAMEL_SERVICE_ERROR,
++				CAMEL_SERVICE_ERROR_CANT_AUTHENTICATE,
++				_("Bad authentication response from server."));
++			return NULL;
++		}
++
++		priv->error_acknowledged = TRUE;
++
++		byte_array = g_byte_array_new ();
++		g_byte_array_append (byte_array, (const guint8 *) "\001", 1);
++
++		return byte_array;
++	}
++
++	service = camel_sasl_get_service (sasl);
++	settings = camel_service_ref_settings (service);
++
++	if (!sasl_oauthbearer_uses_tls (settings)) {
++		g_set_error (
++			error, CAMEL_SERVICE_ERROR,
++			CAMEL_SERVICE_ERROR_CANT_AUTHENTICATE,
++			_("Plaintext authentication disallowed on insecure connections. Change encryption to STARTTLS or TLS for account “%s”."),
++			camel_service_get_display_name (service));
++		g_object_unref (settings);
++		return NULL;
++	}
++
++	session = camel_service_ref_session (service);
++
++	/* The expiration is not checked; servers do not have to tell it. */
++	if (session && camel_session_get_oauth2_access_token_sync (session, service,
++	    &access_token, &expires_in, cancellable, error)) {
++		if (access_token && *access_token) {
++			byte_array = sasl_oauthbearer_build_initial_response (
++				CAMEL_NETWORK_SETTINGS (settings), access_token);
++			priv->token_sent = TRUE;
++		}
++	}
++
++	/* Without an error the providers would start the authentication
++	 * with no initial response. */
++	if (!byte_array && error && !*error) {
++		g_set_error_literal (
++			error, CAMEL_SERVICE_ERROR,
++			CAMEL_SERVICE_ERROR_CANT_AUTHENTICATE,
++			_("Authentication password not available"));
++	}
++
++	g_free (access_token);
++	g_clear_object (&session);
++	g_object_unref (settings);
++
++	/* IMAP and SMTP services will Base64-encode the response. */
++
++	return byte_array;
++}
++
++static void
++camel_sasl_oauthbearer_class_init (CamelSaslOAuthBearerClass *class)
++{
++	CamelSaslClass *sasl_class;
++
++	sasl_class = CAMEL_SASL_CLASS (class);
++	sasl_class->auth_type = &sasl_oauthbearer_auth_type;
++	sasl_class->challenge_sync = sasl_oauthbearer_challenge_sync;
++}
++
++static void
++camel_sasl_oauthbearer_init (CamelSaslOAuthBearer *sasl)
++{
++	sasl->priv = camel_sasl_oauthbearer_get_instance_private (sasl);
++}
+diff --git a/src/camel/camel-sasl-oauthbearer.h b/src/camel/camel-sasl-oauthbearer.h
+new file mode 100644
+index 0000000..a89b7dc
+--- /dev/null
++++ b/src/camel/camel-sasl-oauthbearer.h
+@@ -0,0 +1,52 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#if !defined (__CAMEL_H_INSIDE__) && !defined (CAMEL_COMPILATION)
++#error "Only <camel/camel.h> can be included directly."
++#endif
++
++#ifndef CAMEL_SASL_OAUTHBEARER_H
++#define CAMEL_SASL_OAUTHBEARER_H
++
++#include <camel/camel-sasl.h>
++
++/* Standard GObject macros */
++#define CAMEL_TYPE_SASL_OAUTHBEARER \
++	(camel_sasl_oauthbearer_get_type ())
++#define CAMEL_SASL_OAUTHBEARER(obj) \
++	(G_TYPE_CHECK_INSTANCE_CAST \
++	((obj), CAMEL_TYPE_SASL_OAUTHBEARER, CamelSaslOAuthBearer))
++#define CAMEL_SASL_OAUTHBEARER_CLASS(cls) \
++	(G_TYPE_CHECK_CLASS_CAST \
++	((cls), CAMEL_TYPE_SASL_OAUTHBEARER, CamelSaslOAuthBearerClass))
++#define CAMEL_IS_SASL_OAUTHBEARER(obj) \
++	(G_TYPE_CHECK_INSTANCE_TYPE \
++	((obj), CAMEL_TYPE_SASL_OAUTHBEARER))
++#define CAMEL_IS_SASL_OAUTHBEARER_CLASS(cls) \
++	(G_TYPE_CHECK_CLASS_TYPE \
++	((cls), CAMEL_TYPE_SASL_OAUTHBEARER))
++#define CAMEL_SASL_OAUTHBEARER_GET_CLASS(obj) \
++	(G_TYPE_INSTANCE_GET_CLASS \
++	((obj), CAMEL_TYPE_SASL_OAUTHBEARER, CamelSaslOAuthBearerClass))
++
++G_BEGIN_DECLS
++
++typedef struct _CamelSaslOAuthBearer CamelSaslOAuthBearer;
++typedef struct _CamelSaslOAuthBearerClass CamelSaslOAuthBearerClass;
++typedef struct _CamelSaslOAuthBearerPrivate CamelSaslOAuthBearerPrivate;
++
++struct _CamelSaslOAuthBearer {
++	CamelSasl parent;
++	CamelSaslOAuthBearerPrivate *priv;
++};
++
++struct _CamelSaslOAuthBearerClass {
++	CamelSaslClass parent_class;
++};
++
++GType		camel_sasl_oauthbearer_get_type	(void) G_GNUC_CONST;
++
++G_END_DECLS
++
++#endif /* CAMEL_SASL_OAUTHBEARER_H */
+diff --git a/src/camel/camel-sasl.c b/src/camel/camel-sasl.c
+index e8466d8..f15979a 100644
+--- a/src/camel/camel-sasl.c
++++ b/src/camel/camel-sasl.c
+@@ -26,7 +26,7 @@
+  * for protocols that exchange base64-encoded tokens.
+  *
+  * Available built-in mechanisms include: ANONYMOUS, CRAM-MD5, DIGEST-MD5,
+- * GSSAPI (Kerberos), LOGIN, NTLM, PLAIN, POPB4SMTP, and XOAUTH2 variants.
++ * GSSAPI (Kerberos), LOGIN, NTLM, OAUTHBEARER, PLAIN, POPB4SMTP, and XOAUTH2 variants.
+  **/
+ 
+ #include "evolution-data-server-config.h"
+@@ -41,6 +41,7 @@
+ #include "camel-sasl-gssapi.h"
+ #include "camel-sasl-login.h"
+ #include "camel-sasl-ntlm.h"
++#include "camel-sasl-oauthbearer.h"
+ #include "camel-sasl-plain.h"
+ #include "camel-sasl-popb4smtp.h"
+ #include "camel-sasl-xoauth2.h"
+@@ -143,6 +144,7 @@ sasl_build_class_table (void)
+ #endif
+ 	g_type_ensure (CAMEL_TYPE_SASL_LOGIN);
+ 	g_type_ensure (CAMEL_TYPE_SASL_NTLM);
++	g_type_ensure (CAMEL_TYPE_SASL_OAUTHBEARER);
+ 	g_type_ensure (CAMEL_TYPE_SASL_PLAIN);
+ 	g_type_ensure (CAMEL_TYPE_SASL_POPB4SMTP);
+ 	g_type_ensure (CAMEL_TYPE_SASL_XOAUTH2);
+diff --git a/src/camel/camel.h b/src/camel/camel.h
+index 256ac68..4bce6c5 100644
+--- a/src/camel/camel.h
++++ b/src/camel/camel.h
+@@ -93,6 +93,7 @@
+ #include <camel/camel-sasl-gssapi.h>
+ #include <camel/camel-sasl-login.h>
+ #include <camel/camel-sasl-ntlm.h>
++#include <camel/camel-sasl-oauthbearer.h>
+ #include <camel/camel-sasl-plain.h>
+ #include <camel/camel-sasl-popb4smtp.h>
+ #include <camel/camel-sasl-xoauth2.h>
+diff --git a/src/camel/tests/CMakeLists.txt b/src/camel/tests/CMakeLists.txt
+index f54f19b..b5d0956 100644
+--- a/src/camel/tests/CMakeLists.txt
++++ b/src/camel/tests/CMakeLists.txt
+@@ -55,6 +55,7 @@ set(TESTS
+ 	test-camel-rfc2047
+ 	test-camel-quoted-printable
+ 	test-camel-sasl-ntlm
++	test-camel-sasl-oauthbearer
+ 	test-camel-multipart-signed
+ 	test-camel-mime-filter-basic
+ 	test-camel-mime-filter-canon
+diff --git a/src/camel/tests/test-camel-sasl-oauthbearer.c b/src/camel/tests/test-camel-sasl-oauthbearer.c
+new file mode 100644
+index 0000000..cb4ba69
+--- /dev/null
++++ b/src/camel/tests/test-camel-sasl-oauthbearer.c
+@@ -0,0 +1,488 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/* The OAUTHBEARER mechanism on its own, and in the IMAP and SMTP providers
++ * against a fake server. */
++
++#include "evolution-data-server-config.h"
++
++#include <string.h>
++#include <glib.h>
++
++#include <camel/camel.h>
++
++#include "camel-test.h"
++#include "camel-test-provider.h"
++
++#define ACCESS_TOKEN "token-123"
++#define ERROR_RESPONSE "{\"status\":\"invalid_token\",\"scope\":\"mail\"}"
++
++static const gchar *drivers[] = { "imapx", "smtp" };
++
++static GTlsCertificate *tls_certificate = NULL;
++
++/* Makes a self-signed certificate, to keep private keys out of the sources. */
++static gboolean
++create_tls_certificate (void)
++{
++	gchar *key, *cert;
++	gboolean success;
++	GError *error = NULL;
++
++	key = g_build_filename (camel_test_get_dir (), "key.pem", NULL);
++	cert = g_build_filename (camel_test_get_dir (), "cert.pem", NULL);
++
++	{
++		const gchar *argv[] = {
++			"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
++			"-days", "2", "-subj", "/CN=localhost",
++			"-keyout", key, "-out", cert, NULL
++		};
++
++		success = g_spawn_sync (NULL, (gchar **) argv, NULL,
++			G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
++			NULL, NULL, NULL, NULL, NULL, NULL);
++	}
++
++	if (success) {
++		tls_certificate = g_tls_certificate_new_from_files (cert, key, &error);
++		g_assert_no_error (error);
++	}
++
++	g_free (key);
++	g_free (cert);
++
++	return success;
++}
++
++typedef struct _BearerSession {
++	CamelSession parent;
++	guint n_token_requests;
++} BearerSession;
++
++typedef struct _BearerSessionClass {
++	CamelSessionClass parent_class;
++} BearerSessionClass;
++
++GType bearer_session_get_type (void);
++
++G_DEFINE_TYPE (BearerSession, bearer_session, CAMEL_TYPE_SESSION)
++
++static gboolean
++bearer_session_get_oauth2_access_token_sync (CamelSession *session,
++					     CamelService *service,
++					     gchar **out_access_token,
++					     gint *out_expires_in,
++					     GCancellable *cancellable,
++					     GError **error)
++{
++	((BearerSession *) session)->n_token_requests++;
++
++	/* As for a token without a known expiration. */
++	*out_access_token = g_strdup (ACCESS_TOKEN);
++	*out_expires_in = 0;
++
++	return TRUE;
++}
++
++static gboolean
++bearer_session_authenticate_sync (CamelSession *session,
++				  CamelService *service,
++				  const gchar *mechanism,
++				  GCancellable *cancellable,
++				  GError **error)
++{
++	CamelAuthenticationResult result;
++
++	result = camel_service_authenticate_sync (service, mechanism, cancellable, error);
++
++	if (result != CAMEL_AUTHENTICATION_ACCEPTED && error && !*error) {
++		g_set_error_literal (error, CAMEL_SERVICE_ERROR,
++			CAMEL_SERVICE_ERROR_CANT_AUTHENTICATE, "rejected");
++	}
++
++	return result == CAMEL_AUTHENTICATION_ACCEPTED;
++}
++
++static CamelCertTrust
++bearer_session_trust_prompt (CamelSession *session,
++			     CamelService *service,
++			     GTlsCertificate *certificate,
++			     GTlsCertificateFlags errors)
++{
++	return CAMEL_CERT_TRUST_TEMPORARY;
++}
++
++static void
++bearer_session_class_init (BearerSessionClass *klass)
++{
++	CamelSessionClass *session_class = CAMEL_SESSION_CLASS (klass);
++
++	session_class->get_oauth2_access_token_sync = bearer_session_get_oauth2_access_token_sync;
++	session_class->authenticate_sync = bearer_session_authenticate_sync;
++	session_class->trust_prompt = bearer_session_trust_prompt;
++}
++
++static void
++bearer_session_init (BearerSession *session)
++{
++}
++
++typedef struct _Fixture {
++	BearerSession *session;
++	CamelService *service;
++	CamelSettings *settings;
++} Fixture;
++
++static void
++fixture_init (Fixture *fixture,
++	      const gchar *protocol,
++	      const gchar *host,
++	      guint16 port,
++	      CamelNetworkSecurityMethod security_method)
++{
++	static guint counter = 0;
++	CamelNetworkSettings *network_settings;
++	gchar *uid;
++	GError *error = NULL;
++
++	fixture->session = g_object_new (bearer_session_get_type (),
++		"user-data-dir", camel_test_get_dir (),
++		"user-cache-dir", camel_test_get_dir (),
++		"online", TRUE,
++		NULL);
++
++	uid = g_strdup_printf ("oauthbearer-%u", counter++);
++	fixture->service = camel_session_add_service (CAMEL_SESSION (fixture->session), uid, protocol,
++		g_str_equal (protocol, "smtp") ? CAMEL_PROVIDER_TRANSPORT : CAMEL_PROVIDER_STORE, &error);
++	g_assert_no_error (error);
++	g_assert_nonnull (fixture->service);
++	g_free (uid);
++
++	fixture->settings = camel_service_ref_settings (fixture->service);
++	network_settings = CAMEL_NETWORK_SETTINGS (fixture->settings);
++	camel_network_settings_set_host (network_settings, host);
++	camel_network_settings_set_port (network_settings, port);
++	camel_network_settings_set_user (network_settings, "alice@example.org");
++	camel_network_settings_set_security_method (network_settings, security_method);
++	camel_network_settings_set_auth_mechanism (network_settings, "OAUTHBEARER");
++}
++
++static void
++fixture_clear (Fixture *fixture)
++{
++	g_clear_object (&fixture->settings);
++	g_clear_object (&fixture->service);
++	g_clear_object (&fixture->session);
++}
++
++static void
++assert_response (CamelSasl *sasl,
++		 const gchar *challenge,
++		 const gchar *expected)
++{
++	GByteArray *token = NULL, *response;
++	GError *error = NULL;
++
++	if (challenge) {
++		token = g_byte_array_new ();
++		g_byte_array_append (token, (const guint8 *) challenge, strlen (challenge));
++	}
++
++	response = camel_sasl_challenge_sync (sasl, token, NULL, &error);
++	g_assert_no_error (error);
++	g_assert_nonnull (response);
++	g_assert_cmpmem (response->data, response->len, expected, strlen (expected));
++
++	g_byte_array_unref (response);
++	g_clear_pointer (&token, g_byte_array_unref);
++}
++
++static void
++assert_refused (CamelSasl *sasl,
++		const gchar *challenge)
++{
++	GByteArray *token = NULL, *response;
++	GError *error = NULL;
++
++	if (challenge) {
++		token = g_byte_array_new ();
++		g_byte_array_append (token, (const guint8 *) challenge, strlen (challenge));
++	}
++
++	response = camel_sasl_challenge_sync (sasl, token, NULL, &error);
++	g_assert_error (error, CAMEL_SERVICE_ERROR, CAMEL_SERVICE_ERROR_CANT_AUTHENTICATE);
++	g_assert_null (response);
++
++	g_clear_error (&error);
++	g_clear_pointer (&token, g_byte_array_unref);
++}
++
++static CamelSasl *
++new_sasl (Fixture *fixture)
++{
++	CamelSasl *sasl;
++
++	sasl = camel_sasl_new ("imap", "OAUTHBEARER", fixture->service);
++	g_assert_nonnull (sasl);
++
++	return sasl;
++}
++
++static void
++test_initial_response (void)
++{
++	const struct {
++		const gchar *protocol, *host, *user;
++		guint16 port;
++		CamelNetworkSecurityMethod security_method;
++		const gchar *expected;
++	} cases[] = {
++		{ "imapx", "imap.example.org", "alice@example.org", 993,
++		  CAMEL_NETWORK_SECURITY_METHOD_SSL_ON_ALTERNATE_PORT,
++		  "n,a=alice@example.org,\001host=imap.example.org\001port=993\001auth=Bearer " ACCESS_TOKEN "\001\001" },
++		{ "smtp", "smtp.example.org", "alice@example.org", 587,
++		  CAMEL_NETWORK_SECURITY_METHOD_STARTTLS_ON_STANDARD_PORT,
++		  "n,a=alice@example.org,\001host=smtp.example.org\001port=587\001auth=Bearer " ACCESS_TOKEN "\001\001" },
++		/* RFC 5801, section 4: ',' and '=' are escaped in the user name. */
++		{ "imapx", "imap.example.org", "a,b=c", 993,
++		  CAMEL_NETWORK_SECURITY_METHOD_SSL_ON_ALTERNATE_PORT,
++		  "n,a=a=2Cb=3Dc,\001host=imap.example.org\001port=993\001auth=Bearer " ACCESS_TOKEN "\001\001" }
++	};
++	guint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (cases); ii++) {
++		Fixture fixture;
++		CamelSasl *sasl;
++
++		fixture_init (&fixture, cases[ii].protocol, cases[ii].host, cases[ii].port, cases[ii].security_method);
++		camel_network_settings_set_user (CAMEL_NETWORK_SETTINGS (fixture.settings), cases[ii].user);
++
++		sasl = new_sasl (&fixture);
++		assert_response (sasl, NULL, cases[ii].expected);
++
++		g_object_unref (sasl);
++		fixture_clear (&fixture);
++	}
++}
++
++static void
++test_error_response (void)
++{
++	const gchar *challenges[] = { ERROR_RESPONSE, NULL };
++	guint ii;
++
++	/* A server which asks again gets no second copy of the token,
++	 * whether it says why or not. */
++	for (ii = 0; ii < G_N_ELEMENTS (challenges); ii++) {
++		Fixture fixture;
++		CamelSasl *sasl;
++
++		fixture_init (&fixture, "imapx", "imap.example.org", 993,
++			CAMEL_NETWORK_SECURITY_METHOD_SSL_ON_ALTERNATE_PORT);
++
++		sasl = new_sasl (&fixture);
++		assert_response (sasl, NULL,
++			"n,a=alice@example.org,\001host=imap.example.org\001port=993\001auth=Bearer " ACCESS_TOKEN "\001\001");
++		assert_response (sasl, challenges[ii], "\001");
++		assert_refused (sasl, challenges[ii]);
++		g_assert_cmpuint (fixture.session->n_token_requests, ==, 1);
++
++		g_object_unref (sasl);
++		fixture_clear (&fixture);
++	}
++}
++
++static void
++test_refuses_without_tls (void)
++{
++	guint ii;
++
++	for (ii = 0; ii < 3; ii++) {
++		Fixture fixture;
++		CamelSasl *sasl;
++
++		fixture_init (&fixture, ii == 1 ? "smtp" : "imapx", "mail.example.org", 143,
++			ii == 2 ? CAMEL_NETWORK_SECURITY_METHOD_SSL_ON_ALTERNATE_PORT :
++			CAMEL_NETWORK_SECURITY_METHOD_NONE);
++
++		/* IMAPX runs the command in place of a TLS connection. */
++		if (ii == 2)
++			g_object_set (fixture.settings, "use-shell-command", TRUE, NULL);
++
++		sasl = new_sasl (&fixture);
++		assert_refused (sasl, NULL);
++		g_assert_cmpuint (fixture.session->n_token_requests, ==, 0);
++
++		g_object_unref (sasl);
++		fixture_clear (&fixture);
++	}
++}
++
++/* What the fake server says, and the line it expects next. "%s" stands for the
++ * initial response and "%t" for the IMAP tag, which is all before the space in
++ * the first line of the client. "*" expects any line. */
++typedef struct _Step {
++	const gchar *send;
++	const gchar *expect;
++} Step;
++
++typedef struct _FakeServer {
++	GSocketListener *listener;
++	GThread *thread;
++	const Step *steps;
++	guint16 port;
++} FakeServer;
++
++static gpointer
++fake_server_thread (gpointer user_data)
++{
++	FakeServer *server = user_data;
++	GSocketConnection *connection;
++	GIOStream *tls;
++	GDataInputStream *input;
++	gchar *plain, *initial, *tag = NULL;
++	guint ii;
++	GError *error = NULL;
++
++	plain = g_strdup_printf ("n,a=alice@example.org,\001host=localhost\001port=%u\001auth=Bearer " ACCESS_TOKEN "\001\001", server->port);
++	initial = g_base64_encode ((const guchar *) plain, strlen (plain));
++
++	connection = g_socket_listener_accept (server->listener, NULL, NULL, &error);
++	g_assert_no_error (error);
++	tls = g_tls_server_connection_new (G_IO_STREAM (connection), tls_certificate, &error);
++	g_assert_no_error (error);
++
++	input = g_data_input_stream_new (g_io_stream_get_input_stream (tls));
++	g_data_input_stream_set_newline_type (input, G_DATA_STREAM_NEWLINE_TYPE_CR_LF);
++
++	for (ii = 0; server->steps[ii].send; ii++) {
++		GString *text = g_string_new (server->steps[ii].send);
++		gchar *line;
++
++		if (tag)
++			g_string_replace (text, "%t", tag, 0);
++		g_output_stream_write_all (g_io_stream_get_output_stream (tls), text->str, text->len, NULL, NULL, &error);
++		g_assert_no_error (error);
++
++		if (server->steps[ii].expect) {
++			line = g_data_input_stream_read_line (input, NULL, NULL, &error);
++			g_assert_no_error (error);
++			g_assert_nonnull (line);
++
++			if (!tag)
++				tag = g_strndup (line, strcspn (line, " "));
++
++			g_string_assign (text, server->steps[ii].expect);
++			g_string_replace (text, "%s", initial, 0);
++			g_string_replace (text, "%t", tag, 0);
++			if (strcmp (text->str, "*") != 0)
++				g_assert_cmpstr (line, ==, text->str);
++			g_free (line);
++		}
++
++		g_string_free (text, TRUE);
++	}
++
++	g_io_stream_close (tls, NULL, NULL);
++	g_object_unref (input);
++	g_object_unref (tls);
++	g_object_unref (connection);
++	g_free (tag);
++	g_free (initial);
++	g_free (plain);
++
++	return NULL;
++}
++
++static void
++run_rejected_login (const gchar *protocol,
++		    const Step *steps)
++{
++	FakeServer server = { 0 };
++	Fixture fixture;
++	gboolean success;
++	GError *error = NULL;
++
++	if (!tls_certificate && !create_tls_certificate ()) {
++		g_test_skip ("openssl is not available");
++		return;
++	}
++
++	server.steps = steps;
++	server.listener = g_socket_listener_new ();
++	server.port = g_socket_listener_add_any_inet_port (server.listener, NULL, &error);
++	g_assert_no_error (error);
++	server.thread = g_thread_new ("fake-server", fake_server_thread, &server);
++
++	fixture_init (&fixture, protocol, "localhost", server.port,
++		CAMEL_NETWORK_SECURITY_METHOD_SSL_ON_ALTERNATE_PORT);
++
++	/* The IMAP store does not connect until it knows this. */
++	g_assert_true (camel_network_service_can_reach_sync (CAMEL_NETWORK_SERVICE (fixture.service), NULL, &error));
++	g_assert_no_error (error);
++
++	success = camel_service_connect_sync (fixture.service, NULL, &error);
++	g_assert_error (error, CAMEL_SERVICE_ERROR, CAMEL_SERVICE_ERROR_CANT_AUTHENTICATE);
++	g_assert_false (success);
++	g_assert_cmpuint (fixture.session->n_token_requests, ==, 1);
++	g_clear_error (&error);
++
++	g_thread_join (server.thread);
++	g_object_unref (server.listener);
++	fixture_clear (&fixture);
++}
++
++/* RFC 7628, section 4.3, except that IMAPX does not use SASL-IR. */
++static void
++test_imap_login (void)
++{
++	const Step steps[] = {
++		{ "* OK [CAPABILITY IMAP4rev1 AUTH=OAUTHBEARER] ready\r\n", "%t AUTHENTICATE OAUTHBEARER" },
++		{ "+ \r\n", "%s" },
++		{ "+ eyJzdGF0dXMiOiJpbnZhbGlkX3Rva2VuIn0=\r\n", "AQ==" },
++		{ "%t NO [AUTHENTICATIONFAILED] invalid token\r\n", NULL },
++		{ NULL, NULL }
++	};
++
++	run_rejected_login ("imapx", steps);
++}
++
++/* RFC 7628, section 4.4. */
++static void
++test_smtp_login (void)
++{
++	const Step steps[] = {
++		{ "220 localhost ESMTP\r\n", "*" },
++		{ "250-localhost\r\n250 AUTH OAUTHBEARER\r\n", "AUTH OAUTHBEARER %s" },
++		{ "334 eyJzdGF0dXMiOiJpbnZhbGlkX3Rva2VuIn0=\r\n", "AQ==" },
++		{ "535 5.7.8 invalid token\r\n", NULL },
++		{ NULL, NULL }
++	};
++
++	run_rejected_login ("smtp", steps);
++}
++
++gint
++main (gint argc,
++      gchar **argv)
++{
++	gint ret;
++
++	camel_test_init (&argc, &argv);
++	camel_test_provider_init (G_N_ELEMENTS (drivers), drivers);
++
++	g_test_add_func ("/Camel/SaslOAuthBearer/InitialResponse", test_initial_response);
++	g_test_add_func ("/Camel/SaslOAuthBearer/ErrorResponse", test_error_response);
++	g_test_add_func ("/Camel/SaslOAuthBearer/RefusesWithoutTLS", test_refuses_without_tls);
++	g_test_add_func ("/Camel/SaslOAuthBearer/IMAPLogin", test_imap_login);
++	g_test_add_func ("/Camel/SaslOAuthBearer/SMTPLogin", test_smtp_login);
++
++	ret = g_test_run ();
++
++	g_clear_object (&tls_certificate);
++	camel_test_shutdown ();
++
++	return ret;
++}
+-- 
+2.56.1
+
