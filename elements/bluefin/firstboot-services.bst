@@ -22,4 +22,5 @@ config:
   - install -Dm644 "flatpak-preinstall.service.d/archive-locale.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/archive-locale.conf"
   - install -Dm644 "flatpak-system-helper.service.d/no-revokefs.conf" "%{install-root}/usr/lib/systemd/system/flatpak-system-helper.service.d/no-revokefs.conf"
   - install -Dm644 "firewalld.service.d/10-ohio-dbus-order.conf" "%{install-root}/usr/lib/systemd/system/firewalld.service.d/10-ohio-dbus-order.conf"
+  - install -Dm644 "gvfs-daemon.service.d/10-ssh-agent.conf" "%{install-root}/usr/lib/systemd/user/gvfs-daemon.service.d/10-ssh-agent.conf"
   - "%{install-extra}"

@@ -26,6 +26,8 @@ Release workflows cross a cryptographic and security boundary. Stop for human ap
 
 ## Core Process
 
+For a [stable hotfix](../../../docs/stable-hotfix.md), build from the release branch. Publish from `testing` with `source_sha` and pass the same full `sha=` to both preflight and apply. Check the release tag and automatic stable ISO against the promoted SHA. A separate ISO dispatch is for approved recovery only.
+
 1. **Trace Digest Flow**: Map the exact SHA/digest path from build receipt to the target publication tag.
 2. **Verify Cryptographic Policy**: Confirm cosign certificate identity and issuer rules match repository policy.
 3. **Lock Tested SHA**: Always pin and verify the tested source commit SHA; fail closed if upstream advanced during testing.

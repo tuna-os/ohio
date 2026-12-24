@@ -25,8 +25,8 @@ sources:
   # alsa-lib 1.2.16). This follows fdsdk's alsa-lib
   # (freedesktop-sdk.bst:components/alsa-lib.bst): the core-junctions update
   # selects the alsa-utils release of the same series and re-pins it.
-  url: alsa_project:utils/alsa-utils-1.2.14.tar.bz2
-  ref: 0794c74d33fed943e7c50609c13089e409312b6c403d6ae8984fc429c0960741
+  url: alsa_project:utils/alsa-utils-1.2.16.tar.bz2
+  ref: 092399d5e8749a1d5e188e393157521cec4b75693b60ebb79bbce728cff2232c
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-autotools.bst
@@ -88,25 +88,9 @@ config:
   # is ever saved and every boot's restore finds no state and falls back to
   # the generic init: 90-alsa-restore.rules logs "alsactl restore N failed
   # with exit code 99" for each card and the user's mixer levels are lost.
+  - rm -rf "%{install-root}%{localstatedir}"
   - |
     install -Dm644 /dev/null "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf"
     cat > "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf" <<'EOF'
     d /var/lib/alsa 0755 root root -
     EOF
-  # The udev rule restores each card as it appears, which can precede the
-  # first `alsactl store` (no /var/lib/alsa/asound.state yet) or the creation
-  # of /var/lib/alsa by tmpfiles. alsactl then reports "Cannot open ... for
-  # reading" and exits 2 (-ENOENT) AFTER it has already applied the generic
-  # init for the card, so udev logs a spurious "failed with exit code 2" for
-  # every card, including ones with nothing to restore (pcsp, HDMI codecs).
-  # Treat exactly that exit code as success in the udev rule. Any other exit
-  # code (lock, init or control failures) still fails and stays visible, and
-  # the later alsa-restore.service logs its own errors unchanged.
-  - |
-    cat > "%{install-root}/alsa-restore-rule.sed" <<'EOF'
-    s|RUN+="%{bindir}/alsactl restore \$env{ALSA_CARD_NUMBER}"|RUN+="/bin/sh -c '%{bindir}/alsactl restore $env{ALSA_CARD_NUMBER} \|\| [ $$? -eq 2 ]'"|
-    EOF
-    rule="%{install-root}%{indep-libdir}/udev/rules.d/90-alsa-restore.rules"
-    sed -i -f "%{install-root}/alsa-restore-rule.sed" "${rule}"
-    rm -f "%{install-root}/alsa-restore-rule.sed"
-    grep -q '\[ \$\$? -eq 2 \]' "${rule}"
