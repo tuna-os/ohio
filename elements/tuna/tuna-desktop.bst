@@ -2836,7 +2836,7 @@ config:
     done
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-      -p tuna-x11-frames -p tuna-greeter $ports $agents
+      -p tuna-x11-frames -p tuna-greeter -p tuna-identityd $ports $agents
 
   install-commands:
   - |
@@ -2856,6 +2856,11 @@ config:
   - install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal "%{install-root}%{datadir}/xdg-desktop-portal/portals/tuna.portal"
   - install -Dm0644 packaging/marlin/tuna-portals.conf "%{install-root}%{datadir}/xdg-desktop-portal/tuna-portals.conf"
   - install -Dm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service "%{install-root}%{datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service"
+  # Tuna Accounts' identity service (tuna-desktop#1547): D-Bus activated
+  # through its user unit; publishing the key is off by default.
+  - install -Dm0755 target/release/tuna-identityd "%{install-root}%{bindir}/tuna-identityd"
+  - install -Dm0644 share/systemd/user/tuna-identityd.service "%{install-root}%{prefix}/lib/systemd/user/tuna-identityd.service"
+  - install -Dm0644 share/dbus-1/services/org.tunaos.Identity1.service "%{install-root}%{datadir}/dbus-1/services/org.tunaos.Identity1.service"
   - install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml"
   # Tuna's own keys in Settings > Keyboard, the open-agent shortcut among
   # them, as packaging/arch/PKGBUILD installs them.

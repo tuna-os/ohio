@@ -18,6 +18,8 @@
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
 #     (files/dconf/10-tuna-blur);
+#   - Tuna Accounts' identity service (tuna-identityd) is installed, and
+#     D-Bus activation of org.tunaos.Identity1 answers;
 #   - after the Tuna login, the boot transaction finished: no systemd job
 #     left (plymouth-quit-wait), multi-user.target and graphical.target
 #     active, the system not "starting", and Power Profiles answers on D-Bus.
@@ -425,6 +427,30 @@ else:
     else
         ok "no BrokenPipe errors from tuna-ext-* in this boot's journal"
     fi
+fi
+
+echo "Tuna identity service"
+missing=""; found=""
+for f in /usr/bin/tuna-identityd \
+         /usr/lib/systemd/user/tuna-identityd.service \
+         /usr/share/dbus-1/services/org.tunaos.Identity1.service; do
+    if [ -e "$f" ]; then found=1; else missing="$missing $f"; fi
+done
+if [ -z "$found" ] && [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates tuna-identityd"
+elif [ -n "$missing" ]; then
+    fail "not installed:$missing"
+else
+    ok "tuna-identityd, its user unit and its D-Bus activation file are installed"
+    # The test account has no Matrix account, so WhoAmI must say so. gdbus,
+    # because busctl prints the error's message without its name.
+    reply=$(timeout 60 gdbus call --session --dest org.tunaos.Identity1 \
+        --object-path /org/tunaos/Identity1 --method org.tunaos.Identity1.WhoAmI 2>&1 || true)
+    case "$reply" in
+        *org.tunaos.Identity1.Error.NoAccount*) ok "WhoAmI activated the daemon: NoAccount" ;;
+        *) fail "WhoAmI did not return NoAccount: ${reply:-no reply}"
+           systemctl --user status tuna-identityd.service --no-pager 2>&1 | sed 's/^/    | /' ;;
+    esac
 fi
 
 echo "System targets"

@@ -437,6 +437,78 @@ class AgentFeatureDefaultsTests(unittest.TestCase):
         )
 
 
+class IdentityServiceTests(unittest.TestCase):
+    """Tuna Accounts' identity service, org.tunaos.Identity1 (tuna-os/ohio#379)."""
+
+    PROOF = ROOT / "scripts/system-proof.sh"
+    FILES = (
+        "/usr/bin/tuna-identityd",
+        "/usr/lib/systemd/user/tuna-identityd.service",
+        "/usr/share/dbus-1/services/org.tunaos.Identity1.service",
+    )
+    NO_ACCOUNT = "Error: GDBus.Error:org.tunaos.Identity1.Error.NoAccount: No Matrix account"
+
+    def test_tuna_desktop_builds_and_installs_it(self) -> None:
+        element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+        self.assertRegex(element, r"cargo build [^|]*-p tuna-identityd\b")
+        for line in (
+            'install -Dm0755 target/release/tuna-identityd "%{install-root}%{bindir}/tuna-identityd"',
+            'install -Dm0644 share/systemd/user/tuna-identityd.service '
+            '"%{install-root}%{prefix}/lib/systemd/user/tuna-identityd.service"',
+            'install -Dm0644 share/dbus-1/services/org.tunaos.Identity1.service '
+            '"%{install-root}%{datadir}/dbus-1/services/org.tunaos.Identity1.service"',
+        ):
+            self.assertIn(f"  - {line}\n", element)
+
+    def run_proof(self, present: tuple[str, ...], reply: str = NO_ACCOUNT,
+                  mode: str = "required") -> str:
+        # Run the proof's own section against a scratch root.
+        text = self.PROOF.read_text()
+        section = text[text.index('echo "Tuna identity service"'):]
+        section = section[:section.index('\necho "', 1)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in self.FILES:
+                section = section.replace(name, f"{root}{name}")
+            for name in present:
+                path = root / name.lstrip("/")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch(mode=0o755)
+            script = (
+                'fails=0\nok() { echo "ok: $*"; }\n'
+                'fail() { echo "FAIL: $*"; fails=$((fails + 1)); }\n'
+                'timeout() { shift; "$@"; }\n'
+                'systemctl() { :; }\n'
+                'gdbus() { echo "$REPLY_TEXT" >&2; return 1; }\n'
+                + section + '\necho "fails=$fails"\n'
+            )
+            result = subprocess.run(
+                ["bash", "-uo", "pipefail", "-c", script],
+                env={**os.environ, "REPLY_TEXT": reply, "OHIO_SYSTEM_PROOF": mode},
+                capture_output=True, text=True, check=True, timeout=30,
+            )
+            return result.stdout
+
+    def test_proof_passes_when_installed_and_without_an_account(self) -> None:
+        self.assertIn("fails=0", self.run_proof(self.FILES))
+
+    def test_proof_fails_when_any_file_is_missing(self) -> None:
+        for mode in ("required", "optional"):
+            for missing in self.FILES:
+                with self.subTest(mode=mode, missing=missing):
+                    present = tuple(name for name in self.FILES if name != missing)
+                    out = self.run_proof(present, mode=mode)
+                    self.assertRegex(out, rf"FAIL: .*{re.escape(missing)}")
+
+    def test_proof_skips_only_an_older_payload(self) -> None:
+        self.assertIn("fails=0", self.run_proof((), mode="optional"))
+        self.assertIn("FAIL:", self.run_proof(()))
+
+    def test_proof_fails_on_another_reply(self) -> None:
+        out = self.run_proof(self.FILES, reply="Error: Unit tuna-identityd.service not found.")
+        self.assertIn("FAIL: WhoAmI", out)
+
+
 class QuarterTilingDefaultsTests(unittest.TestCase):
     """Quarter tiling is off in Tuna and on in Ohio (owner decision, tuna-desktop#1644)."""
 
