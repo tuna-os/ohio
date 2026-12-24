@@ -284,6 +284,16 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             "\ntest-goa-caller-filter-flatpak:\n    scripts/goa-caller-filter-flatpak-test.sh\n", justfile
         )
 
+    def test_a_sign_in_may_end_early(self) -> None:
+        # A quit before the loopback thread ran its loop was lost, and the
+        # sign-in then waited for that thread for ever. A dialog that was
+        # closed meanwhile was used after it was freed.
+        patch = next(PATCHES.glob("0017-*.patch")).read_text()
+        self.assertIn("\n-      g_main_loop_quit (self->loop);\n", patch)
+        self.assertIn("\n+      g_source_attach (source, self->context);\n", patch)
+        self.assertEqual(patch.count("+  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));"), 4)
+        self.assertIn("# - 0017 ", ELEMENT.read_text())
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth mail-oauth-daemon$")
