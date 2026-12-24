@@ -75,6 +75,8 @@ config:
     (?):
     - secure_boot_signing == true:
         gnomeos/initramfs/signed-modules.bst: bluefin/signed-modules.bst
+    - aurora == true:
+        oci/initramfs/deps.bst: aurora/initramfs-deps.bst
 
     plugins/buildstream-plugins.bst: plugins/buildstream-plugins.bst
     plugins/buildstream-plugins-community.bst: plugins/buildstream-plugins-community.bst

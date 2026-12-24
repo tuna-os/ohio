@@ -84,3 +84,6 @@ config:
     (?):
     - gaming == true:
         components/linux.bst: core/linux-ogc.bst
+    - aurora == true:
+        components/linux.bst: aurora/linux.bst
+        vm/mesa-default.bst: aurora/mesa-default.bst
