@@ -31,6 +31,12 @@
 #   Flatpak; Ohio does not install Tuna Remote. The build runs the patch's test
 #   (see build-commands). Carried until Ohio stops offering Tuna Remote from
 #   Settings, or Tuna Desktop has its own Settings app.
+# - 0006 names Online Accounts' "Add by Address" and lists it first, names the
+#   Matrix and OAuth mail providers, and shows "Part of alice@example.org" on
+#   the accounts that were added together (tuna-os/ohio#360). It needs patch
+#   0019 of tuna/gnome-online-accounts.bst for the group. The question whether
+#   to remove one account or all is in that element's 0021: the dialog is
+#   GOA's. Carried for as long as those providers are.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto
