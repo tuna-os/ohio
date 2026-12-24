@@ -591,8 +591,8 @@ plain-userdb-proof target:
 
 # Password login proof (#152) on the same running system: turn automatic
 # login off, reboot, sign in at the greeter through the QEMU monitor, and
-# require Plymouth released and Power Profiles up
-# (scripts/password-login-proof.sh). It reboots the VM, so run it last.
+# require Plymouth released and Power Profiles up, then log out and require
+# the greeter back (scripts/password-login-proof.sh). It reboots the VM, so run it last.
 plain-password-login-proof target:
     ./scripts/password-login-proof.sh {{installed-ssh-port}} \
         "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
