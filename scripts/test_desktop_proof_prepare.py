@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Run desktop-proof-prepare.sh against a fake installed disk: it must keep
-Tuna's welcome dialog closed, and never lose the autologin over it."""
+"""Run desktop-proof-prepare.sh against a fake installed disk: the first login
+must land on a bare desktop, so that OCR can read the terminal opened there."""
 from __future__ import annotations
 
 import os
@@ -9,14 +9,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-PREPARE = ROOT / "scripts/desktop-proof-prepare.sh"
-# mount creates one deployment; umount keeps a copy of the tree for the test
-# and empties the mount point, so the script's rmdir works.
+PREPARE = Path(__file__).resolve().parent / "desktop-proof-prepare.sh"
+# mount provides one deployment; umount moves its tree to where the test reads
+# it, which also leaves the mount point empty for the script's rmdir. dconf
+# records its arguments, with the mount point cut off.
 STUBS = {
-    "mount": 'mkdir -p "${!#}/state/deploy/test/etc"\nprintf "%s" "${!#}" > "$RECORD/root"\n',
-    "umount": 'cp -a "$1/state" "$RECORD/" && rm -rf "$1/state"\n',
-    "dconf": 'printf "%s\\n" "$@" > "$RECORD/dconf"\nexit "$DCONF_STATUS"\n',
+    "mount": 'mkdir -p "$2/state/deploy/test/etc"\n',
+    "umount": 'mv "$1/state" "$RECORD/state"\n',
+    "dconf": 'echo "$1 ${2#*/state/}" >"$RECORD/dconf"\nexit "$DCONF_STATUS"\n',
 }
 
 
@@ -31,43 +31,40 @@ class DesktopProofPrepareTests(unittest.TestCase):
         bindir = self.record / "bin"
         bindir.mkdir()
         for name, body in STUBS.items():
-            path = bindir / name
-            path.write_text("#!/bin/bash\n" + body)
-            path.chmod(0o755)
-        env = {
-            "PATH": f"{bindir}:{os.environ['PATH']}",
-            "RECORD": str(self.record),
-            "DCONF_STATUS": str(dconf_status),
-        }
-        result = subprocess.run(
+            stub = bindir / name
+            stub.write_text("#!/usr/bin/bash\n" + body)
+            stub.chmod(0o755)
+        return subprocess.run(
             ["bash", str(PREPARE), "/dev/fake", "ohiotest"],
-            env=env, capture_output=True, text=True, timeout=60,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            (self.etc / "gdm/custom.conf").read_text(),
-            "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=ohiotest\n",
-        )
-        return result
+            env=dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
+                     RECORD=str(self.record), DCONF_STATUS=str(dconf_status)),
+            capture_output=True, text=True, check=False, timeout=60)
 
-    def test_welcome_dialog_is_marked_as_shown(self) -> None:
+    def test_logs_the_user_in_automatically(self) -> None:
         result = self.prepare()
-        keyfile = self.etc / "dconf/db/distro.d/99-ohio-e2e"
-        self.assertTrue(keyfile.is_file(), "99-ohio-e2e is not written")
-        self.assertEqual(
-            keyfile.read_text(),
-            "[org/gnome/shell]\nwelcome-dialog-last-shown-version='99.0'\n",
-        )
-        root = (self.record / "root").read_text()
-        self.assertEqual(
-            (self.record / "dconf").read_text().splitlines(),
-            ["update", f"{root}/state/deploy/test/etc/dconf/db"],
-        )
-        self.assertNotIn("warning", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.etc / "gdm/custom.conf").read_text(),
+                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=ohiotest\n")
 
-    def test_dconf_failure_only_warns(self) -> None:
-        result = self.prepare(dconf_status=1)
-        self.assertIn("warning: could not update dconf in /state/deploy/test/etc;", result.stderr)
+    def test_no_welcome_dialog_and_no_idle_blanking(self) -> None:
+        self.prepare()
+        keyfile = self.etc / "dconf/db/distro.d/99-ohio-e2e"
+        self.assertTrue(keyfile.is_file(), "no dconf defaults for the proof")
+        text = keyfile.read_text()
+        self.assertIn("[org/gnome/shell]\nwelcome-dialog-last-shown-version='99.0'\n", text)
+        self.assertIn("[org/gnome/desktop/session]\nidle-delay=uint32 0\n", text)
+        # The session reads the compiled database, not the keyfile.
+        self.assertEqual((self.record / "dconf").read_text(),
+                         "update deploy/test/etc/dconf/db\n")
+
+    def test_no_initial_setup_window(self) -> None:
+        self.prepare()
+        unit = self.etc / "systemd/user/gnome-initial-setup-first-login.service"
+        self.assertTrue(unit.is_symlink(), "the first-login Initial Setup is not masked")
+        self.assertEqual(os.readlink(unit), "/dev/null")
+
+    def test_a_dconf_failure_stops_the_install(self) -> None:
+        self.assertNotEqual(self.prepare(dconf_status=1).returncode, 0)
 
 
 if __name__ == "__main__":

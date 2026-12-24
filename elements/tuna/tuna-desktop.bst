@@ -9,12 +9,9 @@
 # arrives with the extension ports below.
 #
 # Ohio carries patches in patches/tuna-desktop/:
-# - 0001 migrates GNOME's enabled-extensions before connecting the settings
-#   watch or calling reload() so migrated-off defaults never launch and fail
-#   with BrokenPipe (tuna-os/ohio#183).
-# - 0002 replays dimming after the owned connector resumes scanout
+# - 0001 replays dimming after the owned connector resumes scanout
 #   (tuna-os/ohio#191).
-# Drop each once tuna-os/tuna-desktop ships the fix.
+# Drop it once tuna-os/tuna-desktop ships the fix.
 
 kind: manual
 
@@ -22,7 +19,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-2094-gff62b5c4e3d2842da1e508f9fe39e1b6d95f5c2d
+  ref: v1.0.0-beta.4-3589-gdd2f4b1414eb57b84385f03cb724f02e752c4732
 - kind: patch_queue
   path: patches/tuna-desktop
 - kind: cargo2
@@ -142,8 +139,8 @@ sources:
     sha: 2f319ad0f5af5f8636ef319f7402fabb05ebb7aedcefe74dc62364280c24a7a6
   - kind: registry
     name: async-io
-    version: 2.6.0
-    sha: 456b8a8feb6f42d237746d4b3e9a178494627745c3c56c6ea55d92ba50d026fc
+    version: 2.7.0
+    sha: a2e652d45e3db18e801f4895dee115f87caeffee0b3b991606756c2c8a950087
   - kind: registry
     name: async-lock
     version: 3.5.0
@@ -1230,8 +1227,8 @@ sources:
     sha: 28d3c27642b389852aa99341bd4a4c19ec6f8a2b63ebdd7f5ba1952198079ccd
   - kind: registry
     name: libc
-    version: 0.2.191
-    sha: 65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a
+    version: 0.2.192
+    sha: 8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308
   - kind: registry
     name: libfuzzer-sys
     version: 0.4.13
@@ -1436,6 +1433,10 @@ sources:
     name: num-bigint
     version: 0.4.8
     sha: c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367
+  - kind: registry
+    name: num-bigint
+    version: 0.5.1
+    sha: 93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0
   - kind: registry
     name: num-bigint-dig
     version: 0.9.1
@@ -1870,16 +1871,16 @@ sources:
     sha: 737970939a87c6fa31e7acad13307bccbb017a073b695b6089a2c484f929e20e
   - kind: registry
     name: regex
-    version: 1.13.1
-    sha: f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d
+    version: 1.13.2
+    sha: 9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857
   - kind: registry
     name: regex-automata
-    version: 0.4.18
-    sha: ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2
+    version: 0.4.19
+    sha: 41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158
   - kind: registry
     name: regex-syntax
-    version: 0.8.11
-    sha: d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4
+    version: 0.8.12
+    sha: d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6
   - kind: registry
     name: resvg
     version: 0.51.0
@@ -2526,8 +2527,16 @@ sources:
     sha: 712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f
   - kind: registry
     name: windows-link
+    version: 0.101.0
+    sha: f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4
+  - kind: registry
+    name: windows-link
     version: 0.2.1
     sha: f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5
+  - kind: registry
+    name: windows-sys
+    version: 0.101.0
+    sha: eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c
   - kind: registry
     name: windows-sys
     version: 0.48.0
@@ -2536,10 +2545,6 @@ sources:
     name: windows-sys
     version: 0.52.0
     sha: 282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d
-  - kind: registry
-    name: windows-sys
-    version: 0.59.0
-    sha: 1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b
   - kind: registry
     name: windows-sys
     version: 0.61.2
@@ -2694,8 +2699,8 @@ sources:
     sha: ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71
   - kind: registry
     name: zbus
-    version: 6.7.0
-    sha: 2a8c461d636f331358562cc0c05910b6d63ab7303b60924a0700519c8897b12e
+    version: 6.8.0
+    sha: 9aefdaeb64fd23280fd64bb0a13426ee68489806517c05b2702156b0c7199882
   - kind: registry
     name: zbus_macros
     version: 6.8.0
@@ -2765,6 +2770,10 @@ sources:
     version: 0.2.1
     sha: 5c1011bb7a399425406a26c6f596feccb54832e0aa26faec7281561a5c514cc1
   - kind: registry
+    name: zoter
+    version: 0.3.0
+    sha: f443372a23cd604c033c0ada0ac496fab76f72d77bc994ab6a25b71a293bb71b
+  - kind: registry
     name: zruntime
     version: 0.2.5
     sha: 48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23
@@ -2812,6 +2821,8 @@ depends:
 - freedesktop-sdk.bst:components/geoclue.bst
 - freedesktop-sdk.bst:components/linux-pam.bst
 - freedesktop-sdk.bst:components/python3.bst
+# Extensions that declare dbus-talk (Valent, BudsLink) do not start without it.
+- freedesktop-sdk.bst:components/xdg-dbus-proxy.bst
 
 environment:
   TUNA_VERSION: v1.0.0-beta.3+main
@@ -2836,18 +2847,22 @@ config:
     done
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-      -p tuna-x11-frames -p tuna-greeter $ports $agents
+      -p tuna-x11-frames -p tuna-greeter -p tuna-identityd $ports $agents
 
   install-commands:
   - |
     # tuna-desktop retired the tuna-shell-host binary (840a415a); its crate
     # still builds tuna-ibus-bridge, so -p tuna-shell-host stays above.
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
       install -Dm0755 "target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
   - install -Dm0644 share/wayland-sessions/tuna.desktop "%{install-root}%{datadir}/wayland-sessions/tuna.desktop"
   - install -Dm0644 share/systemd/user/tuna-session.target "%{install-root}%{prefix}/lib/systemd/user/tuna-session.target"
   - install -Dm0644 share/systemd/user/tuna-greeter.service "%{install-root}%{prefix}/lib/systemd/user/tuna-greeter.service"
+  # Tuna Accounts' identity service: D-Bus activation starts it through its
+  # user unit, so nothing enables it (tuna-os/ohio#385).
+  - install -Dm0644 share/systemd/user/tuna-identityd.service "%{install-root}%{prefix}/lib/systemd/user/tuna-identityd.service"
+  - install -Dm0644 share/dbus-1/services/org.tunaos.Identity1.service "%{install-root}%{datadir}/dbus-1/services/org.tunaos.Identity1.service"
   - install -Dm0644 share/greeter/gnome-login.session.conf "%{install-root}%{datadir}/tuna-desktop/greeter/gnome-login.session.conf"
   # GNOME Initial Setup on Tuna (tuna-desktop #1431), as scripts/tuna-release
   # installs them. tuna/greeter.bst enables the drop-in.

@@ -15,7 +15,7 @@ PROOF = ROOT / "scripts/system-proof.sh"
 def _section() -> str:
     text = PROOF.read_text()
     start = text.index('echo "System targets"')
-    end = text.index('echo "${fails} failure(s)"')
+    end = text.index('echo "bluefin-cli migration"')
     return text[start:end]
 
 
@@ -65,7 +65,7 @@ class SystemTargetsTests(unittest.TestCase):
         self.assertIn("warn: systemd jobs still queued", out)
         self.assertNotIn("FAIL:", out)
 
-    def test_section_is_last(self):
+    def test_only_the_bluefin_cli_section_follows(self):
         text = PROOF.read_text()
         tail = text[text.index('echo "System targets"'):]
         self.assertEqual(tail.count('echo "${fails} failure(s)"'), 1)

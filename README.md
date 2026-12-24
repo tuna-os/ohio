@@ -45,6 +45,14 @@ Use `:testing` for the daily build.
 
 If Ohio does not work for you, `sudo bootc rollback` returns to the previous deployment.
 
+**Switching from Bluefin with `bluefin-cli` from Homebrew?** The old `ublue-os/experimental-tap` no longer has it, so it stops updating and each terminal greets you twice. Ohio moves it to `tuna-os/tap` when you log in. If that fails (see `journalctl --user -u ohio-bluefin-cli-migrate`), run:
+
+```sh
+brew tap tuna-os/tap
+brew uninstall --ignore-dependencies bluefin-cli
+brew install tuna-os/tap/bluefin-cli
+```
+
 **NVIDIA GPUs:** `ghcr.io/tuna-os/ohio` is the non-NVIDIA image (AMD, Intel, and Nouveau). To keep the proprietary NVIDIA driver stack (open kernel modules), switch to `ghcr.io/tuna-os/ohio-nvidia` instead:
 
 ```sh
@@ -70,7 +78,8 @@ Switching an NVIDIA machine to the base `ghcr.io/tuna-os/ohio` image removes the
 
 ## What is different from Dakota
 
-Ohio follows `projectbluefin/dakota` and merges it regularly. Its own changes:
+Ohio follows `projectbluefin/dakota`: [merge-dakota](.github/workflows/merge-dakota.yml)
+opens a pull request with its newest green build every day. Its own changes:
 
 - **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` builds GNOME's core without them, and `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch. [track-tuna-desktop](.github/workflows/track-tuna-desktop.yml) bumps it.
 - **The login screen is Tuna's greeter on GDM's daemon** (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.

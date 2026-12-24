@@ -80,6 +80,8 @@ depends:
   # Opens .flatpakrepo files (Bazaar does not).
   - tuna/flatpakrepo-handler.bst
   - bluefin/bootc-install-config.bst
+  # Disable junction units that Dakota does not want enabled.
+  - bluefin/systemd-presets.bst
   - bluefin/composefs-loop-udisks-ignore.bst
   - bluefin/udev-groups.bst
   - bluefin/gnome-epub-thumbnailer.bst
@@ -102,11 +104,15 @@ depends:
   - bluefin/oo7-passwd-pam.bst
   - bluefin/oo7-daemon-no-root.bst
   - bluefin/pam-u2f.bst
+  # User units for the p11-kit server Flatpak apps use to reach smart cards.
+  - bluefin/p11-kit-server-units.bst
   # efibootmgr and mokutil stay in every image: the Secure Boot tools in
   # the boot layer (oci/layers/boot-stack.bst) run them but cannot carry them.
   - bluefin/efibootmgr.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/mokutil.bst
   - bluefin/xdg-terminal-exec.bst
+  - bluefin/xdg-utils.bst
+  - bluefin/xdg-native-messaging-proxy.bst
   - bluefin/nautilus-python.bst
   - bluefin/gnome-ponytail-daemon.bst
   # Restores the VTE typelibs the app-drop strips out (dakota#1022)
@@ -133,6 +139,9 @@ depends:
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
+  # Exchange and Microsoft 365 backends for evolution-data-server, which
+  # GNOME Calendar's Flatpak uses from the host (Fedora: evolution-ews-core).
+  - bluefin/evolution-ews.bst
   - bluefin/ifuse.bst
   - bluefin/wireplumber-pcsp.bst
   - bluefin/alsa-utils.bst
@@ -149,13 +158,13 @@ depends:
 
   - bluefin/virtualization.bst
 
-  - freedesktop-sdk.bst:components/buildstream2.bst
   - freedesktop-sdk.bst:components/containers-common.bst
   - freedesktop-sdk.bst:components/debuginfod.bst
   - freedesktop-sdk.bst:components/dmidecode.bst
   - freedesktop-sdk.bst:components/git-lfs.bst
   - freedesktop-sdk.bst:components/git.bst
   - freedesktop-sdk.bst:components/podman.bst
+  - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu-user.bst
   - freedesktop-sdk.bst:components/skopeo.bst
   - freedesktop-sdk.bst:components/flatpak-builder.bst
 
@@ -173,6 +182,7 @@ depends:
   - bluefin/nspawn.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/just.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/wl-clipboard.bst
+  - bluefin/waypipe.bst
 
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
@@ -182,8 +192,8 @@ depends:
   - tuna/mimeapps-migrate.bst
   - tuna/systemd-links-migrate.bst
   - tuna/nvidia-migrate.bst
+  - tuna/bluefin-cli-migrate.bst
 
-  - gnome-build-meta.bst:gnomeos-deps/snapd.bst
   # Incus — system container and VM manager.
   - bluefin/incus.bst
 

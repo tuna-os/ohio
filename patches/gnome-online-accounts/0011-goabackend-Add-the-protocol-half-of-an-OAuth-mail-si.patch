@@ -1,0 +1,1900 @@
+From 7be0f9452f90bed3eb536ff0bb9c35aac7ce5339 Mon Sep 17 00:00:00 2001
+From: "tuna-reef-hive[bot]"
+ <350451359+tuna-reef-hive[bot]@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:12:19 +0000
+Subject: [PATCH] goabackend: Add the protocol half of an OAuth mail sign-in
+
+Sign-in to a mail server that implements the OAuth profile for open
+public clients, without a client id compiled in: metadata, dynamic
+registration, the authorization-code grant, refresh and revocation. It
+has no GTK and is compiled into its test only. The provider that uses it
+comes later, so nothing a person sees changes.
+
+This follows draft-ietf-mailmaint-oauth-public-08:
+
+- The issuer is explicit input. The metadata comes from the RFC 8414
+  address, or else from the OpenID Connect one, and must name exactly that
+  issuer. Everything section 3.2 requires is checked, including support
+  for the RFC 9207 iss parameter.
+- The client registers for, and asks for, urn:ietf:params:oauth:scope:mail,
+  and offline_access when the server lists it.
+- The iss of the response is compared before the code is sent anywhere,
+  and for error responses too. A missing iss is refused.
+- A response with a state other than the one sent is ignored, and the
+  listener keeps waiting.
+- Refresh returns the refresh token to use next: the new one, or the old
+  one when the server sent none.
+
+Every endpoint must be https, or loopback http when the caller named a
+loopback http issuer. No redirect is followed, because it would send a
+code, verifier or refresh token to an address nobody checked.
+
+Two things differ from the draft. An unsafe revocation_endpoint is dropped
+rather than ending the sign-in, as the Matrix provider does. No resource
+parameter is sent yet, because the mail hosts are not known here.
+
+State, PKCE, the loopback listener, code exchange, refresh and revocation
+are goamatrixauth.c's. It gains the token_type and scope of a token
+response, the iss of a loopback response, and
+goa_matrix_loopback_expect(). The Matrix provider uses none of these and
+behaves as before.
+
+https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08
+
+Upstream-Status: Inappropriate [builds on the Matrix provider, which is carried only here]
+
+Assisted-by: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/goabackend/goamailoauth.c    | 690 ++++++++++++++++++++++++
+ src/goabackend/goamailoauth.h    |  85 +++
+ src/goabackend/goamatrixauth.c   |  57 +-
+ src/goabackend/goamatrixauth.h   |   7 +
+ src/goabackend/meson.build       |  12 +
+ src/goabackend/test-mail-oauth.c | 869 +++++++++++++++++++++++++++++++
+ 6 files changed, 1718 insertions(+), 2 deletions(-)
+ create mode 100644 src/goabackend/goamailoauth.c
+ create mode 100644 src/goabackend/goamailoauth.h
+ create mode 100644 src/goabackend/test-mail-oauth.c
+
+diff --git a/src/goabackend/goamailoauth.c b/src/goabackend/goamailoauth.c
+new file mode 100644
+index 0000000..7a218fc
+--- /dev/null
++++ b/src/goabackend/goamailoauth.c
+@@ -0,0 +1,690 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include <glib/gi18n-lib.h>
++
++#include "goamailoauth.h"
++
++#define OAUTH_METADATA_PATH  "/.well-known/oauth-authorization-server"
++#define OPENID_METADATA_PATH "/.well-known/openid-configuration"
++#define SCOPE_OFFLINE_ACCESS "offline_access"
++
++struct _GoaMailOAuthSignIn
++{
++  char              *issuer;
++  char              *token_endpoint;
++  char              *client_id;
++  char              *state;
++  char              *code_verifier;
++  char              *authorization_uri;
++  GoaMatrixLoopback *loopback;
++};
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++void
++goa_mail_oauth_server_free (GoaMailOAuthServer *server)
++{
++  if (server == NULL)
++    return;
++
++  g_free (server->issuer);
++  g_free (server->authorization_endpoint);
++  g_free (server->token_endpoint);
++  g_free (server->registration_endpoint);
++  g_free (server->revocation_endpoint);
++  g_free (server->scope);
++  g_free (server);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* HTTP and JSON helpers */
++
++static void
++got_headers (SoupMessage *msg,
++             gpointer     user_data)
++{
++  /* libsoup looks for Location when the body is complete. Without it, a
++   * redirect is an ordinary response with a status nobody here accepts.
++   */
++  soup_message_headers_remove (soup_message_get_response_headers (msg), "Location");
++}
++
++static void
++request_queued (SoupSession *session,
++                SoupMessage *msg,
++                gpointer     user_data)
++{
++  g_signal_connect (msg, "got-headers", G_CALLBACK (got_headers), NULL);
++}
++
++/* A session that follows no redirect, for the goa_matrix_*() functions
++ * too, which create their own messages: a redirect would send a code, a
++ * verifier or a refresh token to an address nobody checked.
++ */
++static SoupSession *
++session_new (void)
++{
++  SoupSession *session = goa_matrix_session_new ();
++
++  g_signal_connect (session, "request-queued", G_CALLBACK (request_queued), NULL);
++  return session;
++}
++
++/* Returns the JSON object of an application/json response, or NULL. An
++ * error is set only when there was no HTTP response at all.
++ */
++static JsonObject *
++send_for_json (SoupMessage   *msg,
++               GCancellable  *cancellable,
++               GError       **error)
++{
++  g_autoptr(SoupSession) session = session_new ();
++  g_autoptr(GBytes) body = NULL;
++  g_autoptr(JsonParser) parser = json_parser_new ();
++  const char *content_type;
++  JsonNode *root;
++
++  soup_message_headers_replace (soup_message_get_request_headers (msg), "Accept", "application/json");
++  body = soup_session_send_and_read (session, msg, cancellable, error);
++  if (body == NULL)
++    return NULL;
++
++  content_type = soup_message_headers_get_content_type (soup_message_get_response_headers (msg), NULL);
++  if (content_type == NULL || g_ascii_strcasecmp (content_type, "application/json") != 0
++      || g_bytes_get_size (body) == 0
++      || !json_parser_load_from_data (parser, g_bytes_get_data (body, NULL), g_bytes_get_size (body), NULL)
++      || (root = json_parser_get_root (parser)) == NULL
++      || !JSON_NODE_HOLDS_OBJECT (root))
++    return NULL;
++
++  return json_object_ref (json_node_get_object (root));
++}
++
++static const char *
++get_string (JsonObject *object,
++            const char *member)
++{
++  JsonNode *node = json_object_get_member (object, member);
++
++  if (node == NULL || !JSON_NODE_HOLDS_VALUE (node) || json_node_get_value_type (node) != G_TYPE_STRING)
++    return NULL;
++  return json_node_get_string (node);
++}
++
++static gboolean
++get_true (JsonObject *object,
++          const char *member)
++{
++  JsonNode *node = json_object_get_member (object, member);
++
++  return node != NULL && JSON_NODE_HOLDS_VALUE (node)
++         && json_node_get_value_type (node) == G_TYPE_BOOLEAN
++         && json_node_get_boolean (node);
++}
++
++static gboolean
++array_has (JsonObject *object,
++           const char *member,
++           const char *value)
++{
++  JsonNode *node = json_object_get_member (object, member);
++  JsonArray *array;
++
++  if (node == NULL || !JSON_NODE_HOLDS_ARRAY (node))
++    return FALSE;
++
++  array = json_node_get_array (node);
++  for (guint i = 0; i < json_array_get_length (array); i++)
++    {
++      JsonNode *element = json_array_get_element (array, i);
++
++      if (JSON_NODE_HOLDS_VALUE (element)
++          && json_node_get_value_type (element) == G_TYPE_STRING
++          && g_strcmp0 (json_node_get_string (element), value) == 0)
++        return TRUE;
++    }
++  return FALSE;
++}
++
++/* Whether the space-separated list @granted has every scope in @wanted. */
++static gboolean
++scope_covers (const char *granted,
++              const char *wanted)
++{
++  g_auto(GStrv) have = g_strsplit (granted, " ", -1);
++  g_auto(GStrv) want = g_strsplit (wanted, " ", -1);
++
++  for (gsize i = 0; want[i] != NULL; i++)
++    if (!g_strv_contains ((const char * const *) have, want[i]))
++      return FALSE;
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Metadata (RFC 8414) */
++
++/* The path of an issuer that has neither query nor fragment: "" or "/...". */
++static const char *
++issuer_path (const char *issuer)
++{
++  const char *authority = strstr (issuer, "://");
++  const char *path;
++
++  if (authority == NULL)
++    return "";
++  path = strchr (authority + 3, '/');
++  return path != NULL ? path : "";
++}
++
++/* Section 3.1 of the draft: an https URL without userinfo, query or
++ * fragment, whose path has no dot segment and no needless
++ * percent-encoding. The caller may also name a loopback http address, for
++ * a server under test.
++ */
++static gboolean
++issuer_is_valid (const char *issuer)
++{
++  g_autoptr(GUri) parsed = NULL;
++  g_auto(GStrv) segments = NULL;
++
++  if (!goa_matrix_endpoint_is_safe (issuer, TRUE))
++    return FALSE;
++
++  parsed = g_uri_parse (issuer, G_URI_FLAGS_ENCODED, NULL);
++  if (parsed == NULL || g_uri_get_userinfo (parsed) != NULL
++      || strpbrk (issuer, "?#\\") != NULL)
++    return FALSE;
++
++  segments = g_strsplit (issuer_path (issuer), "/", -1);
++  for (gsize i = 0; segments[i] != NULL; i++)
++    {
++      if (g_str_equal (segments[i], ".") || g_str_equal (segments[i], ".."))
++        return FALSE;
++
++      for (const char *p = strchr (segments[i], '%'); p != NULL; p = strchr (p + 1, '%'))
++        {
++          char c;
++
++          if (!g_ascii_isxdigit (p[1]) || !g_ascii_isxdigit (p[2]))
++            return FALSE;
++          c = (char) (g_ascii_xdigit_value (p[1]) << 4 | g_ascii_xdigit_value (p[2]));
++          if (g_ascii_isalnum (c) || (c != '\0' && strchr ("-._~", c) != NULL))
++            return FALSE;
++        }
++    }
++
++  return TRUE;
++}
++
++static gboolean
++set_invalid_issuer (GError     **error,
++                    const char  *issuer)
++{
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++               _("“%s” is not the secure (https) address of a sign-in service"),
++               issuer != NULL ? issuer : "");
++  return FALSE;
++}
++
++static char *
++dup_safe_endpoint (JsonObject *metadata,
++                   const char *member,
++                   gboolean    allow_loopback_http)
++{
++  const char *uri = get_string (metadata, member);
++
++  return goa_matrix_endpoint_is_safe (uri, allow_loopback_http) ? g_strdup (uri) : NULL;
++}
++
++/* Checks what section 3.4 of the draft has a client check. */
++GoaMailOAuthServer *
++goa_mail_oauth_server_new_from_metadata (const char  *issuer,
++                                         JsonObject  *metadata,
++                                         GError     **error)
++{
++  const struct { const char *member; const char *value; } required[] = {
++    { "scopes_supported", GOA_MAIL_OAUTH_SCOPE },
++    { "response_types_supported", "code" },
++    { "grant_types_supported", "authorization_code" },
++    { "grant_types_supported", "refresh_token" },
++    { "token_endpoint_auth_methods_supported", "none" },
++    { "code_challenge_methods_supported", "S256" },
++  };
++  g_autoptr(GoaMailOAuthServer) server = g_new0 (GoaMailOAuthServer, 1);
++  gboolean allow_loopback_http;
++
++  if (!issuer_is_valid (issuer))
++    {
++      set_invalid_issuer (error, issuer);
++      return NULL;
++    }
++
++  /* Plain http only when the caller itself named a loopback http issuer. */
++  allow_loopback_http = !goa_matrix_endpoint_is_safe (issuer, FALSE);
++
++  if (g_strcmp0 (get_string (metadata, "issuer"), issuer) != 0)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("The sign-in service at %s says it is a different one"), issuer);
++      return NULL;
++    }
++
++  server->issuer = g_strdup (issuer);
++  server->authorization_endpoint = dup_safe_endpoint (metadata, "authorization_endpoint", allow_loopback_http);
++  server->token_endpoint = dup_safe_endpoint (metadata, "token_endpoint", allow_loopback_http);
++  server->registration_endpoint = dup_safe_endpoint (metadata, "registration_endpoint", allow_loopback_http);
++  server->revocation_endpoint = dup_safe_endpoint (metadata, "revocation_endpoint", allow_loopback_http);
++
++  if (server->authorization_endpoint == NULL || server->token_endpoint == NULL
++      || server->registration_endpoint == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                   _("%s lacks a secure authorization, token or registration endpoint"), issuer);
++      return NULL;
++    }
++
++  for (gsize i = 0; i < G_N_ELEMENTS (required); i++)
++    if (!array_has (metadata, required[i].member, required[i].value))
++      {
++        g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                     _("%s does not support open sign-in for mail: %s lacks “%s”"),
++                     issuer, required[i].member, required[i].value);
++        return NULL;
++      }
++
++  if (!get_true (metadata, "authorization_response_iss_parameter_supported"))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                   _("%s does not name itself in its sign-in responses (RFC 9207)"), issuer);
++      return NULL;
++    }
++
++  /* Some OpenID Connect servers give no refresh token without this one. */
++  server->scope = g_strdup (array_has (metadata, "scopes_supported", SCOPE_OFFLINE_ACCESS)
++                            ? GOA_MAIL_OAUTH_SCOPE " " SCOPE_OFFLINE_ACCESS
++                            : GOA_MAIL_OAUTH_SCOPE);
++
++  return g_steal_pointer (&server);
++}
++
++GoaMailOAuthServer *
++goa_mail_oauth_discover (const char    *issuer,
++                         GCancellable  *cancellable,
++                         GError       **error)
++{
++  g_autofree char *origin = NULL;
++  g_autofree char *path = NULL;
++  g_autofree char *oauth_uri = NULL;
++  g_autofree char *openid_uri = NULL;
++  const char *uris[2];
++
++  if (!issuer_is_valid (issuer))
++    {
++      set_invalid_issuer (error, issuer);
++      return NULL;
++    }
++
++  /* RFC 8414 puts the well-known part between host and path; OpenID
++   * Connect Discovery, the draft's fallback, puts it at the end. Both drop
++   * a trailing slash first.
++   */
++  path = g_strdup (issuer_path (issuer));
++  origin = g_strndup (issuer, strlen (issuer) - strlen (path));
++  if (g_str_has_suffix (path, "/"))
++    path[strlen (path) - 1] = '\0';
++  oauth_uri = g_strconcat (origin, OAUTH_METADATA_PATH, path, NULL);
++  openid_uri = g_strconcat (origin, path, OPENID_METADATA_PATH, NULL);
++  uris[0] = oauth_uri;
++  uris[1] = openid_uri;
++
++  for (gsize i = 0; i < G_N_ELEMENTS (uris); i++)
++    {
++      g_autoptr(SoupMessage) msg = soup_message_new (SOUP_METHOD_GET, uris[i]);
++      g_autoptr(JsonObject) metadata = NULL;
++      g_autoptr(GError) local_error = NULL;
++
++      if (msg == NULL)
++        break;
++
++      metadata = send_for_json (msg, cancellable, &local_error);
++      if (local_error != NULL)
++        {
++          g_propagate_error (error, g_steal_pointer (&local_error));
++          return NULL;
++        }
++      if (metadata != NULL && soup_message_get_status (msg) == SOUP_STATUS_OK)
++        return goa_mail_oauth_server_new_from_metadata (issuer, metadata, error);
++    }
++
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++               _("%s does not offer open sign-in for mail"), issuer);
++  return NULL;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Registration (RFC 7591) */
++
++static void
++add_string (JsonBuilder *builder,
++            const char  *name,
++            const char  *value)
++{
++  json_builder_set_member_name (builder, name);
++  json_builder_add_string_value (builder, value);
++}
++
++static void
++add_array (JsonBuilder *builder,
++           const char  *name,
++           const char  *first,
++           const char  *second)
++{
++  json_builder_set_member_name (builder, name);
++  json_builder_begin_array (builder);
++  json_builder_add_string_value (builder, first);
++  if (second != NULL)
++    json_builder_add_string_value (builder, second);
++  json_builder_end_array (builder);
++}
++
++static char *
++register_client (const GoaMailOAuthServer  *server,
++                 const char                *redirect_uri,
++                 GCancellable              *cancellable,
++                 GError                   **error)
++{
++  g_autoptr(JsonBuilder) builder = json_builder_new ();
++  g_autoptr(JsonNode) root = NULL;
++  g_autoptr(SoupMessage) msg = NULL;
++  g_autoptr(JsonObject) response = NULL;
++  g_autoptr(GBytes) body = NULL;
++  g_autoptr(GError) local_error = NULL;
++  const char *client_id;
++  const char *scope;
++  char *json;
++  guint status;
++
++  json_builder_begin_object (builder);
++  add_string (builder, "client_name", GOA_MATRIX_CLIENT_NAME);
++  add_string (builder, "client_uri", GOA_MATRIX_CLIENT_URI);
++  add_string (builder, "application_type", "native");
++  add_string (builder, "token_endpoint_auth_method", "none");
++  add_string (builder, "scope", server->scope);
++  add_array (builder, "redirect_uris", redirect_uri, NULL);
++  add_array (builder, "response_types", "code", NULL);
++  add_array (builder, "grant_types", "authorization_code", "refresh_token");
++  json_builder_end_object (builder);
++  root = json_builder_get_root (builder);
++  json = json_to_string (root, FALSE);
++  body = g_bytes_new_take (json, strlen (json));
++
++  msg = soup_message_new (SOUP_METHOD_POST, server->registration_endpoint);
++  if (msg == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("The registration endpoint is not a valid URL"));
++      return NULL;
++    }
++  soup_message_set_request_body_from_bytes (msg, "application/json", body);
++
++  response = send_for_json (msg, cancellable, &local_error);
++  if (local_error != NULL)
++    {
++      g_propagate_error (error, g_steal_pointer (&local_error));
++      return NULL;
++    }
++
++  status = soup_message_get_status (msg);
++  if (response == NULL || (status != SOUP_STATUS_CREATED && status != SOUP_STATUS_OK))
++    {
++      const char *code = response != NULL ? get_string (response, "error") : NULL;
++
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                   _("Client registration failed: HTTP %u %s"), status, code != NULL ? code : "");
++      return NULL;
++    }
++
++  client_id = get_string (response, "client_id");
++  if (client_id == NULL || *client_id == '\0')
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("Client registration returned no client_id"));
++      return NULL;
++    }
++
++  /* The server may change what was asked for (section 4.4 of the draft). A
++   * client_secret is ignored: this stays a public client.
++   */
++  scope = get_string (response, "scope");
++  if ((scope != NULL && !scope_covers (scope, server->scope))
++      || (json_object_has_member (response, "redirect_uris")
++          && !array_has (response, "redirect_uris", redirect_uri)))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                   _("The server did not register this app for mail"));
++      return NULL;
++    }
++
++  return g_strdup (client_id);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Authorization */
++
++static char *
++build_authorization_uri (const GoaMailOAuthServer *server,
++                         const char               *client_id,
++                         const char               *redirect_uri,
++                         const char               *state,
++                         const char               *code_challenge,
++                         const char               *login_hint)
++{
++  g_autoptr(GHashTable) query = g_hash_table_new (g_str_hash, g_str_equal);
++  g_autofree char *encoded = NULL;
++
++  g_hash_table_insert (query, (gpointer) "response_type", (gpointer) "code");
++  g_hash_table_insert (query, (gpointer) "client_id", (gpointer) client_id);
++  g_hash_table_insert (query, (gpointer) "redirect_uri", (gpointer) redirect_uri);
++  g_hash_table_insert (query, (gpointer) "scope", server->scope);
++  g_hash_table_insert (query, (gpointer) "state", (gpointer) state);
++  g_hash_table_insert (query, (gpointer) "code_challenge", (gpointer) code_challenge);
++  g_hash_table_insert (query, (gpointer) "code_challenge_method", (gpointer) "S256");
++  if (scope_covers (server->scope, SCOPE_OFFLINE_ACCESS))
++    g_hash_table_insert (query, (gpointer) "prompt", (gpointer) "consent");
++  if (login_hint != NULL && *login_hint != '\0')
++    g_hash_table_insert (query, (gpointer) "login_hint", (gpointer) login_hint);
++  encoded = soup_form_encode_hash (query);
++
++  return g_strconcat (server->authorization_endpoint,
++                      strchr (server->authorization_endpoint, '?') ? "&" : "?",
++                      encoded,
++                      NULL);
++}
++
++GoaMailOAuthSignIn *
++goa_mail_oauth_sign_in_new (const GoaMailOAuthServer  *server,
++                            const char                *login_hint,
++                            GCancellable              *cancellable,
++                            GError                   **error)
++{
++  g_autoptr(GoaMailOAuthSignIn) self = g_new0 (GoaMailOAuthSignIn, 1);
++  g_autofree char *code_challenge = NULL;
++
++  self->issuer = g_strdup (server->issuer);
++  self->token_endpoint = g_strdup (server->token_endpoint);
++  self->state = goa_matrix_generate_state ();
++  goa_matrix_generate_pkce (&self->code_verifier, &code_challenge);
++
++  self->loopback = goa_matrix_loopback_new (error);
++  if (self->loopback == NULL)
++    return NULL;
++  goa_matrix_loopback_expect (self->loopback, self->state, self->issuer);
++
++  self->client_id = register_client (server,
++                                     goa_matrix_loopback_get_registered_uri (self->loopback),
++                                     cancellable, error);
++  if (self->client_id == NULL)
++    return NULL;
++
++  self->authorization_uri = build_authorization_uri (server, self->client_id,
++                                                     goa_matrix_loopback_get_redirect_uri (self->loopback),
++                                                     self->state, code_challenge, login_hint);
++  return g_steal_pointer (&self);
++}
++
++const char *
++goa_mail_oauth_sign_in_get_client_id (GoaMailOAuthSignIn *self)
++{
++  return self->client_id;
++}
++
++const char *
++goa_mail_oauth_sign_in_get_authorization_uri (GoaMailOAuthSignIn *self)
++{
++  return self->authorization_uri;
++}
++
++void
++goa_mail_oauth_sign_in_free (GoaMailOAuthSignIn *self)
++{
++  if (self == NULL)
++    return;
++
++  g_free (self->issuer);
++  g_free (self->token_endpoint);
++  g_free (self->client_id);
++  g_free (self->state);
++  g_free (self->code_verifier);
++  g_free (self->authorization_uri);
++  goa_matrix_loopback_free (self->loopback);
++  g_free (self);
++}
++
++/* Without DPoP, only a bearer token is of use (section 6.2 of the draft). */
++static gboolean
++check_token_type (const GoaMatrixTokens  *tokens,
++                  GError                **error)
++{
++  if (tokens->token_type != NULL && g_ascii_strcasecmp (tokens->token_type, "Bearer") == 0)
++    return TRUE;
++
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++               _("The server did not give a bearer token"));
++  return FALSE;
++}
++
++GoaMatrixTokens *
++goa_mail_oauth_sign_in_finish (GoaMailOAuthSignIn  *self,
++                               guint                timeout_seconds,
++                               GCancellable        *cancellable,
++                               GError             **error)
++{
++  g_autoptr(SoupSession) session = session_new ();
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++  g_autoptr(GError) local_error = NULL;
++  g_autofree char *code = NULL;
++  g_autofree char *issuer = NULL;
++  GoaMatrixServer server = { .token_endpoint = self->token_endpoint };
++
++  code = goa_matrix_loopback_wait (self->loopback, self->state, timeout_seconds, cancellable, &local_error);
++
++  /* RFC 9207, before the code goes anywhere, and for an error response
++   * too. Discovery accepts only servers that send iss, so a response
++   * without one is as wrong as one from another issuer.
++   */
++  if (goa_matrix_loopback_get_response_issuer (self->loopback, &issuer)
++      && g_strcmp0 (issuer, self->issuer) != 0)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                   _("The sign-in response did not come from %s"), self->issuer);
++      return NULL;
++    }
++  if (code == NULL)
++    {
++      g_propagate_error (error, g_steal_pointer (&local_error));
++      return NULL;
++    }
++
++  tokens = goa_matrix_exchange_code (session, &server, self->client_id,
++                                     goa_matrix_loopback_get_redirect_uri (self->loopback),
++                                     code, self->code_verifier, cancellable, error);
++  if (tokens == NULL || !check_token_type (tokens, error))
++    return NULL;
++
++  if (tokens->refresh_token == NULL || *tokens->refresh_token == '\0')
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                   _("The server did not give a refresh token"));
++      return NULL;
++    }
++
++  /* The person may have allowed less than was asked for. */
++  if (tokens->scope != NULL && !scope_covers (tokens->scope, GOA_MAIL_OAUTH_SCOPE))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                   _("The sign-in did not give access to mail"));
++      return NULL;
++    }
++
++  return g_steal_pointer (&tokens);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Refresh and revocation (RFC 7009) */
++
++/* The returned refresh token is always the one to use next: the new one
++ * when the server rotated it, else @refresh_token. Store it before using
++ * the access token. G_IO_ERROR_PERMISSION_DENIED means "sign in again".
++ */
++GoaMatrixTokens *
++goa_mail_oauth_refresh (const GoaMailOAuthServer  *server,
++                        const char                *client_id,
++                        const char                *refresh_token,
++                        GCancellable              *cancellable,
++                        GError                   **error)
++{
++  g_autoptr(SoupSession) session = session_new ();
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++
++  tokens = goa_matrix_refresh (session, server->token_endpoint, client_id, refresh_token,
++                               cancellable, error);
++  if (tokens == NULL || !check_token_type (tokens, error))
++    return NULL;
++
++  if (tokens->refresh_token == NULL || *tokens->refresh_token == '\0')
++    {
++      g_free (tokens->refresh_token);
++      tokens->refresh_token = g_strdup (refresh_token);
++    }
++
++  return g_steal_pointer (&tokens);
++}
++
++gboolean
++goa_mail_oauth_revoke (const GoaMailOAuthServer  *server,
++                       const char                *client_id,
++                       const char                *refresh_token,
++                       GCancellable              *cancellable,
++                       GError                   **error)
++{
++  g_autoptr(SoupSession) session = session_new ();
++
++  if (server->revocation_endpoint == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                   _("%s has no way to revoke a sign-in"), server->issuer);
++      return FALSE;
++    }
++
++  return goa_matrix_revoke (session, server->revocation_endpoint, client_id,
++                            refresh_token, "refresh_token", cancellable, error);
++}
+diff --git a/src/goabackend/goamailoauth.h b/src/goabackend/goamailoauth.h
+new file mode 100644
+index 0000000..5245684
+--- /dev/null
++++ b/src/goabackend/goamailoauth.h
+@@ -0,0 +1,85 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * Sign-in to a mail server that implements the OAuth profile for open
++ * public clients (draft-ietf-mailmaint-oauth-public), client side, with no
++ * GTK: authorization server metadata, dynamic client registration, the
++ * authorization-code grant with PKCE and the RFC 9207 issuer check over an
++ * RFC 8252 loopback redirect, refresh with rotation, and revocation.
++ *
++ * All functions block, so call them from a worker thread. None of them
++ * takes a SoupSession: each request gets one of the module's own, which
++ * follows no redirect and logs nothing.
++ */
++
++#ifndef __GOA_MAIL_OAUTH_H__
++#define __GOA_MAIL_OAUTH_H__
++
++#include <gio/gio.h>
++#include <json-glib/json-glib.h>
++
++#include "goamatrixauth.h"
++
++G_BEGIN_DECLS
++
++#define GOA_MAIL_OAUTH_SCOPE "urn:ietf:params:oauth:scope:mail"
++
++typedef struct
++{
++  char *issuer;                  /* exactly as the caller gave it */
++  char *authorization_endpoint;
++  char *token_endpoint;
++  char *registration_endpoint;
++  char *revocation_endpoint;     /* nullable */
++  char *scope;                   /* what to register and ask for */
++} GoaMailOAuthServer;
++
++void                goa_mail_oauth_server_free     (GoaMailOAuthServer *server);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaMailOAuthServer, goa_mail_oauth_server_free)
++
++GoaMailOAuthServer *goa_mail_oauth_server_new_from_metadata (const char    *issuer,
++                                                             JsonObject    *metadata,
++                                                             GError       **error);
++
++GoaMailOAuthServer *goa_mail_oauth_discover        (const char               *issuer,
++                                                    GCancellable             *cancellable,
++                                                    GError                  **error);
++
++/* One sign-in: a fresh client registration, state, PKCE verifier and
++ * loopback listener. Open the authorization URI in the browser, then finish.
++ */
++typedef struct _GoaMailOAuthSignIn GoaMailOAuthSignIn;
++
++GoaMailOAuthSignIn *goa_mail_oauth_sign_in_new     (const GoaMailOAuthServer *server,
++                                                    const char               *login_hint,
++                                                    GCancellable             *cancellable,
++                                                    GError                  **error);
++const char         *goa_mail_oauth_sign_in_get_client_id (GoaMailOAuthSignIn *sign_in);
++const char         *goa_mail_oauth_sign_in_get_authorization_uri (GoaMailOAuthSignIn *sign_in);
++GoaMatrixTokens    *goa_mail_oauth_sign_in_finish  (GoaMailOAuthSignIn       *sign_in,
++                                                    guint                     timeout_seconds,
++                                                    GCancellable             *cancellable,
++                                                    GError                  **error);
++void                goa_mail_oauth_sign_in_free    (GoaMailOAuthSignIn       *sign_in);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaMailOAuthSignIn, goa_mail_oauth_sign_in_free)
++
++GoaMatrixTokens    *goa_mail_oauth_refresh         (const GoaMailOAuthServer *server,
++                                                    const char               *client_id,
++                                                    const char               *refresh_token,
++                                                    GCancellable             *cancellable,
++                                                    GError                  **error);
++
++gboolean            goa_mail_oauth_revoke          (const GoaMailOAuthServer *server,
++                                                    const char               *client_id,
++                                                    const char               *refresh_token,
++                                                    GCancellable             *cancellable,
++                                                    GError                  **error);
++
++G_END_DECLS
++
++#endif /* __GOA_MAIL_OAUTH_H__ */
+diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
+index 09774cd..03f7109 100644
+--- a/src/goabackend/goamatrixauth.c
++++ b/src/goabackend/goamatrixauth.c
+@@ -48,6 +48,8 @@ goa_matrix_tokens_free (GoaMatrixTokens *tokens)
+ 
+   g_free (tokens->access_token);
+   g_free (tokens->refresh_token);
++  g_free (tokens->token_type);
++  g_free (tokens->scope);
+   g_free (tokens);
+ }
+ 
+@@ -670,6 +672,8 @@ token_request (SoupSession   *session,
+   tokens = g_new0 (GoaMatrixTokens, 1);
+   tokens->access_token = dup_string_member (response, "access_token");
+   tokens->refresh_token = dup_string_member (response, "refresh_token");
++  tokens->token_type = dup_string_member (response, "token_type");
++  tokens->scope = dup_string_member (response, "scope");
+   if (json_object_has_member (response, "expires_in"))
+     tokens->expires_in = json_object_get_int_member (response, "expires_in");
+ 
+@@ -836,9 +840,12 @@ struct _GoaMatrixLoopback
+ 
+   GMutex        lock;
+   GCond         cond;
++  char         *expected_state;   /* nullable: accept any */
++  char         *expected_issuer;  /* nullable: do not check */
+   gboolean      received;
+   char         *code;
+   char         *state;
++  char         *issuer;
+   char         *error;
+   char         *error_description;
+ };
+@@ -859,7 +866,9 @@ loopback_callback (SoupServer        *server,
+   g_autofree char *html = NULL;
+   const char *code = query ? g_hash_table_lookup (query, "code") : NULL;
+   const char *state = query ? g_hash_table_lookup (query, "state") : NULL;
++  const char *issuer = query ? g_hash_table_lookup (query, "iss") : NULL;
+   const char *err = query ? g_hash_table_lookup (query, "error") : NULL;
++  gboolean accepted;
+ 
+   if (soup_server_message_get_method (msg) != SOUP_METHOD_GET)
+     {
+@@ -868,18 +877,24 @@ loopback_callback (SoupServer        *server,
+     }
+ 
+   g_mutex_lock (&self->lock);
+-  if (!self->received && (code != NULL || err != NULL))
++  accepted = code != NULL
++             && (self->expected_state == NULL || g_strcmp0 (state, self->expected_state) == 0)
++             && (self->expected_issuer == NULL || g_strcmp0 (issuer, self->expected_issuer) == 0);
++  if (!self->received
++      && (self->expected_state == NULL || g_strcmp0 (state, self->expected_state) == 0)
++      && (code != NULL || err != NULL))
+     {
+       self->received = TRUE;
+       self->code = g_strdup (code);
+       self->state = g_strdup (state);
++      self->issuer = g_strdup (issuer);
+       self->error = g_strdup (err);
+       self->error_description = g_strdup (query ? g_hash_table_lookup (query, "error_description") : NULL);
+       g_cond_broadcast (&self->cond);
+     }
+   g_mutex_unlock (&self->lock);
+ 
+-  if (code != NULL)
++  if (accepted)
+     html = g_strdup_printf (RESPONSE_HTML, "You are signed in",
+                             "You can close this window and return to Settings.");
+   else
+@@ -959,6 +974,41 @@ goa_matrix_loopback_get_registered_uri (GoaMatrixLoopback *self)
+   return "http://127.0.0.1/callback";
+ }
+ 
++/* Optional, before the browser opens: ignore every response that does not
++ * carry @state, and tell the person that sign-in did not finish when the
++ * response names another issuer than @issuer. The caller must still check
++ * goa_matrix_loopback_get_response_issuer().
++ */
++void
++goa_matrix_loopback_expect (GoaMatrixLoopback *self,
++                            const char        *state,
++                            const char        *issuer)
++{
++  g_mutex_lock (&self->lock);
++  g_free (self->expected_state);
++  self->expected_state = g_strdup (state);
++  g_free (self->expected_issuer);
++  self->expected_issuer = g_strdup (issuer);
++  g_mutex_unlock (&self->lock);
++}
++
++/* RFC 9207: whether a response arrived, and the iss it carried (NULL when
++ * it had none). It applies to error responses too.
++ */
++gboolean
++goa_matrix_loopback_get_response_issuer (GoaMatrixLoopback  *self,
++                                         char              **out_issuer)
++{
++  gboolean received;
++
++  g_mutex_lock (&self->lock);
++  received = self->received;
++  *out_issuer = g_strdup (self->issuer);
++  g_mutex_unlock (&self->lock);
++
++  return received;
++}
++
+ char *
+ goa_matrix_loopback_wait (GoaMatrixLoopback  *self,
+                           const char         *expected_state,
+@@ -1025,6 +1075,9 @@ goa_matrix_loopback_free (GoaMatrixLoopback *self)
+   g_free (self->redirect_uri);
+   g_free (self->code);
+   g_free (self->state);
++  g_free (self->issuer);
++  g_free (self->expected_state);
++  g_free (self->expected_issuer);
+   g_free (self->error);
+   g_free (self->error_description);
+   g_mutex_clear (&self->lock);
+diff --git a/src/goabackend/goamatrixauth.h b/src/goabackend/goamatrixauth.h
+index aea1415..33146eb 100644
+--- a/src/goabackend/goamatrixauth.h
++++ b/src/goabackend/goamatrixauth.h
+@@ -44,6 +44,8 @@ typedef struct
+   char   *access_token;
+   char   *refresh_token;         /* nullable */
+   gint64  expires_in;            /* seconds, 0 when the server gave none */
++  char   *token_type;            /* nullable */
++  char   *scope;                 /* nullable */
+ } GoaMatrixTokens;
+ 
+ void             goa_matrix_tokens_free         (GoaMatrixTokens *tokens);
+@@ -122,11 +124,16 @@ typedef struct _GoaMatrixLoopback GoaMatrixLoopback;
+ GoaMatrixLoopback *goa_matrix_loopback_new          (GError            **error);
+ const char        *goa_matrix_loopback_get_redirect_uri (GoaMatrixLoopback *loopback);
+ const char        *goa_matrix_loopback_get_registered_uri (GoaMatrixLoopback *loopback);
++void               goa_matrix_loopback_expect       (GoaMatrixLoopback  *loopback,
++                                                     const char         *state,
++                                                     const char         *issuer);
+ char              *goa_matrix_loopback_wait         (GoaMatrixLoopback  *loopback,
+                                                      const char         *expected_state,
+                                                      guint               timeout_seconds,
+                                                      GCancellable       *cancellable,
+                                                      GError            **error);
++gboolean           goa_matrix_loopback_get_response_issuer (GoaMatrixLoopback *loopback,
++                                                     char              **out_issuer);
+ void               goa_matrix_loopback_free         (GoaMatrixLoopback  *loopback);
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaMatrixLoopback, goa_matrix_loopback_free)
+ 
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index 4da2160..a3901a6 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -130,6 +130,18 @@ test_matrix_auth = executable(
+ )
+ test('matrix-auth', test_matrix_auth, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
++# The mail provider's protocol half, against a fake authorization server.
++# It joins libgoa_backend_sources together with the provider.
++test_mail_oauth = executable(
++  'test-mail-oauth',
++  files('test-mail-oauth.c', 'goamailoauth.c', 'goamatrixauth.c'),
++  include_directories: incs,
++  dependencies: [gio_dep, json_glib_dep, libsoup_dep],
++  c_args: cflags,
++  install: false,
++)
++test('mail-oauth', test_mail_oauth, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
++
+ pkg.generate(
+   libraries: libgoa_backend,
+   version: goa_version,
+diff --git a/src/goabackend/test-mail-oauth.c b/src/goabackend/test-mail-oauth.c
+new file mode 100644
+index 0000000..db1cdaa
+--- /dev/null
++++ b/src/goabackend/test-mail-oauth.c
+@@ -0,0 +1,869 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * The mail provider's protocol half (goamailoauth.c) against a fake
++ * authorization server on 127.0.0.1, which checks each request as a real
++ * one would. No network is needed.
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include "goamailoauth.h"
++
++#define CLIENT_ID "client-1"
++#define CODE      "c0de"
++
++typedef enum { ISS_RIGHT, ISS_WRONG, ISS_MISSING } IssMode;
++
++/* The server runs in a thread of its own, because the module blocks. The
++ * test changes the settings only while no request is under way.
++ */
++typedef struct
++{
++  GThread      *thread;
++  GMainContext *context;
++  GMainLoop    *loop;
++  GMutex        lock;
++  GCond         ready;
++  guint         port;
++  char         *origin;
++  char         *issuer;
++
++  /* settings */
++  const char   *metadata_path;      /* where the metadata is */
++  const char   *override_member;    /* metadata to replace, or drop when */
++  const char   *override_json;      /* this is NULL */
++  const char   *registration_json;  /* extra members of the response */
++  const char   *granted_scope;
++  const char   *token_type;
++  const char   *redirect_path;      /* answer 307 here */
++  IssMode       iss_mode;
++  gboolean      deny;
++  gboolean      forge_first;        /* a foreign response arrives first */
++  gboolean      rotate;
++  gboolean      omit_refresh_token;
++
++  /* state */
++  char         *code_challenge;
++  char         *redirect_uri;
++  char         *query_scope;
++  char         *query_prompt;
++  char         *query_login_hint;
++  char         *refresh_token;      /* the one valid now */
++  guint         serial;
++  guint         token_requests;
++  guint         redirected_requests;
++} Fake;
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The fake authorization server */
++
++static void
++respond_json (SoupServerMessage *msg,
++              guint              status,
++              const char        *json)
++{
++  soup_server_message_set_status (msg, status, NULL);
++  soup_server_message_set_response (msg, "application/json", SOUP_MEMORY_COPY, json, strlen (json));
++}
++
++static JsonObject *
++parse_object (const char *json)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(JsonNode) node = json_from_string (json, &error);
++
++  g_assert_no_error (error);
++  return json_object_ref (json_node_get_object (node));
++}
++
++static JsonObject *
++build_metadata (Fake       *fake,
++                const char *issuer,
++                const char *origin)
++{
++  g_autofree char *json = g_strdup_printf (
++    "{\"issuer\":\"%s\","
++    "\"authorization_endpoint\":\"%s/authorize\","
++    "\"token_endpoint\":\"%s/token\","
++    "\"registration_endpoint\":\"%s/register\","
++    "\"revocation_endpoint\":\"%s/revoke\","
++    "\"revocation_endpoint_auth_methods_supported\":[\"none\"],"
++    "\"scopes_supported\":[\"urn:ietf:params:oauth:scope:mail\"],"
++    "\"response_types_supported\":[\"code\"],"
++    "\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],"
++    "\"token_endpoint_auth_methods_supported\":[\"none\"],"
++    "\"code_challenge_methods_supported\":[\"S256\"],"
++    "\"authorization_response_iss_parameter_supported\":true}",
++    issuer, origin, origin, origin, origin);
++  JsonObject *metadata = parse_object (json);
++
++  if (fake->override_member != NULL)
++    {
++      json_object_remove_member (metadata, fake->override_member);
++      if (fake->override_json != NULL)
++        json_object_set_member (metadata, fake->override_member,
++                                json_from_string (fake->override_json, NULL));
++    }
++  return metadata;
++}
++
++static char *
++to_json (JsonObject *object)
++{
++  g_autoptr(JsonNode) node = json_node_new (JSON_NODE_OBJECT);
++
++  json_node_set_object (node, object);
++  return json_to_string (node, FALSE);
++}
++
++static void
++handle_register (Fake              *fake,
++                 SoupServerMessage *msg,
++                 const char        *body)
++{
++  g_autoptr(JsonObject) request = parse_object (body);
++  g_autofree char *seen = NULL;
++  g_autofree char *response = NULL;
++
++  g_assert_cmpstr (soup_message_headers_get_content_type (soup_server_message_get_request_headers (msg), NULL),
++                   ==, "application/json");
++  g_assert_cmpstr (json_object_get_string_member (request, "token_endpoint_auth_method"), ==, "none");
++  g_assert_true (g_str_has_prefix (json_object_get_string_member (request, "scope"), GOA_MAIL_OAUTH_SCOPE));
++  g_assert_false (json_object_has_member (request, "client_secret"));
++  g_assert_nonnull (json_object_get_string_member (request, "client_name"));
++
++  seen = json_to_string (json_object_get_member (request, "redirect_uris"), FALSE);
++  g_assert_cmpstr (seen, ==, "[\"http://127.0.0.1/callback\"]");
++  g_free (seen);
++  seen = json_to_string (json_object_get_member (request, "grant_types"), FALSE);
++  g_assert_cmpstr (seen, ==, "[\"authorization_code\",\"refresh_token\"]");
++  g_free (seen);
++  seen = json_to_string (json_object_get_member (request, "response_types"), FALSE);
++  g_assert_cmpstr (seen, ==, "[\"code\"]");
++
++  response = g_strdup_printf ("{\"client_id\":\"" CLIENT_ID "\"%s}",
++                              fake->registration_json != NULL ? fake->registration_json : "");
++  respond_json (msg, 201, response);
++}
++
++static void
++handle_authorize (Fake              *fake,
++                  SoupServerMessage *msg,
++                  GHashTable        *query)
++{
++  const char *state = g_hash_table_lookup (query, "state");
++  GString *location;
++
++  g_assert_cmpstr (g_hash_table_lookup (query, "response_type"), ==, "code");
++  g_assert_cmpstr (g_hash_table_lookup (query, "client_id"), ==, CLIENT_ID);
++  g_assert_cmpstr (g_hash_table_lookup (query, "code_challenge_method"), ==, "S256");
++  g_assert_cmpuint (strlen (state), >=, 22);
++
++  g_free (fake->code_challenge);
++  fake->code_challenge = g_strdup (g_hash_table_lookup (query, "code_challenge"));
++  g_free (fake->redirect_uri);
++  fake->redirect_uri = g_strdup (g_hash_table_lookup (query, "redirect_uri"));
++  g_free (fake->query_scope);
++  fake->query_scope = g_strdup (g_hash_table_lookup (query, "scope"));
++  g_free (fake->query_prompt);
++  fake->query_prompt = g_strdup (g_hash_table_lookup (query, "prompt"));
++  g_free (fake->query_login_hint);
++  fake->query_login_hint = g_strdup (g_hash_table_lookup (query, "login_hint"));
++
++  location = g_string_new (fake->redirect_uri);
++  g_string_append_printf (location, "?%s&state=%s",
++                          fake->deny ? "error=access_denied" : "code=" CODE, state);
++  if (fake->iss_mode != ISS_MISSING)
++    {
++      g_autofree char *iss = g_uri_escape_string (fake->iss_mode == ISS_RIGHT
++                                                  ? fake->issuer : "https://evil.example.org",
++                                                  NULL, FALSE);
++      g_string_append_printf (location, "&iss=%s", iss);
++    }
++  soup_server_message_set_redirect (msg, 302, location->str);
++  g_string_free (location, TRUE);
++}
++
++/* BASE64URL(SHA256(verifier)), as RFC 7636 has the server compute it. */
++static char *
++challenge_for (const char *verifier)
++{
++  guint8 digest[32];
++  gsize length = sizeof digest;
++  g_autoptr(GChecksum) checksum = g_checksum_new (G_CHECKSUM_SHA256);
++  char *b64;
++
++  g_checksum_update (checksum, (const guchar *) verifier, -1);
++  g_checksum_get_digest (checksum, digest, &length);
++  b64 = g_base64_encode (digest, length);
++  g_strdelimit (b64, "+", '-');
++  g_strdelimit (b64, "/", '_');
++  *strchrnul (b64, '=') = '\0';
++  return b64;
++}
++
++static gboolean
++grant_is_valid (Fake       *fake,
++                GHashTable *form)
++{
++  const char *grant_type = g_hash_table_lookup (form, "grant_type");
++
++  if (g_strcmp0 (g_hash_table_lookup (form, "client_id"), CLIENT_ID) != 0)
++    return FALSE;
++
++  if (g_strcmp0 (grant_type, "authorization_code") == 0)
++    {
++      const char *verifier = g_hash_table_lookup (form, "code_verifier");
++      g_autofree char *challenge = verifier != NULL ? challenge_for (verifier) : NULL;
++
++      return g_strcmp0 (g_hash_table_lookup (form, "code"), CODE) == 0
++             && g_strcmp0 (g_hash_table_lookup (form, "redirect_uri"), fake->redirect_uri) == 0
++             && challenge != NULL && g_strcmp0 (challenge, fake->code_challenge) == 0;
++    }
++
++  return g_strcmp0 (grant_type, "refresh_token") == 0
++         && fake->refresh_token != NULL
++         && g_strcmp0 (g_hash_table_lookup (form, "refresh_token"), fake->refresh_token) == 0;
++}
++
++static void
++handle_token (Fake              *fake,
++              SoupServerMessage *msg,
++              GHashTable        *form)
++{
++  gboolean first = g_strcmp0 (g_hash_table_lookup (form, "grant_type"), "authorization_code") == 0;
++  g_autoptr(JsonObject) response = NULL;
++  g_autofree char *access_token = NULL;
++  g_autofree char *json = NULL;
++
++  fake->token_requests++;
++  if (!grant_is_valid (fake, form))
++    {
++      respond_json (msg, 400, "{\"error\":\"invalid_grant\"}");
++      return;
++    }
++
++  fake->serial++;
++  access_token = g_strdup_printf ("access-%u", fake->serial);
++  response = json_object_new ();
++  json_object_set_string_member (response, "access_token", access_token);
++  json_object_set_int_member (response, "expires_in", 3600);
++  if (fake->token_type != NULL)
++    json_object_set_string_member (response, "token_type", fake->token_type);
++  if (fake->granted_scope != NULL)
++    json_object_set_string_member (response, "scope", fake->granted_scope);
++  if (first || fake->rotate)
++    {
++      g_free (fake->refresh_token);
++      fake->refresh_token = g_strdup_printf ("refresh-%u", fake->serial);
++      if (!fake->omit_refresh_token)
++        json_object_set_string_member (response, "refresh_token", fake->refresh_token);
++    }
++  json = to_json (response);
++  respond_json (msg, 200, json);
++}
++
++static void
++handle_revoke (Fake              *fake,
++               SoupServerMessage *msg,
++               GHashTable        *form)
++{
++  g_assert_cmpstr (g_hash_table_lookup (form, "client_id"), ==, CLIENT_ID);
++  g_assert_cmpstr (g_hash_table_lookup (form, "token_type_hint"), ==, "refresh_token");
++  if (g_strcmp0 (g_hash_table_lookup (form, "token"), fake->refresh_token) == 0)
++    g_clear_pointer (&fake->refresh_token, g_free);
++  soup_server_message_set_status (msg, 200, NULL);
++}
++
++static void
++handle (SoupServer        *server,
++        SoupServerMessage *msg,
++        const char        *path,
++        GHashTable        *query,
++        gpointer           user_data)
++{
++  Fake *fake = user_data;
++  SoupMessageBody *request_body = soup_server_message_get_request_body (msg);
++  g_autofree char *body = g_strndup (request_body->data != NULL ? request_body->data : "",
++                                     request_body->length);
++  g_autoptr(GHashTable) form = NULL;
++
++  g_mutex_lock (&fake->lock);
++  if (g_str_has_prefix (path, "/elsewhere"))
++    {
++      fake->redirected_requests++;
++      path += strlen ("/elsewhere");
++    }
++  else if (g_strcmp0 (path, fake->redirect_path) == 0)
++    {
++      g_autofree char *location = g_strconcat (fake->origin, "/elsewhere", path, NULL);
++
++      soup_server_message_set_redirect (msg, 307, location);
++      g_mutex_unlock (&fake->lock);
++      return;
++    }
++
++  if (g_str_equal (path, fake->metadata_path))
++    {
++      g_autoptr(JsonObject) metadata = build_metadata (fake, fake->issuer, fake->origin);
++      g_autofree char *json = to_json (metadata);
++
++      respond_json (msg, 200, json);
++    }
++  else if (g_str_equal (path, "/register"))
++    handle_register (fake, msg, body);
++  else if (g_str_equal (path, "/authorize"))
++    handle_authorize (fake, msg, query);
++  else if (g_str_equal (path, "/token"))
++    {
++      form = soup_form_decode (body);
++      handle_token (fake, msg, form);
++    }
++  else if (g_str_equal (path, "/revoke"))
++    {
++      form = soup_form_decode (body);
++      handle_revoke (fake, msg, form);
++    }
++  else
++    soup_server_message_set_status (msg, 404, NULL);
++  g_mutex_unlock (&fake->lock);
++}
++
++static gpointer
++fake_thread (gpointer user_data)
++{
++  Fake *fake = user_data;
++  g_autoptr(GError) error = NULL;
++  g_autoptr(SoupServer) server = NULL;
++  g_autoptr(GInetAddress) loopback = g_inet_address_new_loopback (G_SOCKET_FAMILY_IPV4);
++  g_autoptr(GSocketAddress) address = g_inet_socket_address_new (loopback, 0);
++  GSList *uris;
++
++  g_main_context_push_thread_default (fake->context);
++  server = soup_server_new (NULL, NULL);
++  soup_server_add_handler (server, NULL, handle, fake, NULL);
++  g_assert_true (soup_server_listen (server, address, 0, &error));
++  g_assert_no_error (error);
++  uris = soup_server_get_uris (server);
++
++  g_mutex_lock (&fake->lock);
++  fake->port = g_uri_get_port (uris->data);
++  g_cond_signal (&fake->ready);
++  g_mutex_unlock (&fake->lock);
++  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
++
++  g_main_loop_run (fake->loop);
++  soup_server_disconnect (server);
++  g_main_context_pop_thread_default (fake->context);
++  return NULL;
++}
++
++static Fake *
++fake_new (const char *issuer_path)
++{
++  Fake *fake = g_new0 (Fake, 1);
++
++  fake->metadata_path = "/.well-known/oauth-authorization-server";
++  fake->granted_scope = GOA_MAIL_OAUTH_SCOPE;
++  fake->token_type = "bearer";
++  fake->rotate = TRUE;
++  g_mutex_init (&fake->lock);
++  g_cond_init (&fake->ready);
++  fake->context = g_main_context_new ();
++  fake->loop = g_main_loop_new (fake->context, FALSE);
++  fake->thread = g_thread_new ("fake-server", fake_thread, fake);
++
++  g_mutex_lock (&fake->lock);
++  while (fake->port == 0)
++    g_cond_wait (&fake->ready, &fake->lock);
++  fake->origin = g_strdup_printf ("http://127.0.0.1:%u", fake->port);
++  fake->issuer = g_strconcat (fake->origin, issuer_path, NULL);
++  g_mutex_unlock (&fake->lock);
++  return fake;
++}
++
++static gboolean
++quit_loop (gpointer user_data)
++{
++  g_main_loop_quit (user_data);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++fake_free (Fake *fake)
++{
++  g_main_context_invoke (fake->context, quit_loop, fake->loop);
++  g_thread_join (fake->thread);
++  g_main_loop_unref (fake->loop);
++  g_main_context_unref (fake->context);
++  g_cond_clear (&fake->ready);
++  g_mutex_clear (&fake->lock);
++  g_free (fake->origin);
++  g_free (fake->issuer);
++  g_free (fake->code_challenge);
++  g_free (fake->redirect_uri);
++  g_free (fake->query_scope);
++  g_free (fake->query_prompt);
++  g_free (fake->query_login_hint);
++  g_free (fake->refresh_token);
++  g_free (fake);
++}
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (Fake, fake_free)
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The person and their browser */
++
++/* Fetches @uri, following redirects, and returns the page. */
++static char *
++browse (const char *uri)
++{
++  g_autoptr(SoupSession) session = soup_session_new ();
++  g_autoptr(SoupMessage) msg = soup_message_new (SOUP_METHOD_GET, uri);
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GBytes) body = soup_session_send_and_read (session, msg, NULL, &error);
++
++  g_assert_no_error (error);
++  g_assert_cmpuint (soup_message_get_status (msg), ==, 200);
++  return g_strndup (g_bytes_get_data (body, NULL), g_bytes_get_size (body));
++}
++
++static GoaMailOAuthServer *
++discover (Fake *fake)
++{
++  g_autoptr(GError) error = NULL;
++  GoaMailOAuthServer *server = goa_mail_oauth_discover (fake->issuer, NULL, &error);
++
++  g_assert_no_error (error);
++  g_assert_nonnull (server);
++  return server;
++}
++
++static GoaMatrixTokens *
++sign_in (Fake    *fake,
++         GError **error)
++{
++  g_autoptr(GoaMailOAuthServer) server = discover (fake);
++  g_autoptr(GoaMailOAuthSignIn) flow = goa_mail_oauth_sign_in_new (server, "alice@example.org", NULL, error);
++  g_autofree char *page = NULL;
++  gboolean good = !fake->deny && fake->iss_mode == ISS_RIGHT;
++
++  if (flow == NULL)
++    return NULL;
++  g_assert_cmpstr (goa_mail_oauth_sign_in_get_client_id (flow), ==, CLIENT_ID);
++
++  if (fake->forge_first)
++    {
++      g_autoptr(GUri) uri = g_uri_parse (goa_mail_oauth_sign_in_get_authorization_uri (flow),
++                                         G_URI_FLAGS_ENCODED_QUERY, NULL);
++      g_autoptr(GHashTable) query = soup_form_decode (g_uri_get_query (uri));
++      g_autofree char *forged = g_strconcat (g_hash_table_lookup (query, "redirect_uri"),
++                                             "?code=forged&state=forged", NULL);
++      g_autofree char *forged_page = browse (forged);
++
++      g_assert_nonnull (strstr (forged_page, "Sign-in did not finish"));
++    }
++
++  page = browse (goa_mail_oauth_sign_in_get_authorization_uri (flow));
++  g_assert_nonnull (strstr (page, good ? "You are signed in" : "Sign-in did not finish"));
++
++  return goa_mail_oauth_sign_in_finish (flow, 10, NULL, error);
++}
++
++static GoaMatrixTokens *
++sign_in_ok (Fake *fake)
++{
++  g_autoptr(GError) error = NULL;
++  GoaMatrixTokens *tokens = sign_in (fake, &error);
++
++  g_assert_no_error (error);
++  g_assert_nonnull (tokens);
++  return tokens;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++test_sign_in (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMatrixTokens) tokens = sign_in_ok (fake);
++
++  g_assert_cmpstr (tokens->access_token, ==, "access-1");
++  g_assert_cmpstr (tokens->refresh_token, ==, "refresh-1");
++  g_assert_cmpint (tokens->expires_in, ==, 3600);
++  g_assert_cmpstr (fake->query_scope, ==, GOA_MAIL_OAUTH_SCOPE);
++  g_assert_cmpstr (fake->query_login_hint, ==, "alice@example.org");
++  g_assert_null (fake->query_prompt);
++  g_assert_cmpuint (fake->token_requests, ==, 1);
++}
++
++static void
++test_foreign_state_is_ignored (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++
++  fake->forge_first = TRUE;
++  tokens = sign_in_ok (fake);
++  g_assert_cmpstr (tokens->access_token, ==, "access-1");
++  g_assert_cmpuint (fake->token_requests, ==, 1);
++}
++
++static void
++test_iss_is_checked (void)
++{
++  struct { IssMode mode; gboolean deny; const char *message; } cases[] = {
++    { ISS_WRONG, FALSE, "did not come from" },
++    { ISS_MISSING, FALSE, "did not come from" },
++    { ISS_WRONG, TRUE, "did not come from" },
++    { ISS_MISSING, TRUE, "did not come from" },
++    { ISS_RIGHT, TRUE, "access_denied" },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(Fake) fake = fake_new ("");
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GoaMatrixTokens) tokens = NULL;
++
++      fake->iss_mode = cases[i].mode;
++      fake->deny = cases[i].deny;
++      tokens = sign_in (fake, &error);
++      g_assert_null (tokens);
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++      g_assert_nonnull (strstr (error->message, cases[i].message));
++      /* The code never left. */
++      g_assert_cmpuint (fake->token_requests, ==, 0);
++    }
++}
++
++static void
++test_offline_access (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++
++  fake->override_member = "scopes_supported";
++  fake->override_json = "[\"offline_access\",\"" GOA_MAIL_OAUTH_SCOPE "\"]";
++  tokens = sign_in_ok (fake);
++  g_assert_cmpstr (fake->query_scope, ==, GOA_MAIL_OAUTH_SCOPE " offline_access");
++  g_assert_cmpstr (fake->query_prompt, ==, "consent");
++}
++
++static void
++test_registration_response (void)
++{
++  const char *refused[] = { ",\"scope\":\"openid\"", ",\"redirect_uris\":[\"http://127.0.0.1/other\"]" };
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++
++  for (gsize i = 0; i < G_N_ELEMENTS (refused); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      fake->registration_json = refused[i];
++      g_assert_null (sign_in (fake, &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++    }
++
++  /* A secret is ignored, not fatal. */
++  fake->registration_json = ",\"client_secret\":\"s\",\"scope\":\"" GOA_MAIL_OAUTH_SCOPE "\","
++                            "\"redirect_uris\":[\"http://127.0.0.1/callback\"]";
++  tokens = sign_in_ok (fake);
++}
++
++static void
++test_token_response (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GError) error = NULL;
++
++  fake->granted_scope = "openid";
++  g_assert_null (sign_in (fake, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++  g_clear_error (&error);
++  fake->granted_scope = GOA_MAIL_OAUTH_SCOPE;
++
++  fake->token_type = "DPoP";
++  g_assert_null (sign_in (fake, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++  g_clear_error (&error);
++  fake->token_type = "Bearer";
++
++  fake->omit_refresh_token = TRUE;
++  g_assert_null (sign_in (fake, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Metadata */
++
++static void
++test_metadata_location (void)
++{
++  struct { const char *issuer_path; const char *metadata_path; } cases[] = {
++    { "/", "/.well-known/oauth-authorization-server" },
++    { "/acme", "/.well-known/oauth-authorization-server/acme" },
++    { "/a/b/", "/.well-known/oauth-authorization-server/a/b" },
++    { "", "/.well-known/openid-configuration" },
++    { "/acme/", "/acme/.well-known/openid-configuration" },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(Fake) fake = fake_new (cases[i].issuer_path);
++      g_autoptr(GoaMailOAuthServer) server = NULL;
++
++      fake->metadata_path = cases[i].metadata_path;
++      server = discover (fake);
++      g_assert_cmpstr (server->issuer, ==, fake->issuer);
++    }
++}
++
++static void
++test_invalid_issuers (void)
++{
++  const char *invalid[] = {
++    NULL, "", "auth.example.org", "http://auth.example.org", "file:///etc/passwd",
++    "https://user@auth.example.org", "https://auth.example.org?x=1", "https://auth.example.org/#x",
++    "https://auth.example.org/a/../b", "https://auth.example.org/.", "https://auth.example.org/%61cme",
++    "https://auth.example.org/%2e%2e/b", "https://auth.example.org/%zz",
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      g_assert_null (goa_mail_oauth_discover (invalid[i], NULL, &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++    }
++}
++
++static void
++test_metadata_issuer_mismatch (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autofree char *with_slash = g_strdup_printf ("\"%s/\"", fake->issuer);
++  const char *wrong[] = { "\"https://evil.example.org\"", with_slash, "1", NULL };
++
++  fake->override_member = "issuer";
++  for (gsize i = 0; i < G_N_ELEMENTS (wrong); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      fake->override_json = wrong[i];
++      g_assert_null (goa_mail_oauth_discover (fake->issuer, NULL, &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
++    }
++}
++
++static void
++test_metadata_requirements (void)
++{
++  struct { const char *member; const char *json; } cases[] = {
++    { "authorization_endpoint", NULL },
++    { "token_endpoint", NULL },
++    { "registration_endpoint", NULL },
++    { "scopes_supported", "[\"openid\"]" },
++    { "response_types_supported", "[\"token\"]" },
++    { "grant_types_supported", "[\"authorization_code\"]" },
++    { "token_endpoint_auth_methods_supported", "[\"client_secret_basic\"]" },
++    { "code_challenge_methods_supported", NULL },
++    { "code_challenge_methods_supported", "[\"plain\"]" },
++    { "code_challenge_methods_supported", "\"S256\"" },
++    { "code_challenge_methods_supported", "[1,null,[]]" },
++    { "authorization_response_iss_parameter_supported", NULL },
++    { "authorization_response_iss_parameter_supported", "false" },
++    { "authorization_response_iss_parameter_supported", "\"true\"" },
++  };
++  g_autoptr(Fake) fake = fake_new ("");
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      fake->override_member = cases[i].member;
++      fake->override_json = cases[i].json;
++      g_assert_null (goa_mail_oauth_discover (fake->issuer, NULL, &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++    }
++}
++
++static void
++test_unsafe_endpoints (void)
++{
++  const char *required[] = { "authorization_endpoint", "token_endpoint", "registration_endpoint" };
++  const char *unsafe[] = { "\"http://auth.example.org/x\"", "\"file:///etc/passwd\"",
++                           "\"javascript:alert(1)\"", "\"ftp://auth.example.org/x\"", "\"/x\"", "7" };
++  g_autoptr(Fake) fake = fake_new ("");
++
++  for (gsize j = 0; j < G_N_ELEMENTS (unsafe); j++)
++    {
++      g_autoptr(GoaMailOAuthServer) server = NULL;
++      g_autoptr(GError) error = NULL;
++
++      fake->override_json = unsafe[j];
++      for (gsize i = 0; i < G_N_ELEMENTS (required); i++)
++        {
++          fake->override_member = required[i];
++          g_assert_null (goa_mail_oauth_discover (fake->issuer, NULL, &error));
++          g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++          g_clear_error (&error);
++        }
++
++      /* The optional one is dropped. */
++      fake->override_member = "revocation_endpoint";
++      server = discover (fake);
++      g_assert_null (server->revocation_endpoint);
++      g_assert_false (goa_mail_oauth_revoke (server, CLIENT_ID, "refresh-1", NULL, &error));
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++    }
++}
++
++/* Loopback http is for a loopback issuer only. */
++static void
++test_https_issuer_needs_https_endpoints (void)
++{
++  const char *issuer = "https://auth.example.org";
++  Fake fake = { 0 };
++  g_autoptr(GError) error = NULL;
++  g_autoptr(JsonObject) good = build_metadata (&fake, issuer, issuer);
++  g_autoptr(JsonObject) bad = build_metadata (&fake, issuer, "http://127.0.0.1:8080");
++  g_autoptr(GoaMailOAuthServer) server = NULL;
++
++  server = goa_mail_oauth_server_new_from_metadata (issuer, good, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (server->token_endpoint, ==, "https://auth.example.org/token");
++  g_assert_cmpstr (server->revocation_endpoint, ==, "https://auth.example.org/revoke");
++
++  g_assert_null (goa_mail_oauth_server_new_from_metadata (issuer, bad, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++test_redirects_are_not_followed (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMailOAuthServer) server = NULL;
++  g_autoptr(GoaMatrixTokens) tokens = NULL;
++  g_autoptr(GError) error = NULL;
++
++  fake->redirect_path = "/.well-known/oauth-authorization-server";
++  g_assert_null (goa_mail_oauth_discover (fake->issuer, NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
++  g_clear_error (&error);
++
++  fake->redirect_path = "/register";
++  g_assert_null (sign_in (fake, &error));
++  g_assert_nonnull (error);
++  g_clear_error (&error);
++
++  fake->redirect_path = "/token";
++  g_assert_null (sign_in (fake, &error));
++  g_assert_nonnull (error);
++  g_clear_error (&error);
++
++  fake->redirect_path = NULL;
++  tokens = sign_in_ok (fake);
++  server = discover (fake);
++
++  fake->redirect_path = "/token";
++  g_assert_null (goa_mail_oauth_refresh (server, CLIENT_ID, tokens->refresh_token, NULL, &error));
++  g_assert_nonnull (error);
++  g_clear_error (&error);
++
++  fake->redirect_path = "/revoke";
++  g_assert_false (goa_mail_oauth_revoke (server, CLIENT_ID, tokens->refresh_token, NULL, &error));
++  g_assert_nonnull (error);
++
++  g_assert_cmpuint (fake->redirected_requests, ==, 0);
++}
++
++static void
++test_refresh_rotates (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMatrixTokens) first = sign_in_ok (fake);
++  g_autoptr(GoaMailOAuthServer) server = discover (fake);
++  g_autoptr(GoaMatrixTokens) second = NULL;
++  g_autoptr(GoaMatrixTokens) third = NULL;
++  g_autoptr(GError) error = NULL;
++
++  second = goa_mail_oauth_refresh (server, CLIENT_ID, first->refresh_token, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (second->access_token, ==, "access-2");
++  g_assert_cmpstr (second->refresh_token, ==, "refresh-2");
++
++  g_assert_null (goa_mail_oauth_refresh (server, CLIENT_ID, first->refresh_token, NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++  g_clear_error (&error);
++
++  third = goa_mail_oauth_refresh (server, CLIENT_ID, second->refresh_token, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (third->refresh_token, ==, "refresh-3");
++}
++
++static void
++test_refresh_keeps_the_old_token (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMatrixTokens) first = sign_in_ok (fake);
++  g_autoptr(GoaMailOAuthServer) server = discover (fake);
++  g_autoptr(GoaMatrixTokens) second = NULL;
++  g_autoptr(GError) error = NULL;
++
++  fake->rotate = FALSE;
++  second = goa_mail_oauth_refresh (server, CLIENT_ID, first->refresh_token, NULL, &error);
++  g_assert_no_error (error);
++  g_assert_cmpstr (second->access_token, ==, "access-2");
++  g_assert_cmpstr (second->refresh_token, ==, "refresh-1");
++}
++
++static void
++test_revoke (void)
++{
++  g_autoptr(Fake) fake = fake_new ("");
++  g_autoptr(GoaMatrixTokens) tokens = sign_in_ok (fake);
++  g_autoptr(GoaMailOAuthServer) server = discover (fake);
++  g_autoptr(GError) error = NULL;
++
++  g_assert_true (goa_mail_oauth_revoke (server, CLIENT_ID, tokens->refresh_token, NULL, &error));
++  g_assert_no_error (error);
++
++  g_assert_null (goa_mail_oauth_refresh (server, CLIENT_ID, tokens->refresh_token, NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++}
++
++int
++main (int   argc,
++      char *argv[])
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/mail-oauth/sign-in", test_sign_in);
++  g_test_add_func ("/mail-oauth/foreign-state-is-ignored", test_foreign_state_is_ignored);
++  g_test_add_func ("/mail-oauth/iss-is-checked", test_iss_is_checked);
++  g_test_add_func ("/mail-oauth/offline-access", test_offline_access);
++  g_test_add_func ("/mail-oauth/registration-response", test_registration_response);
++  g_test_add_func ("/mail-oauth/token-response", test_token_response);
++  g_test_add_func ("/mail-oauth/metadata/location", test_metadata_location);
++  g_test_add_func ("/mail-oauth/metadata/invalid-issuers", test_invalid_issuers);
++  g_test_add_func ("/mail-oauth/metadata/issuer-mismatch", test_metadata_issuer_mismatch);
++  g_test_add_func ("/mail-oauth/metadata/requirements", test_metadata_requirements);
++  g_test_add_func ("/mail-oauth/metadata/unsafe-endpoints", test_unsafe_endpoints);
++  g_test_add_func ("/mail-oauth/metadata/https-issuer", test_https_issuer_needs_https_endpoints);
++  g_test_add_func ("/mail-oauth/redirects-are-not-followed", test_redirects_are_not_followed);
++  g_test_add_func ("/mail-oauth/refresh/rotates", test_refresh_rotates);
++  g_test_add_func ("/mail-oauth/refresh/keeps-the-old-token", test_refresh_keeps_the_old_token);
++  g_test_add_func ("/mail-oauth/revoke", test_revoke);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

@@ -42,6 +42,26 @@ Copilot. Load only the skill matching the task; do not read every skill.
 - Never push directly to `main` or `testing`. Work on a feature branch and leave
   final approval and merge to a human.
 
+## Standing order: fix it upstream
+
+Work towards an Ohio with no workarounds. When something breaks, fix it where
+it is broken, not where Ohio notices it.
+
+- Find the project that owns the bug first. A patch, `sed` on a built file,
+  override, pin-back or special case in Ohio is a workaround, even when it is
+  small.
+- Prepare the fix for that project and take it through that project's own
+  process. In `tuna-os/*`, open the pull request. For other projects, give the
+  human the finished patch and text to send, unless they told you to send it.
+  `ublue-os/*` stays off limits (see above).
+- Carry a workaround only when users need it before upstream can ship the fix.
+  Write next to it what is wrong, a link to the upstream issue or change, and
+  the condition that removes it; patches use the header in `docs/patches.md`.
+- When you touch an element or bump its source, check whether its workarounds
+  are still needed, and remove those that are not in the same change.
+- Never count a workaround as the fix: the work is done when upstream has it
+  and Ohio's copy is gone.
+
 ## Sources of truth
 
 1. Read the file being changed and its callers before editing it.
@@ -69,8 +89,8 @@ Copilot. Load only the skill matching the task; do not read every skill.
 - BuildStream elements are the only package/build mechanism.
 - OCI filesystem-producing layers use `kind: compose`; `kind: stack` only
   aggregates dependencies and produces no filesystem output.
-- Cargo source blocks are generated with
-  `python3 files/scripts/generate_cargo_sources.py <Cargo.lock>`.
+- Rust crate dependencies use `kind: cargo2` (`url: crates:crates`) tracked
+  directly via `just bst source track <element>.bst`.
 - Patch junctions through `patch_queue`; do not edit staged junction contents.
 - Keep install commands deterministic: no network access, timestamps, hostname,
   user identity, or mutable branch refs.

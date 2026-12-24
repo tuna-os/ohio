@@ -17,6 +17,7 @@ $GITHUB_OUTPUT, results a person reads go to $GITHUB_STEP_SUMMARY.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -34,15 +35,29 @@ TOOLS = {
     "qemu-system-x86": "/usr/bin/qemu-system-x86_64",
     "ovmf": "/usr/share/OVMF/OVMF_CODE_4M.fd",
     "rclone": "/usr/bin/rclone",
+    "mktorrent": "/usr/bin/mktorrent",
 }
 # A change under one of these means the ISO itself may have changed.
-ISO_PATHS = re.compile(r"(elements/iso/|files/live-iso/|patches/btrfs-progs/|scripts/(iso_smoke_boot|live_iso|pr_test)\.py$)")
+ISO_PATHS = re.compile(r"(elements/iso/|files/live-iso/|patches/btrfs-progs/|scripts/(iso_install_guest|iso_install_test|iso_smoke_boot|live_iso|pr_test)\.py$)")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Above this the ESP may not boot from optical media; build.py enforces it too.
 ESP_LIMIT_MB = 256
 # The bucket projectbluefin/dakota-iso publishes to, and where it is served.
 R2_BUCKET = "R2:testing"
 PUBLIC_URL = "https://projectbluefin.dev"
+TORRENT_TRACKERS = (
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://tracker.moeking.me:6969/announce",
+    "https://tracker.gbitt.info:443/announce",
+    "https://tracker.tamersunion.org:443/announce",
+    "wss://tracker.btorrent.xyz",
+    "wss://tracker.openwebtorrent.com",
+)
 REVISION_LABEL = "org.opencontainers.image.revision"
 LSBLK_PROFILE = Path("/etc/apparmor.d/lsblk")
 
@@ -56,6 +71,31 @@ def iso_changed(paths: list[str]) -> bool:
 def iso_name(image: str, tag: str) -> str:
     """dakota-pr-12.iso for ghcr.io/projectbluefin/dakota and pr-12."""
     return f"{image.rsplit('/', 1)[-1]}-{tag}.iso"
+
+
+def iso_note(name: str, size: int, sha256: str) -> dict:
+    """What the pull request comment says about one uploaded ISO."""
+    return {"name": name, "url": f"{PUBLIC_URL}/{name}", "size": human_size(size), "sha256": sha256}
+
+
+def iso_section(notes: list[dict]) -> str:
+    """The part of the pull request comment that offers the ISOs.
+
+    Empty without notes: a pull request that does not change the ISO builds
+    none, and its comment says nothing about one.
+    """
+    if not notes:
+        return ""
+    lines = ["### Live ISO ready", "",
+             "Built from this pull request's image and installer. CI booted it and ran an install from it. "
+             "The files are deleted automatically when this PR closes.", "",
+             "| ISO | Size | SHA-256 |", "|---|---|---|"]
+    for note in sorted(notes, key=lambda note: note["name"]):
+        lines.append(f"| [{note['name']}]({note['url']}) | {note['size']} | `{note['sha256']}` |")
+    first = sorted(note["name"] for note in notes)[0]
+    lines += ["", "To check a download, fetch its `-CHECKSUM` file into the same folder:", "",
+              "```bash", f"curl -LO {PUBLIC_URL}/{first}-CHECKSUM", f"sha256sum -c {first}-CHECKSUM", "```"]
+    return "\n".join(lines) + "\n"
 
 
 def iso_objects(images: list[str], tag: str) -> list[str]:
@@ -121,6 +161,21 @@ def human_size(size: int) -> str:
     return f"{size / (1 << 30):.2f} GiB"
 
 
+def torrent_command(name: str, build_date: str) -> list[str]:
+    """Build the mktorrent command for an ISO in its own directory."""
+    command = ["mktorrent"]
+    for tracker in TORRENT_TRACKERS:
+        command.extend(["-a", tracker])
+    command.extend([
+        "-l", "22",  # 4 MiB pieces; mktorrent 1.1 defaults to 256 KiB (~450 KB torrent for a ~5.5 GiB ISO).
+        "-w", f"{PUBLIC_URL}/{name}",
+        "-c", f"Bluefin ({name}) - {build_date}",
+        "-o", f"{name}.torrent",
+        name,
+    ])
+    return command
+
+
 def rclone_environment(environment: dict[str, str]) -> dict[str, str] | None:
     """rclone's settings for the R2 remote, or None without credentials."""
     key, secret, endpoint = (environment.get(name, "") for name in ("R2_ACCESS_KEY", "R2_SECRET_KEY", "R2_ENDPOINT"))
@@ -134,6 +189,7 @@ def rclone_environment(environment: dict[str, str]) -> dict[str, str] | None:
         "RCLONE_CONFIG_R2_ACCESS_KEY_ID": key,
         "RCLONE_CONFIG_R2_SECRET_ACCESS_KEY": secret,
         "RCLONE_CONFIG_R2_ENDPOINT": endpoint,
+        "RCLONE_CONFIG_R2_NO_HEAD": "true",
     }
 
 
@@ -184,6 +240,13 @@ def install(packages: list[str]) -> None:
 def smoke_boot(image: Path, media: str, log: Path) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     run([sys.executable, str(ROOT / "scripts/iso_smoke_boot.py"), str(image), "--media", media, "--log", str(log)])
+
+
+def install_test(iso: Path, log: Path) -> None:
+    """Install from the ISO, hand over to account setup, boot the result."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    run([sys.executable, str(ROOT / "scripts/iso_install_test.py"), str(iso), "--log", str(log),
+         "--work", str(runner_temp())])
 
 
 # ── Commands ──────────────────────────────────────────────────────────────
@@ -288,6 +351,7 @@ def build_iso(args: argparse.Namespace) -> None:
     shutil.move(built / "dakota-live.iso", iso)
     shutil.rmtree(built)
     smoke_boot(iso, "usb", args.logs / f"{name}-usb.log")
+    install_test(iso, args.logs / f"{name}-install.log")
     output("iso", str(iso))
 
 
@@ -317,11 +381,30 @@ def upload_iso(args: argparse.Namespace) -> None:
             run(["rclone", "deletefile", "--log-level", "INFO", "--s3-no-check-bucket",
                  f"{R2_BUCKET}/{stale}"], env=environment)
     uploads.append(iso)
+    if args.torrent:
+        torrent = iso.with_name(iso.name + ".torrent")
+        torrent_checksum = iso.with_name(iso.name + ".torrent-CHECKSUM")
+        torrent.unlink(missing_ok=True)
+        build_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        run(torrent_command(iso.name, build_date), cwd=iso.parent)
+        torrent_checksum.write_text(checksum_line(torrent))
+        # Upload the torrent after the ISO so its web seed is already live.
+        uploads.extend((torrent_checksum, torrent))
     # The checksum (and signature, when rotating) go first, so a visible ISO always has them.
     for path in uploads:
         run(["rclone", "copyto", "--log-level", "INFO", "--s3-no-check-bucket", str(path), f"{R2_BUCKET}/{path.name}"],
             env=environment)
-    summary(f"- [{iso.name}]({PUBLIC_URL}/{iso.name}) ({human_size(iso.stat().st_size)}), sha256 `{line.split()[0]}`")
+    torrent_note = f", [torrent]({PUBLIC_URL}/{iso.name}.torrent)" if args.torrent else ""
+    summary(f"- [{iso.name}]({PUBLIC_URL}/{iso.name}) ({human_size(iso.stat().st_size)}), sha256 `{line.split()[0]}`{torrent_note}")
+    if args.note:
+        # For the pull request comment, which another job writes.
+        args.note.parent.mkdir(parents=True, exist_ok=True)
+        args.note.write_text(json.dumps(iso_note(iso.name, iso.stat().st_size, line.split()[0])) + "\n")
+
+
+def iso_section_command(args: argparse.Namespace) -> None:
+    notes = [json.loads(path.read_text()) for path in sorted(args.notes.glob("*.json"))] if args.notes.is_dir() else []
+    print(iso_section(notes), end="")
 
 
 def delete_isos(args: argparse.Namespace) -> None:
@@ -360,7 +443,12 @@ def parser() -> argparse.ArgumentParser:
     command("boot-disk", boot_disk, "--image", "--tag", "--digest", "--logs")
     command("iso-changed", iso_changed_command)
     command("build-iso", build_iso, "--image", "--tag", "--digest", "--logs", "--out").add_argument("--name", default="")
-    command("upload-iso", upload_iso, "--iso").add_argument("--rotate", action="store_true")
+    upload = command("upload-iso", upload_iso, "--iso")
+    upload.add_argument("--rotate", action="store_true")
+    upload.add_argument("--torrent", action="store_true")
+    upload.add_argument("--note", type=Path, help="write what the pull request comment says about this ISO")
+    commands.add_parser("iso-section").set_defaults(function=iso_section_command)
+    commands.choices["iso-section"].add_argument("--notes", type=Path, required=True)
     command("delete-isos", delete_isos, "--tag", "--images")
     return top
 
