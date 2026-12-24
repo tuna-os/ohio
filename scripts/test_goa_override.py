@@ -119,8 +119,8 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn("# - 0011 ", ELEMENT.read_text())
 
     def test_the_mail_oauth_provider_is_carried_but_off(self) -> None:
-        # It touches sign-in, and evolution-data-server does not know its
-        # type yet, so turning it on is a decision of its own (#359).
+        # It touches sign-in, so turning it on is a decision of its own
+        # (#359). evolution-data-server knows its type (#368).
         patch = next(PATCHES.glob("0013-*.patch")).read_text()
         self.assertIn("+++ b/src/goabackend/goamailoauthprovider.c\n", patch)
         self.assertIn("+++ b/src/daemon/test-mail-oauth-daemon.py\n", patch)
@@ -134,6 +134,20 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         element = ELEMENT.read_text()
         self.assertIn("# - 0013 ", element)
         self.assertNotIn("-Dmail_oauth", element)
+
+    def test_the_mail_oauth_provider_has_calendar_and_contacts_but_is_off(self) -> None:
+        # CalDAV and CardDAV for the same provider (#365), still not shipped.
+        patch = next(PATCHES.glob("0014-*.patch")).read_text()
+        self.assertIn('+#define GOA_MAIL_OAUTH_SCOPE_CALENDARS "urn:ietf:params:oauth:scope:calendars"\n', patch)
+        self.assertIn('+#define GOA_MAIL_OAUTH_SCOPE_CONTACTS  "urn:ietf:params:oauth:scope:contacts"\n', patch)
+        for feature in ("CALENDAR", "CONTACTS"):
+            self.assertRegex(patch, rf"(?m)^\+ +GOA_PROVIDER_FEATURE_{feature}\b")
+        for test in ("src/goabackend/test-mail-oauth.c", "src/daemon/test-mail-oauth-daemon.py"):
+            self.assertIn(f"+++ b/{test}\n", patch)
+        self.assertNotIn("+++ b/meson_options.txt\n", patch)
+        element = ELEMENT.read_text()
+        self.assertIn("# - 0014 ", element)
+        self.assertNotIn("mail_oauth=", element)
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()

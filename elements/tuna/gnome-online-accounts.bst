@@ -37,11 +37,13 @@
 # - 0013 adds the OAuth mail provider on top of 0011 (#359), behind the
 #   meson option mail_oauth. The option is off by default and stays off here,
 #   so the image has no such provider; `just test-goa-providers` turns it on
-#   for its goa-daemon test. evolution-data-server 3.62.2, which Ohio's
-#   gnome-build-meta builds, gives a provider type it does not know no
-#   sources at all: no calendar, no contacts and no Evolution mail account.
-#   Its GOA module has to learn mail_oauth before the option is of use there.
+#   for its goa-daemon test. evolution-data-server knows the provider type
+#   through Ohio's patch to it (tuna/evolution-data-server.bst, #368).
 #   Ohio's own until it lands in the fork, as 0010.
+# - 0014 gives that provider optional CalDAV and CardDAV addresses (#365):
+#   the Calendar and Contacts interfaces, and the OAuth scopes and resource
+#   values for them. It needs 0013 and is off in the image with it. Ohio's
+#   own until it lands in the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
