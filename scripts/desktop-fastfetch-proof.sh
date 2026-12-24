@@ -30,8 +30,26 @@ monitor() {
     echo "$1" | $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
 }
 
+# A key press keeps the idle session from turning its display off: QEMU then
+# screendumps only "Display output is not active."
+wake() { monitor "sendkey ctrl"; }
+
+# After a failed read-back: is the session locked, crashed or only blank?
+session_state() {
+    # shellcheck disable=SC2016 # expanded by the guest shell
+    timeout 60 "${SSH[@]}" '
+        for s in $(loginctl list-sessions --no-legend | awk "{print \$1}"); do
+            loginctl show-session "$s" -p Id -p Name -p Type -p Class -p State -p IdleHint -p LockedHint
+        done
+        grep -H . /sys/class/drm/card*-*/enabled /sys/class/drm/card*-*/dpms
+        systemctl --user --no-pager status ohio-e2e-fastfetch
+        sudo -n coredumpctl --no-pager list
+        sudo -n journalctl -b --no-pager -o short-monotonic -n 150' 2>&1 | sed 's/^/    | /' || true
+}
+
 echo "Waiting for SSH on the installed system..."
 for _ in $(seq 1 60); do
+    wake
     "${SSH[@]}" true 2>/dev/null && break
     sleep 5
 done
@@ -53,8 +71,7 @@ if "${SSH[@]}" test -e "/usr/share/flatpak/preinstall.d/${APP}.preinstall"; then
     echo "Waiting for the first-boot preinstall of ${APP}..."
     for _ in $(seq 1 60); do
         "${SSH[@]}" flatpak info --system "$APP" >/dev/null 2>&1 && { BLUESHELL=1; break; }
-        # A key press keeps the idle session from blanking before the screendump.
-        monitor "sendkey ctrl"
+        wake
         sleep 10
     done
     [ "$BLUESHELL" = 1 ] || {
@@ -101,6 +118,8 @@ GUEST
 sleep 15
 for attempt in $(seq 1 24); do
     rm -f "${WORK}/shot.ppm"
+    wake
+    sleep 2
     monitor "screendump ${WORK}/shot.ppm"
     sleep 2
     # In CI QEMU runs under sudo, so the dump belongs to root.
@@ -134,6 +153,8 @@ for attempt in $(seq 1 24); do
     done
     sleep 5
 done
+echo "Session state on the installed system:" >&2
+session_state >&2
 echo "fastfetch output was not visible in $OUT; last OCR transcript:" >&2
 cat "${WORK}/ocr.txt" >&2
 exit 1
