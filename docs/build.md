@@ -72,6 +72,36 @@ just bst shell --build bluefin/tailscale.bst         # sandbox shell
 just bst show --deps all oci/bluefin.bst             # full dependency graph
 ```
 
+## Test image with the OAuth mail provider
+
+GNOME Online Accounts' OAuth mail provider is off in every image Ohio
+publishes. The project option `goa_mail_oauth` turns it on, for a live check of
+the sign-in against a real server. **Never publish or push an image built with
+it.** No workflow or recipe sets the option.
+
+```bash
+export BUILD_IMAGE_TAG=goa-mail-oauth       # keeps it apart from ohio:latest
+BST_FLAGS="-o goa_mail_oauth true" just build default
+just generate-bootable-image default        # writes ./bootable.raw, and wipes an existing one
+just boot-vm
+```
+
+`just build` also exports the image to podman, so give a separate `just export`
+the same `BST_FLAGS`. `generate-bootable-image` needs `sudo`.
+
+The check needs a test account on a mail server that implements
+[draft-ietf-mailmaint-oauth-public](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08),
+with its DNS records in place. For TunaOS's Stalwart server, see
+[its notes](https://github.com/hanthor/dotfiles/blob/master/docs/src/servers/stalwart-dav.md#tuna-desktop-oauth-provider).
+In the VM, add the account in Settings > Online Accounts, then check that:
+
+- [ ] The sign-in page shows "Tuna Accounts" and asks only for mail, calendars
+      and contacts, plus offline access if the server offers it.
+- [ ] Calendars and contacts appear in GNOME Calendar and Contacts, and changes
+      go both ways.
+- [ ] They still sync after an hour, which proves the token refresh.
+- [ ] Removing the account removes its entry from the server's connected apps.
+
 ## Updating source pins
 
 Run the same source-update logic as CI from a feature branch with a clean working
