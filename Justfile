@@ -621,6 +621,11 @@ test-gvfs-google-drive:
 test-goa-providers:
     scripts/goa-provider-test.sh
 
+# Build evolution-data-server with Ohio's patches and test where an OAuth mail account's token is sent.
+[group('test')]
+test-eds-oauth-origins:
+    scripts/eds-oauth-origin-test.sh
+
 # Build goa-daemon with Ohio's patches and run the tests of its sandbox caller filter.
 [group('test')]
 test-goa-caller-filter:

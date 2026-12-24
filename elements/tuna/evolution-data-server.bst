@@ -6,10 +6,15 @@
 #   sign-in to mail servers (#359), to the webdav collection backend (#365).
 #   Without it such an account gets no mail, calendar or contacts here.
 #   Carried for as long as that provider is.
+# - 0002 sends the access token of such an account only to the https host and
+#   port of its CalDAV and CardDAV addresses, also after a redirect and for
+#   URLs found in the discovery (#371). Accounts of other types have no such
+#   limit set and work as in the release. `just test-eds-oauth-origins` tests
+#   it. Carried for as long as 0001 is.
 #
 # Keep the source, dependencies and options in step with upstream's element;
 # when gnome-build-meta moves evolution-data-server to a new release, rebase
-# the patch onto it and copy the new release's function into
+# the patches onto it and copy the new release's function into
 # scripts/testdata/evolution-data-server/. The build tools are
 # freedesktop-sdk's cmake stack in place of GNOME's recc wrapper.
 kind: cmake

@@ -14,6 +14,7 @@ ELEMENT = ROOT / "elements/tuna/evolution-data-server.bst"
 PATCHES = ROOT / "patches/evolution-data-server"
 FIXTURES = ROOT / "scripts/testdata/evolution-data-server"
 MODULE = "src/modules/gnome-online-accounts/module-gnome-online-accounts.c"
+MAPPING = "gnome_online_accounts_get_backend_name"
 
 # The few GLib names the mapping function uses, so that the test needs only
 # a C compiler. Prints the backend of each provider type given.
@@ -34,6 +35,16 @@ main (int argc, char **argv)
 	return 0;
 }
 """
+
+
+def mapping_hunks(patch: str) -> str:
+    """The part of a patch that changes the mapping function, or nothing."""
+    for part in re.split(r"^(?=diff --git )", patch, flags=re.M)[1:]:
+        if part.startswith(f"diff --git a/{MODULE} "):
+            header, *hunks = re.split(r"^(?=@@ )", part, flags=re.M)
+            hunks = [hunk for hunk in hunks if f" {MAPPING} (" in hunk.splitlines()[0]]
+            return header + "".join(hunks) if hunks else ""
+    return ""
 
 
 class EdsOverrideTests(unittest.TestCase):
@@ -65,8 +76,8 @@ class EdsOverrideTests(unittest.TestCase):
             self.assertRegex(header, r"\nExit: \S", patch.name)
 
     def test_the_patched_module_maps_each_goa_provider_type(self) -> None:
-        # Applies the patch queue to the release's own mapping function and
-        # runs the result.
+        # Applies what the patch queue changes in the release's own mapping
+        # function and runs the result.
         version = re.search(r"evolution-data-server-([0-9.]+)\.tar\.xz", ELEMENT.read_text())[1]
         expected = {
             "mail_oauth": "webdav",  # the OAuth mail provider (#365)
@@ -84,10 +95,12 @@ class EdsOverrideTests(unittest.TestCase):
             module = Path(tmp) / MODULE
             module.parent.mkdir(parents=True)
             shutil.copy(FIXTURES / f"get-backend-name-{version}.c", module)
-            for patch in sorted(PATCHES.glob("*.patch")):
+            changes = [mapping_hunks(patch.read_text()) for patch in sorted(PATCHES.glob("*.patch"))]
+            self.assertTrue(any(changes))
+            for change in filter(None, changes):
                 applied = subprocess.run(
-                    ["patch", "-d", tmp, "-p1", "--fuzz=0", "-i", str(patch)],
-                    text=True, capture_output=True,
+                    ["patch", "-d", tmp, "-p1", "--fuzz=0"],
+                    input=change, text=True, capture_output=True,
                 )
                 self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
             program = Path(tmp) / "mapping"

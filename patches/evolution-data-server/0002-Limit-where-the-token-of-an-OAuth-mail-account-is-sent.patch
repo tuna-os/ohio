@@ -1,0 +1,2095 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Limit where the token of an OAuth mail account is sent
+
+draft-ietf-mailmaint-oauth-public-08, sections 7.1 and 7.2, has the client
+decide for every request URL, including the target of a redirect and a URL
+found in the CalDAV or CardDAV discovery, whether the access token may be
+sent there (tuna-os/ohio#371).
+
+For an account of the GNOME Online Accounts type "mail_oauth", send the
+token only to an https URL with the host and port of the account's Calendar
+or Contacts address. This is stricter than the draft. An account without a
+valid https address permits nothing.
+
+- e_oauth2_origins_permit_uri() compares a URL with such a policy.
+- The policy is a setting of ESourceAuthentication, because calendars and
+  address books are opened in other processes. ESource saves an unset string
+  as an empty one, so empty means no policy and "none" permits nothing.
+- The GNOME Online Accounts module sets it on the collection, and the WebDAV
+  collection backend copies it to the calendars and address books.
+- ESoupAuthBearer checks it each time it makes the header, and ESoupSession
+  removes a header left on a message which got another address.
+- The module also refuses the token to a source whose WebDAV address is not
+  permitted. IMAP and SMTP sources have none and get it as before.
+
+A source without the setting, thus any account of another type, takes the
+same path as before.
+
+Upstream-Status: Inappropriate [the provider is carried only in TunaOS]
+Exit: Drop when TunaOS stops carrying the provider, or upstream limits it
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ src/libebackend/e-webdav-collection-backend.c     |    6 +
+ src/libedataserver/CMakeLists.txt                 |    2 +
+ src/libedataserver/e-oauth2-origins.c             |  166 +++
+ src/libedataserver/e-oauth2-origins.h             |   32 +
+ src/libedataserver/e-soup-auth-bearer.c           |   46 +
+ src/libedataserver/e-soup-auth-bearer.h           |    3 +
+ src/libedataserver/e-soup-session.c               |   57 +-
+ src/libedataserver/e-source-authentication.c      |  104 ++
+ src/libedataserver/e-source-authentication.h      |    5 +
+ src/libedataserver/libedataserver.h               |    1 +
+ src/modules/gnome-online-accounts/CMakeLists.txt  |    1 +
+ .../gnome-online-accounts/e-goa-oauth2-origins.h  |   47 +
+ .../module-gnome-online-accounts.c                |  128 +++
+ tests/libedataserver/CMakeLists.txt               |   24 +
+ tests/libedataserver/e-oauth2-origins-test.c      | 1126 +++++++++++++++++++
+ 15 files changed, 1743 insertions(+), 5 deletions(-)
+
+diff --git a/src/libebackend/e-webdav-collection-backend.c b/src/libebackend/e-webdav-collection-backend.c
+index 2f2e976..51fb7fe 100644
+--- a/src/libebackend/e-webdav-collection-backend.c
++++ b/src/libebackend/e-webdav-collection-backend.c
+@@ -267,6 +267,7 @@ webdav_collection_add_found_source (ECollectionBackend *collection,
+ 		ESourceAuthentication *collection_auth, *child_auth;
+ 		ESourceResource *resource;
+ 		ESourceWebdav *collection_webdav, *child_webdav;
++		gchar *permitted_origins;
+ 
+ 		collection_source = e_backend_get_source (E_BACKEND (collection));
+ 		collection_auth = e_source_get_extension (collection_source, E_SOURCE_EXTENSION_AUTHENTICATION);
+@@ -286,6 +287,11 @@ webdav_collection_add_found_source (ECollectionBackend *collection,
+ 			e_source_webdav_set_email_address (child_webdav, user_address);
+ 		}
+ 
++		/* Always, because it can change with the account's addresses */
++		permitted_origins = e_source_authentication_dup_oauth2_permitted_origins (collection_auth);
++		e_source_authentication_set_oauth2_permitted_origins (child_auth, permitted_origins);
++		g_free (permitted_origins);
++
+ 		if (is_new) {
+ 			/* inherit common settings */
+ 			e_source_webdav_set_ssl_trust (child_webdav, e_source_webdav_get_ssl_trust (collection_webdav));
+diff --git a/src/libedataserver/CMakeLists.txt b/src/libedataserver/CMakeLists.txt
+index 851839c..bcbe962 100644
+--- a/src/libedataserver/CMakeLists.txt
++++ b/src/libedataserver/CMakeLists.txt
+@@ -68,6 +68,7 @@ set(SOURCES
+ 	e-ms-oapxbc.c
+ 	e-named-parameters.c
+ 	e-network-monitor.c
++	e-oauth2-origins.c
+ 	e-oauth2-service.c
+ 	e-oauth2-service-base.c
+ 	e-oauth2-service-google.c
+@@ -163,6 +164,7 @@ set(HEADERS
+ 	e-ms-oapxbc.h
+ 	e-named-parameters.h
+ 	e-network-monitor.h
++	e-oauth2-origins.h
+ 	e-oauth2-service.h
+ 	e-oauth2-service-base.h
+ 	e-oauth2-service-google.h
+diff --git a/src/libedataserver/e-oauth2-origins.c b/src/libedataserver/e-oauth2-origins.c
+new file mode 100644
+index 0000000..8d7ee9c
+--- /dev/null
++++ b/src/libedataserver/e-oauth2-origins.c
+@@ -0,0 +1,166 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/**
++ * SECTION: e-oauth2-origins
++ * @include: libedataserver/libedataserver.h
++ * @short_description: Where an OAuth 2.0 access token may be sent
++ *
++ * A policy is a space-separated list of https origins, like
++ * "https://dav.example.com https://cards.example.com:8443". An access token
++ * may be sent only to a URI with the scheme, host and port of one of them.
++ * Any other text, like #E_OAUTH2_ORIGINS_NONE, permits nothing.
++ **/
++
++#include "evolution-data-server-config.h"
++
++#include <libsoup/soup.h>
++
++#include "e-oauth2-origins.h"
++
++#define HTTPS_PORT 443
++
++static gint
++oauth2_origins_get_port (GUri *uri)
++{
++	gint port = g_uri_get_port (uri);
++
++	return port == -1 ? HTTPS_PORT : port;
++}
++
++static gboolean
++oauth2_origins_is_https (GUri *uri)
++{
++	return g_strcmp0 (g_uri_get_scheme (uri), "https") == 0 &&
++		g_uri_get_host (uri) && *g_uri_get_host (uri);
++}
++
++/* Returns NULL when the text is anything else than an https origin */
++static GUri *
++oauth2_origins_parse_origin (const gchar *origin)
++{
++	GUri *uri;
++	const gchar *path;
++
++	uri = g_uri_parse (origin, SOUP_HTTP_URI_FLAGS, NULL);
++	if (!uri)
++		return NULL;
++
++	path = g_uri_get_path (uri);
++
++	if (!oauth2_origins_is_https (uri) || g_uri_get_userinfo (uri) ||
++	    g_uri_get_query (uri) || g_uri_get_fragment (uri) ||
++	    (*path && g_strcmp0 (path, "/") != 0))
++		g_clear_pointer (&uri, g_uri_unref);
++
++	return uri;
++}
++
++static gchar *
++oauth2_origins_dup_origin (const gchar *uri_str)
++{
++	GUri *uri;
++	gchar *origin = NULL;
++
++	if (!uri_str || !*uri_str)
++		return NULL;
++
++	uri = g_uri_parse (uri_str, SOUP_HTTP_URI_FLAGS, NULL);
++	if (!uri)
++		return NULL;
++
++	if (oauth2_origins_is_https (uri)) {
++		gint port = oauth2_origins_get_port (uri);
++
++		origin = g_uri_join (G_URI_FLAGS_NONE, "https", NULL,
++			g_uri_get_host (uri), port == HTTPS_PORT ? -1 : port, "", NULL, NULL);
++	}
++
++	g_uri_unref (uri);
++
++	return origin;
++}
++
++/**
++ * e_oauth2_origins_from_uris:
++ * @calendar_uri: (nullable): address of the CalDAV server, or %NULL
++ * @contacts_uri: (nullable): address of the CardDAV server, or %NULL
++ *
++ * Creates a policy which permits only the origins of the given addresses.
++ * An address which is not a valid https URI is left out. When none is left,
++ * the policy is #E_OAUTH2_ORIGINS_NONE.
++ *
++ * Returns: (transfer full): a policy for e_oauth2_origins_permit_uri()
++ *
++ * Since: 3.62
++ **/
++gchar *
++e_oauth2_origins_from_uris (const gchar *calendar_uri,
++			    const gchar *contacts_uri)
++{
++	gchar *calendar_origin, *contacts_origin, *policy;
++
++	calendar_origin = oauth2_origins_dup_origin (calendar_uri);
++	contacts_origin = oauth2_origins_dup_origin (contacts_uri);
++
++	if (calendar_origin && contacts_origin && g_strcmp0 (calendar_origin, contacts_origin) != 0)
++		policy = g_strconcat (calendar_origin, " ", contacts_origin, NULL);
++	else if (calendar_origin || contacts_origin)
++		policy = g_strdup (calendar_origin ? calendar_origin : contacts_origin);
++	else
++		policy = g_strdup (E_OAUTH2_ORIGINS_NONE);
++
++	g_free (calendar_origin);
++	g_free (contacts_origin);
++
++	return policy;
++}
++
++/**
++ * e_oauth2_origins_permit_uri:
++ * @permitted_origins: (nullable): a policy, or %NULL when there is none
++ * @uri: (nullable): a #GUri a request is going to be sent to
++ *
++ * Checks whether an access token may be sent to the @uri. The host is compared
++ * case-insensitively and as a whole, thus neither a subdomain nor a parent
++ * domain of a permitted host is permitted. A policy with any part which is
++ * not an https origin permits nothing.
++ *
++ * Returns: whether the token may be sent; always %TRUE without a policy
++ *
++ * Since: 3.62
++ **/
++gboolean
++e_oauth2_origins_permit_uri (const gchar *permitted_origins,
++			     GUri *uri)
++{
++	gchar **origins;
++	gboolean permitted = FALSE, valid = TRUE;
++	gint ii;
++
++	if (!permitted_origins)
++		return TRUE;
++
++	if (!uri || !oauth2_origins_is_https (uri))
++		return FALSE;
++
++	origins = g_strsplit (permitted_origins, " ", -1);
++
++	for (ii = 0; origins[ii] && valid; ii++) {
++		GUri *origin = oauth2_origins_parse_origin (origins[ii]);
++
++		if (origin) {
++			permitted = permitted || (
++				g_ascii_strcasecmp (g_uri_get_host (origin), g_uri_get_host (uri)) == 0 &&
++				oauth2_origins_get_port (origin) == oauth2_origins_get_port (uri));
++			g_uri_unref (origin);
++		} else {
++			valid = FALSE;
++		}
++	}
++
++	g_strfreev (origins);
++
++	return valid && permitted;
++}
+diff --git a/src/libedataserver/e-oauth2-origins.h b/src/libedataserver/e-oauth2-origins.h
+new file mode 100644
+index 0000000..797cb60
+--- /dev/null
++++ b/src/libedataserver/e-oauth2-origins.h
+@@ -0,0 +1,32 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#if !defined (__LIBEDATASERVER_H_INSIDE__) && !defined (LIBEDATASERVER_COMPILATION)
++#error "Only <libedataserver/libedataserver.h> should be included directly."
++#endif
++
++#ifndef E_OAUTH2_ORIGINS_H
++#define E_OAUTH2_ORIGINS_H
++
++#include <glib.h>
++
++/**
++ * E_OAUTH2_ORIGINS_NONE:
++ *
++ * A policy which permits no origin at all.
++ *
++ * Since: 3.62
++ **/
++#define E_OAUTH2_ORIGINS_NONE "none"
++
++G_BEGIN_DECLS
++
++gchar *		e_oauth2_origins_from_uris	(const gchar *calendar_uri,
++						 const gchar *contacts_uri);
++gboolean	e_oauth2_origins_permit_uri	(const gchar *permitted_origins,
++						 GUri *uri);
++
++G_END_DECLS
++
++#endif /* E_OAUTH2_ORIGINS_H */
+diff --git a/src/libedataserver/e-soup-auth-bearer.c b/src/libedataserver/e-soup-auth-bearer.c
+index e153ecc..b79a564 100644
+--- a/src/libedataserver/e-soup-auth-bearer.c
++++ b/src/libedataserver/e-soup-auth-bearer.c
+@@ -20,6 +20,7 @@
+ #include "evolution-data-server-config.h"
+ 
+ #include "e-data-server-util.h"
++#include "e-oauth2-origins.h"
+ #include "e-time-utils.h"
+ #include "e-soup-auth-bearer.h"
+ 
+@@ -37,6 +38,7 @@ struct _ESoupAuthBearerPrivate {
+ 	gchar *access_token;
+ 	time_t expiry;
+ 	gboolean rejected;
++	gchar *permitted_origins;
+ };
+ 
+ G_DEFINE_TYPE_WITH_PRIVATE (
+@@ -96,6 +98,7 @@ e_soup_auth_bearer_finalize (GObject *object)
+ 
+ 	g_mutex_clear (&priv->property_lock);
+ 	g_free (priv->access_token);
++	g_free (priv->permitted_origins);
+ 
+ 	/* Chain up to parent's finalize() method. */
+ 	G_OBJECT_CLASS (e_soup_auth_bearer_parent_class)->finalize (object);
+@@ -187,6 +190,22 @@ e_soup_auth_bearer_get_authorization (SoupAuth *auth,
+ 
+ 	g_mutex_lock (&bearer->priv->property_lock);
+ 
++	/* This runs for each request, including those after a redirect. A proxy
++	   is not a permitted origin, whatever the message is for. */
++	if (bearer->priv->permitted_origins && (soup_auth_is_for_proxy (auth) ||
++	    !e_oauth2_origins_permit_uri (bearer->priv->permitted_origins, soup_message_get_uri (message)))) {
++		e_soup_auth_bearer_debug_print ("%s: bearer:%p message:%p; the token is not permitted for this address\n",
++			G_STRFUNC, bearer, message);
++
++		g_mutex_unlock (&bearer->priv->property_lock);
++
++		/* It can be left there from the previous address */
++		soup_message_headers_remove (soup_message_get_request_headers (message),
++			soup_auth_is_for_proxy (auth) ? "Proxy-Authorization" : "Authorization");
++
++		return NULL;
++	}
++
+ 	res = g_strdup_printf ("Bearer %s", bearer->priv->access_token);
+ 
+ 	e_soup_auth_bearer_debug_print ("%s: bearer:%p message:%p; status:%u token:%p expired:%d\n",
+@@ -358,3 +377,30 @@ e_soup_auth_bearer_clear_rejected (ESoupAuthBearer *bearer)
+ 	bearer->priv->rejected = FALSE;
+ 	g_mutex_unlock (&bearer->priv->property_lock);
+ }
++
++/**
++ * e_soup_auth_bearer_set_permitted_origins:
++ * @bearer: an #ESoupAuthBearer
++ * @permitted_origins: (nullable): permitted origins, or %NULL for no limit
++ *
++ * Limits which addresses the access token can be sent to. The @permitted_origins
++ * is a policy as described at e_oauth2_origins_permit_uri(). Set it before the
++ * token is set with e_soup_auth_bearer_set_access_token().
++ *
++ * Since: 3.62
++ **/
++void
++e_soup_auth_bearer_set_permitted_origins (ESoupAuthBearer *bearer,
++					  const gchar *permitted_origins)
++{
++	g_return_if_fail (E_IS_SOUP_AUTH_BEARER (bearer));
++
++	g_mutex_lock (&bearer->priv->property_lock);
++
++	if (g_strcmp0 (bearer->priv->permitted_origins, permitted_origins) != 0) {
++		g_free (bearer->priv->permitted_origins);
++		bearer->priv->permitted_origins = g_strdup (permitted_origins);
++	}
++
++	g_mutex_unlock (&bearer->priv->property_lock);
++}
+diff --git a/src/libedataserver/e-soup-auth-bearer.h b/src/libedataserver/e-soup-auth-bearer.h
+index 2fec408..20ede0c 100644
+--- a/src/libedataserver/e-soup-auth-bearer.h
++++ b/src/libedataserver/e-soup-auth-bearer.h
+@@ -58,6 +58,9 @@ void		e_soup_auth_bearer_set_access_token
+ gboolean	e_soup_auth_bearer_is_expired	(ESoupAuthBearer *bearer);
+ void		e_soup_auth_bearer_clear_rejected
+ 						(ESoupAuthBearer *bearer);
++void		e_soup_auth_bearer_set_permitted_origins
++						(ESoupAuthBearer *bearer,
++						 const gchar *permitted_origins);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/libedataserver/e-soup-session.c b/src/libedataserver/e-soup-session.c
+index c8d5593..3bef7cd 100644
+--- a/src/libedataserver/e-soup-session.c
++++ b/src/libedataserver/e-soup-session.c
+@@ -21,6 +21,7 @@
+ 
+ #include "e-data-server-util.h"
+ #include "e-flag.h"
++#include "e-oauth2-origins.h"
+ #include "e-oauth2-service.h"
+ #include "e-oauth2-services.h"
+ #include "e-soup-auth-bearer.h"
+@@ -178,6 +179,20 @@ e_soup_session_ensure_auth_usage (ESoupSession *session,
+ 		g_uri_unref (g_uri);
+ }
+ 
++static gchar *
++e_soup_session_dup_permitted_origins (ESoupSession *session)
++{
++	ESource *source;
++
++	source = e_soup_session_get_source (session);
++
++	if (!source || !e_source_has_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION))
++		return NULL;
++
++	return e_source_authentication_dup_oauth2_permitted_origins (
++		e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION));
++}
++
+ static gboolean
+ e_soup_session_setup_bearer_auth (ESoupSession *session,
+ 				  SoupMessage *message,
+@@ -188,6 +203,7 @@ e_soup_session_setup_bearer_auth (ESoupSession *session,
+ {
+ 	ESource *source;
+ 	gchar *access_token = NULL;
++	gchar *permitted_origins;
+ 	gint expires_in_seconds = -1;
+ 	gboolean success = FALSE;
+ 
+@@ -202,6 +218,11 @@ e_soup_session_setup_bearer_auth (ESoupSession *session,
+ 		return FALSE;
+ 	}
+ 
++	/* Before the token is set, thus there is no moment without the limit */
++	permitted_origins = e_soup_session_dup_permitted_origins (session);
++	e_soup_auth_bearer_set_permitted_origins (bearer, permitted_origins);
++	g_free (permitted_origins);
++
+ 	success = e_source_get_oauth2_access_token_sync (source, cancellable,
+ 		&access_token, &expires_in_seconds, error);
+ 
+@@ -1401,13 +1422,33 @@ e_soup_session_check_result (ESoupSession *session,
+ 	return success;
+ }
+ 
++typedef struct _RestartedData {
++	gchar *orig_method;
++	gchar *permitted_origins;
++} RestartedData;
++
+ static void
+-e_soup_session_restore_method_on_restarted_cb (SoupMessage *message,
+-					       gpointer user_data)
++restarted_data_free (gpointer ptr,
++		     GClosure *closure)
+ {
+-	const gchar *orig_method = user_data;
++	RestartedData *rd = ptr;
+ 
+-	g_return_if_fail (orig_method != NULL);
++	g_free (rd->orig_method);
++	g_free (rd->permitted_origins);
++	g_free (rd);
++}
++
++static void
++e_soup_session_check_restarted_message_cb (SoupMessage *message,
++					   gpointer user_data)
++{
++	const RestartedData *rd = user_data;
++	const gchar *orig_method = rd->orig_method;
++
++	/* The message keeps its headers when redirected and libsoup replaces this
++	   one only when it has an authentication ready for the new address. */
++	if (!e_oauth2_origins_permit_uri (rd->permitted_origins, soup_message_get_uri (message)))
++		soup_message_headers_remove (soup_message_get_request_headers (message), "Authorization");
+ 
+ 	/* Redirect can change the method, this makes sure it'll be preserved. */
+ 	if (g_strcmp0 (orig_method, soup_message_get_method (message)) != 0)
+@@ -1422,6 +1463,8 @@ e_soup_session_prepare_message_send_phase1_sync (ESoupSession *session,
+ 						 GCancellable *cancellable,
+ 						 GError **error)
+ {
++	RestartedData *rd;
++
+ 	g_return_val_if_fail (E_IS_SOUP_SESSION (session), FALSE);
+ 	g_return_val_if_fail (SOUP_IS_MESSAGE (message), FALSE);
+ 
+@@ -1431,8 +1474,12 @@ e_soup_session_prepare_message_send_phase1_sync (ESoupSession *session,
+ 	*out_authenticate_id = g_signal_connect (message, "authenticate",
+ 		G_CALLBACK (e_soup_session_authenticate_cb), session);
+ 
++	rd = g_new0 (RestartedData, 1);
++	rd->orig_method = g_strdup (soup_message_get_method (message));
++	rd->permitted_origins = e_soup_session_dup_permitted_origins (session);
++
+ 	*out_restarted_id = g_signal_connect_data (message, "restarted",
+-		G_CALLBACK (e_soup_session_restore_method_on_restarted_cb), g_strdup (soup_message_get_method (message)), (GClosureNotify) g_free, 0);
++		G_CALLBACK (e_soup_session_check_restarted_message_cb), rd, restarted_data_free, 0);
+ 
+ 	/* Always connect the SSL trust, even when the WebDAV extension is not present on the source,
+ 	   otherwise any SSL trust is not properly handled. */
+diff --git a/src/libedataserver/e-source-authentication.c b/src/libedataserver/e-source-authentication.c
+index c7cea19..b5dc9c2 100644
+--- a/src/libedataserver/e-source-authentication.c
++++ b/src/libedataserver/e-source-authentication.c
+@@ -34,6 +34,7 @@ struct _ESourceAuthenticationPrivate {
+ 	gchar *user;
+ 	gchar *credential_name;
+ 	gboolean is_external;
++	gchar *oauth2_permitted_origins;
+ 
+ 	/* GNetworkAddress caches data internally, so we maintain the
+ 	 * instance to preserve the cache as opposed to just creating
+@@ -52,6 +53,7 @@ enum {
+ 	PROP_USER,
+ 	PROP_CREDENTIAL_NAME,
+ 	PROP_IS_EXTERNAL,
++	PROP_OAUTH2_PERMITTED_ORIGINS,
+ 	N_PROPS
+ };
+ 
+@@ -136,6 +138,12 @@ source_authentication_set_property (GObject *object,
+ 				E_SOURCE_AUTHENTICATION (object),
+ 				g_value_get_boolean (value));
+ 			return;
++
++		case PROP_OAUTH2_PERMITTED_ORIGINS:
++			e_source_authentication_set_oauth2_permitted_origins (
++				E_SOURCE_AUTHENTICATION (object),
++				g_value_get_string (value));
++			return;
+ 	}
+ 
+ 	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
+@@ -210,6 +218,13 @@ source_authentication_get_property (GObject *object,
+ 				e_source_authentication_get_is_external (
+ 				E_SOURCE_AUTHENTICATION (object)));
+ 			return;
++
++		case PROP_OAUTH2_PERMITTED_ORIGINS:
++			g_value_take_string (
++				value,
++				e_source_authentication_dup_oauth2_permitted_origins (
++				E_SOURCE_AUTHENTICATION (object)));
++			return;
+ 	}
+ 
+ 	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
+@@ -239,6 +254,7 @@ source_authentication_finalize (GObject *object)
+ 	g_free (priv->method);
+ 	g_free (priv->proxy_uid);
+ 	g_free (priv->user);
++	g_free (priv->oauth2_permitted_origins);
+ 
+ 	/* Chain up to parent's finalize() method. */
+ 	G_OBJECT_CLASS (e_source_authentication_parent_class)->finalize (object);
+@@ -404,6 +420,26 @@ e_source_authentication_class_init (ESourceAuthenticationClass *class)
+ 			G_PARAM_STATIC_STRINGS |
+ 			E_SOURCE_PARAM_SETTING);
+ 
++	/**
++	 * ESourceAuthentication:oauth2-permitted-origins
++	 *
++	 * The https origins the OAuth 2.0 access token may be sent to, separated
++	 * by a space. Not set when the token is not limited to certain origins.
++	 * See e_oauth2_origins_permit_uri().
++	 *
++	 * Since: 3.62
++	 **/
++	properties[PROP_OAUTH2_PERMITTED_ORIGINS] =
++		g_param_spec_string (
++			"oauth2-permitted-origins",
++			NULL, NULL,
++			NULL,
++			G_PARAM_READWRITE |
++			G_PARAM_CONSTRUCT |
++			G_PARAM_EXPLICIT_NOTIFY |
++			G_PARAM_STATIC_STRINGS |
++			E_SOURCE_PARAM_SETTING);
++
+ 	g_object_class_install_properties (object_class, N_PROPS, properties);
+ }
+ 
+@@ -1050,3 +1086,71 @@ e_source_authentication_set_is_external (ESourceAuthentication *extension,
+ 
+ 	g_object_notify_by_pspec (G_OBJECT (extension), properties[PROP_IS_EXTERNAL]);
+ }
++
++/**
++ * e_source_authentication_dup_oauth2_permitted_origins:
++ * @extension: an #ESourceAuthentication
++ *
++ * Returns the https origins the OAuth 2.0 access token of the account may be
++ * sent to, for e_oauth2_origins_permit_uri(). The %NULL means there is no
++ * such limit.
++ *
++ * The returned string should be freed with g_free() when no longer needed.
++ *
++ * Returns: (transfer full) (nullable): a newly-allocated copy of
++ *    #ESourceAuthentication:oauth2-permitted-origins
++ *
++ * Since: 3.62
++ **/
++gchar *
++e_source_authentication_dup_oauth2_permitted_origins (ESourceAuthentication *extension)
++{
++	gchar *duplicate;
++
++	g_return_val_if_fail (E_IS_SOURCE_AUTHENTICATION (extension), NULL);
++
++	e_source_extension_property_lock (E_SOURCE_EXTENSION (extension));
++
++	duplicate = g_strdup (extension->priv->oauth2_permitted_origins);
++
++	e_source_extension_property_unlock (E_SOURCE_EXTENSION (extension));
++
++	return duplicate;
++}
++
++/**
++ * e_source_authentication_set_oauth2_permitted_origins:
++ * @extension: an #ESourceAuthentication
++ * @permitted_origins: (nullable): permitted origins, or %NULL for no limit
++ *
++ * Sets the https origins the OAuth 2.0 access token of the account may be
++ * sent to. Use #E_OAUTH2_ORIGINS_NONE to permit none.
++ *
++ * An #ESource saves an unset string as an empty one, thus an empty string is
++ * the same as %NULL here, otherwise any account would get a limit when loaded.
++ *
++ * Since: 3.62
++ **/
++void
++e_source_authentication_set_oauth2_permitted_origins (ESourceAuthentication *extension,
++						      const gchar *permitted_origins)
++{
++	g_return_if_fail (E_IS_SOURCE_AUTHENTICATION (extension));
++
++	if (permitted_origins && !*permitted_origins)
++		permitted_origins = NULL;
++
++	e_source_extension_property_lock (E_SOURCE_EXTENSION (extension));
++
++	if (g_strcmp0 (extension->priv->oauth2_permitted_origins, permitted_origins) == 0) {
++		e_source_extension_property_unlock (E_SOURCE_EXTENSION (extension));
++		return;
++	}
++
++	g_free (extension->priv->oauth2_permitted_origins);
++	extension->priv->oauth2_permitted_origins = g_strdup (permitted_origins);
++
++	e_source_extension_property_unlock (E_SOURCE_EXTENSION (extension));
++
++	g_object_notify_by_pspec (G_OBJECT (extension), properties[PROP_OAUTH2_PERMITTED_ORIGINS]);
++}
+diff --git a/src/libedataserver/e-source-authentication.h b/src/libedataserver/e-source-authentication.h
+index dffd31e..d50aa0f 100644
+--- a/src/libedataserver/e-source-authentication.h
++++ b/src/libedataserver/e-source-authentication.h
+@@ -117,6 +117,11 @@ gboolean	e_source_authentication_get_is_external
+ void		e_source_authentication_set_is_external
+ 					(ESourceAuthentication *extension,
+ 					 gboolean is_external);
++gchar *		e_source_authentication_dup_oauth2_permitted_origins
++					(ESourceAuthentication *extension);
++void		e_source_authentication_set_oauth2_permitted_origins
++					(ESourceAuthentication *extension,
++					 const gchar *permitted_origins);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/libedataserver/libedataserver.h b/src/libedataserver/libedataserver.h
+index 3e1faab..a85f10f 100644
+--- a/src/libedataserver/libedataserver.h
++++ b/src/libedataserver/libedataserver.h
+@@ -29,6 +29,7 @@
+ #include <libedataserver/e-ms-oapxbc.h>
+ #include <libedataserver/e-named-parameters.h>
+ #include <libedataserver/e-network-monitor.h>
++#include <libedataserver/e-oauth2-origins.h>
+ #include <libedataserver/e-oauth2-service.h>
+ #include <libedataserver/e-oauth2-service-base.h>
+ #include <libedataserver/e-oauth2-service-google.h>
+diff --git a/src/modules/gnome-online-accounts/CMakeLists.txt b/src/modules/gnome-online-accounts/CMakeLists.txt
+index e86cc72..20db7cd 100644
+--- a/src/modules/gnome-online-accounts/CMakeLists.txt
++++ b/src/modules/gnome-online-accounts/CMakeLists.txt
+@@ -3,6 +3,7 @@ set(sources
+ 	module-gnome-online-accounts.c
+ 	e-goa-client.c
+ 	e-goa-client.h
++	e-goa-oauth2-origins.h
+ 	goaewsclient.c
+ 	goaewsclient.h
+ )
+diff --git a/src/modules/gnome-online-accounts/e-goa-oauth2-origins.h b/src/modules/gnome-online-accounts/e-goa-oauth2-origins.h
+new file mode 100644
+index 0000000..6222ad5
+--- /dev/null
++++ b/src/modules/gnome-online-accounts/e-goa-oauth2-origins.h
+@@ -0,0 +1,47 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#ifndef E_GOA_OAUTH2_ORIGINS_H
++#define E_GOA_OAUTH2_ORIGINS_H
++
++#include <libedataserver/libedataserver.h>
++
++/* These are here, not in the module's source, for the tests. */
++
++/* Returns where the token of the account may be sent; NULL means no limit.
++ * Only the "mail_oauth" provider has one. */
++static inline gchar *
++e_goa_oauth2_origins_for_account (const gchar *goa_provider_type,
++				  const gchar *calendar_uri,
++				  const gchar *contacts_uri)
++{
++	if (g_strcmp0 (goa_provider_type, "mail_oauth") != 0)
++		return NULL;
++
++	return e_oauth2_origins_from_uris (calendar_uri, contacts_uri);
++}
++
++/* Whether the source can get the token. Mail sources, which have no WebDAV
++ * address, always can, the same as a collection which has not set it. */
++static inline gboolean
++e_goa_oauth2_origins_permit_source (const gchar *permitted_origins,
++				    ESource *source)
++{
++	GUri *uri;
++	gboolean permitted;
++
++	if (!permitted_origins || !e_source_has_extension (source, E_SOURCE_EXTENSION_WEBDAV_BACKEND))
++		return TRUE;
++
++	uri = e_source_webdav_dup_uri (e_source_get_extension (source, E_SOURCE_EXTENSION_WEBDAV_BACKEND));
++
++	permitted = !uri || !g_uri_get_host (uri) || !*g_uri_get_host (uri) ||
++		e_oauth2_origins_permit_uri (permitted_origins, uri);
++
++	g_clear_pointer (&uri, g_uri_unref);
++
++	return permitted;
++}
++
++#endif /* E_GOA_OAUTH2_ORIGINS_H */
+diff --git a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+index 073e562..9f9c3d9 100644
+--- a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
++++ b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+@@ -11,6 +11,7 @@
+ 
+ #include "goaewsclient.h"
+ #include "e-goa-client.h"
++#include "e-goa-oauth2-origins.h"
+ 
+ /* Standard GObject macros */
+ #define E_TYPE_GNOME_ONLINE_ACCOUNTS \
+@@ -632,6 +633,113 @@ gnome_online_accounts_config_oauth2 (EGnomeOnlineAccounts *extension,
+ 		CAMEL_OAUTH2_MECHANISM_NAME);
+ }
+ 
++static gchar *
++gnome_online_accounts_dup_permitted_origins (GoaObject *goa_object)
++{
++	GoaAccount *goa_account;
++	GoaCalendar *goa_calendar;
++	GoaContacts *goa_contacts;
++	gchar *provider_type, *calendar_uri, *contacts_uri, *permitted_origins;
++
++	goa_account = goa_object_get_account (goa_object);
++	goa_calendar = goa_object_get_calendar (goa_object);
++	goa_contacts = goa_object_get_contacts (goa_object);
++
++	provider_type = goa_account ? goa_account_dup_provider_type (goa_account) : NULL;
++	calendar_uri = goa_calendar ? goa_calendar_dup_uri (goa_calendar) : NULL;
++	contacts_uri = goa_contacts ? goa_contacts_dup_uri (goa_contacts) : NULL;
++
++	permitted_origins = e_goa_oauth2_origins_for_account (provider_type, calendar_uri, contacts_uri);
++
++	g_free (provider_type);
++	g_free (calendar_uri);
++	g_free (contacts_uri);
++	g_clear_object (&goa_account);
++	g_clear_object (&goa_calendar);
++	g_clear_object (&goa_contacts);
++
++	return permitted_origins;
++}
++
++static void
++gnome_online_accounts_uri_changed_cb (GDBusInterface *goa_interface,
++				      GParamSpec *param,
++				      ESource *source);
++
++/* Does nothing for an account without a limit */
++static void
++gnome_online_accounts_update_permitted_origins (GoaObject *goa_object,
++						GParamSpec *param,
++						ESource *source)
++{
++	GObject *goa_interfaces[2];
++	gchar *permitted_origins;
++	guint ii;
++
++	permitted_origins = gnome_online_accounts_dup_permitted_origins (goa_object);
++	if (!permitted_origins)
++		return;
++
++	e_source_authentication_set_oauth2_permitted_origins (
++		e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION),
++		permitted_origins);
++	g_free (permitted_origins);
++
++	goa_interfaces[0] = (GObject *) goa_object_get_calendar (goa_object);
++	goa_interfaces[1] = (GObject *) goa_object_get_contacts (goa_object);
++
++	for (ii = 0; ii < G_N_ELEMENTS (goa_interfaces); ii++) {
++		if (!goa_interfaces[ii])
++			continue;
++
++		g_signal_handlers_disconnect_by_func (
++			goa_interfaces[ii], gnome_online_accounts_uri_changed_cb, source);
++		g_signal_connect_object (
++			goa_interfaces[ii], "notify::uri",
++			G_CALLBACK (gnome_online_accounts_uri_changed_cb), source, 0);
++		g_object_unref (goa_interfaces[ii]);
++	}
++}
++
++static void
++gnome_online_accounts_uri_changed_cb (GDBusInterface *goa_interface,
++				      GParamSpec *param,
++				      ESource *source)
++{
++	GDBusObject *goa_object;
++
++	/* It can be NULL when the account is being removed */
++	goa_object = g_dbus_interface_dup_object (goa_interface);
++
++	if (goa_object) {
++		gnome_online_accounts_update_permitted_origins (GOA_OBJECT (goa_object), NULL, source);
++		g_object_unref (goa_object);
++	}
++}
++
++static void
++gnome_online_accounts_config_permitted_origins (ESource *source,
++						GoaObject *goa_object)
++{
++	gchar *permitted_origins;
++
++	permitted_origins = gnome_online_accounts_dup_permitted_origins (goa_object);
++	if (!permitted_origins)
++		return;
++
++	g_free (permitted_origins);
++
++	gnome_online_accounts_update_permitted_origins (goa_object, NULL, source);
++
++	/* GOA adds and removes the interfaces as the user turns them on and off */
++	g_signal_connect_object (
++		goa_object, "notify::calendar",
++		G_CALLBACK (gnome_online_accounts_update_permitted_origins), source, 0);
++	g_signal_connect_object (
++		goa_object, "notify::contacts",
++		G_CALLBACK (gnome_online_accounts_update_permitted_origins), source, 0);
++}
++
+ static void
+ gnome_online_accounts_config_collection (EGnomeOnlineAccounts *extension,
+                                          ESource *source,
+@@ -677,6 +785,8 @@ gnome_online_accounts_config_collection (EGnomeOnlineAccounts *extension,
+ 			G_BINDING_SYNC_CREATE);
+ 	}
+ 
++	gnome_online_accounts_config_permitted_origins (source, goa_object);
++
+ 	extension_name = E_SOURCE_EXTENSION_COLLECTION;
+ 	source_extension = e_source_get_extension (source, extension_name);
+ 
+@@ -1735,6 +1845,8 @@ gnome_online_accounts_get_access_token_sync (EOAuth2Support *support,
+ 	GoaObject *goa_object;
+ 	GoaAccount *goa_account;
+ 	GoaOAuth2Based *goa_oauth2_based;
++	gchar *permitted_origins;
++	gboolean permitted;
+ 	gboolean success;
+ 	GError *local_error = NULL;
+ 
+@@ -1778,6 +1890,22 @@ gnome_online_accounts_get_access_token_sync (EOAuth2Support *support,
+ 		return FALSE;
+ 	}
+ 
++	permitted_origins = gnome_online_accounts_dup_permitted_origins (goa_object);
++	permitted = e_goa_oauth2_origins_permit_source (permitted_origins, source);
++	g_free (permitted_origins);
++
++	if (!permitted) {
++		e_goa_debug_printf ("GetAccessToken: \"%s\" (%s): The account does not permit the server of this source\n",
++			e_source_get_display_name (source), e_source_get_uid (source));
++
++		g_set_error (
++			error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++			_("The account of “%s” does not permit sending its access token to this server"),
++			e_source_get_display_name (source));
++		g_object_unref (goa_object);
++		return FALSE;
++	}
++
+ 	goa_account = goa_object_get_account (goa_object);
+ 	g_return_val_if_fail (goa_account != NULL, FALSE);
+ 
+diff --git a/tests/libedataserver/CMakeLists.txt b/tests/libedataserver/CMakeLists.txt
+index 5197450..12b6406 100644
+--- a/tests/libedataserver/CMakeLists.txt
++++ b/tests/libedataserver/CMakeLists.txt
+@@ -61,3 +61,27 @@ foreach(_test ${TESTS_SKIP})
+ 		"TEST_INSTALLED_SERVICES=1"
+ 	)
+ endforeach(_test)
++
++# Has its own servers, thus does not need those of the other tests
++add_executable(e-oauth2-origins-test
++	e-oauth2-origins-test.c
++)
++
++add_dependencies(e-oauth2-origins-test
++	data-files
++)
++
++target_compile_definitions(e-oauth2-origins-test PRIVATE
++	-DG_LOG_DOMAIN=\"e-oauth2-origins-test\"
++	-DGSETTINGS_SCHEMA_DIR=\"${CMAKE_BINARY_DIR}/data\"
++)
++
++target_link_libraries(e-oauth2-origins-test
++	ebackend
++	edataserver
++	edbus-private
++	${BACKEND_LDFLAGS}
++	${DATA_SERVER_LDFLAGS}
++)
++
++add_check_test(e-oauth2-origins-test)
+diff --git a/tests/libedataserver/e-oauth2-origins-test.c b/tests/libedataserver/e-oauth2-origins-test.c
+new file mode 100644
+index 0000000..c8e454a
+--- /dev/null
++++ b/tests/libedataserver/e-oauth2-origins-test.c
+@@ -0,0 +1,1126 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/* Where the OAuth 2.0 access token of an account with permitted origins goes.
++ *
++ * Runs the real ESoupSession, WebDAV discovery and WebDAV collection backend
++ * against servers on the loopback interface, which note the Authorization
++ * header of each request. The token is a fixed text, no account is needed. */
++
++#include "evolution-data-server-config.h"
++
++#include <stdlib.h>
++#include <string.h>
++#include <glib/gstdio.h>
++
++#include <libebackend/libebackend.h>
++#include <libedataserver/libedataserver.h>
++
++#include "e-dbus-source.h"
++#include "modules/gnome-online-accounts/e-goa-oauth2-origins.h"
++
++#define TOKEN "fake-access-token"
++#define BEARER "Bearer " TOKEN
++#define TOKEN_LIFETIME 3600
++
++/* No request is expected to be repeated more than this many times */
++#define MAX_REPEATS 4
++
++#define DISCOVER_CALENDARS (E_WEBDAV_DISCOVER_SUPPORTS_EVENTS)
++#define DISCOVER_CONTACTS (E_WEBDAV_DISCOVER_SUPPORTS_CONTACTS)
++
++/* ---- Servers ---- */
++
++typedef struct _Request {
++	gchar *origin;
++	gchar *method;
++	gchar *path;
++	gchar *authorization;
++} Request;
++
++static GMutex lock; /* guards the two below */
++static GPtrArray *requests;
++static gchar *home_set; /* what the servers tell about the user's collections */
++
++static GTlsCertificate *certificate;
++
++/* The configured server and three the token should not be sent to */
++static gchar *good, *other_host, *other_port, *plain_http;
++
++static void
++request_free (gpointer ptr)
++{
++	Request *request = ptr;
++
++	g_free (request->origin);
++	g_free (request->method);
++	g_free (request->path);
++	g_free (request->authorization);
++	g_free (request);
++}
++
++/* The @responses are pairs of a path and its properties */
++static void
++respond_xml (SoupServerMessage *message,
++	     const gchar * const *responses)
++{
++	GString *xml;
++
++	xml = g_string_new (
++		"<?xml version=\"1.0\" encoding=\"utf-8\"?>"
++		"<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"urn:ietf:params:xml:ns:carddav\">");
++
++	for (; responses[0]; responses += 2) {
++		g_string_append_printf (xml,
++			"<D:response><D:href>%s</D:href><D:propstat><D:prop>%s</D:prop>"
++			"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
++			responses[0], responses[1]);
++	}
++
++	g_string_append (xml, "</D:multistatus>");
++
++	soup_server_message_set_status (message, SOUP_STATUS_MULTI_STATUS, NULL);
++	soup_server_message_set_response (message, "application/xml; charset=utf-8", SOUP_MEMORY_COPY, xml->str, xml->len);
++	g_string_free (xml, TRUE);
++}
++
++static void
++server_cb (SoupServer *server,
++	   SoupServerMessage *message,
++	   const char *path,
++	   GHashTable *query,
++	   gpointer user_data)
++{
++	SoupMessageHeaders *response_headers;
++	Request *request;
++	gchar *home;
++
++	/* By the server which got it, not by what the request says */
++	request = g_new0 (Request, 1);
++	request->origin = g_strdup (g_object_get_data (G_OBJECT (server), "origin"));
++	request->method = g_strdup (soup_server_message_get_method (message));
++	request->path = g_strdup (path);
++	request->authorization = g_strdup (soup_message_headers_get_one (
++		soup_server_message_get_request_headers (message), "Authorization"));
++
++	g_mutex_lock (&lock);
++	g_ptr_array_add (requests, request);
++	home = g_strdup (home_set);
++	g_mutex_unlock (&lock);
++
++	response_headers = soup_server_message_get_response_headers (message);
++
++	if (g_str_equal (path, "/redirect")) {
++		soup_message_headers_replace (response_headers, "Location", g_hash_table_lookup (query, "to"));
++		soup_server_message_set_status (message, atoi (g_hash_table_lookup (query, "status")), NULL);
++	} else if (g_str_has_prefix (path, "/open")) {
++		soup_server_message_set_status (message, SOUP_STATUS_OK, NULL);
++	} else if (!request->authorization) {
++		soup_message_headers_replace (response_headers, "WWW-Authenticate", "Bearer realm=\"test\"");
++		soup_server_message_set_status (message, SOUP_STATUS_UNAUTHORIZED, NULL);
++	} else if (g_str_equal (path, "/dav/")) {
++		const gchar *responses[] = { path, NULL, NULL };
++		gchar *props;
++
++		props = g_strdup_printf (
++			"<D:resourcetype><D:collection/></D:resourcetype>"
++			"<C:calendar-home-set><D:href>%s</D:href></C:calendar-home-set>"
++			"<A:addressbook-home-set><D:href>%s</D:href></A:addressbook-home-set>", home, home);
++		responses[1] = props;
++		respond_xml (message, responses);
++		g_free (props);
++	} else if (g_str_equal (path, "/home/")) {
++		const gchar *responses[] = {
++			"/home/calendar/",
++			"<D:resourcetype><D:collection/><C:calendar/></D:resourcetype><D:displayname>Calendar</D:displayname>"
++			"<C:supported-calendar-component-set><C:comp name=\"VEVENT\"/></C:supported-calendar-component-set>",
++			"/home/contacts/",
++			"<D:resourcetype><D:collection/><A:addressbook/></D:resourcetype><D:displayname>Contacts</D:displayname>",
++			NULL
++		};
++
++		respond_xml (message, responses);
++	} else {
++		soup_server_message_set_status (message, SOUP_STATUS_OK, NULL);
++	}
++
++	g_free (home);
++}
++
++/* Listens on the @port of the @address, or on any free port when it is 0 */
++static gchar *
++start_server (const gchar *scheme,
++	      const gchar *host,
++	      const gchar *address,
++	      guint *port)
++{
++	GSocketAddress *socket_address;
++	SoupServer *server;
++	GSList *uris;
++	gchar *origin;
++	gboolean use_tls = g_str_equal (scheme, "https");
++	GError *error = NULL;
++
++	server = soup_server_new ("tls-certificate", use_tls ? certificate : NULL, NULL);
++	soup_server_add_handler (server, NULL, server_cb, NULL, NULL);
++	socket_address = g_inet_socket_address_new_from_string (address, *port);
++	soup_server_listen (server, socket_address, use_tls ? SOUP_SERVER_LISTEN_HTTPS : 0, &error);
++	g_assert_no_error (error);
++	g_object_unref (socket_address);
++
++	uris = soup_server_get_uris (server);
++	g_assert_nonnull (uris);
++	*port = g_uri_get_port (uris->data);
++	g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
++
++	origin = g_strdup_printf ("%s://%s:%u", scheme, host, *port);
++	g_object_set_data_full (G_OBJECT (server), "origin", g_strdup (origin), g_free);
++
++	return origin;
++}
++
++/* The servers run until the end of the program */
++static gpointer
++servers_thread (gpointer user_data)
++{
++	GAsyncQueue *ready = user_data;
++	GMainContext *context;
++	guint port = 0, second_port = 0, http_port = 0;
++
++	context = g_main_context_new ();
++	g_main_context_push_thread_default (context);
++
++	good = start_server ("https", "localhost", "127.0.0.1", &port);
++	other_host = start_server ("https", "127.0.0.2", "127.0.0.2", &port);
++	other_port = start_server ("https", "localhost", "127.0.0.1", &second_port);
++	plain_http = start_server ("http", "localhost", "127.0.0.1", &http_port);
++
++	g_async_queue_push (ready, context);
++	g_main_loop_run (g_main_loop_new (context, FALSE));
++
++	return NULL;
++}
++
++static void
++create_certificate (void)
++{
++	const gchar *argv[] = { "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
++		"-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.2",
++		"-keyout", NULL, "-out", NULL, NULL };
++	gchar *dir, *key, *cert;
++	gint status = -1;
++	GError *error = NULL;
++
++	dir = g_dir_make_tmp ("eds-origins-XXXXXX", &error);
++	g_assert_no_error (error);
++	key = g_build_filename (dir, "key.pem", NULL);
++	cert = g_build_filename (dir, "cert.pem", NULL);
++	argv[13] = key;
++	argv[15] = cert;
++
++	g_spawn_sync (NULL, (gchar **) argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
++		NULL, NULL, NULL, NULL, &status, &error);
++	g_assert_no_error (error);
++	g_assert_cmpint (status, ==, 0);
++
++	certificate = g_tls_certificate_new_from_files (cert, key, &error);
++	g_assert_no_error (error);
++
++	g_unlink (key);
++	g_unlink (cert);
++	g_rmdir (dir);
++	g_free (key);
++	g_free (cert);
++	g_free (dir);
++}
++
++static void
++forget_requests (void)
++{
++	g_mutex_lock (&lock);
++	g_ptr_array_set_size (requests, 0);
++	g_mutex_unlock (&lock);
++}
++
++/* Fails when the token was sent anywhere else than to the configured server */
++static void
++assert_token_only_at_good (void)
++{
++	guint ii;
++
++	g_mutex_lock (&lock);
++
++	for (ii = 0; ii < requests->len; ii++) {
++		Request *request = g_ptr_array_index (requests, ii);
++
++		if (request->authorization && !g_str_equal (request->origin, good))
++			g_error ("%s %s%s got '%s'", request->method, request->origin, request->path, request->authorization);
++	}
++
++	g_mutex_unlock (&lock);
++}
++
++/* Returns how many times the address had been asked, with the authorization
++ * when not NULL, or without any when it is NULL */
++static guint
++count_requests (const gchar *method,
++		const gchar *origin,
++		const gchar *path,
++		const gchar *authorization)
++{
++	guint ii, count = 0;
++
++	g_mutex_lock (&lock);
++
++	for (ii = 0; ii < requests->len; ii++) {
++		Request *request = g_ptr_array_index (requests, ii);
++
++		if (g_str_equal (request->method, method) &&
++		    g_str_equal (request->origin, origin) &&
++		    g_str_equal (request->path, path) &&
++		    g_strcmp0 (request->authorization, authorization) == 0)
++			count++;
++	}
++
++	g_mutex_unlock (&lock);
++
++	return count;
++}
++
++static void
++assert_only_without_token (const gchar *method,
++			   const gchar *origin,
++			   const gchar *path)
++{
++	guint count = count_requests (method, origin, path, NULL);
++
++	g_test_message ("%s %s%s: %u without the token", method, origin, path, count);
++
++	assert_token_only_at_good ();
++
++	/* It got there, otherwise the test would show nothing */
++	g_assert_cmpuint (count, >=, 1);
++	g_assert_cmpuint (count, <=, MAX_REPEATS);
++}
++
++/* ---- A source which has a token ---- */
++
++typedef struct _TestSource { ESource parent; } TestSource;
++typedef struct _TestSourceClass { ESourceClass parent_class; } TestSourceClass;
++
++GType test_source_get_type (void);
++
++G_DEFINE_TYPE (TestSource, test_source, E_TYPE_SOURCE)
++
++static gboolean
++test_source_get_oauth2_access_token_sync (ESource *source,
++					  GCancellable *cancellable,
++					  gchar **out_access_token,
++					  gint *out_expires_in,
++					  GError **error)
++{
++	*out_access_token = g_strdup (TOKEN);
++	*out_expires_in = TOKEN_LIFETIME;
++
++	return TRUE;
++}
++
++static void
++test_source_class_init (TestSourceClass *klass)
++{
++	E_SOURCE_CLASS (klass)->get_oauth2_access_token_sync = test_source_get_oauth2_access_token_sync;
++}
++
++static void
++test_source_init (TestSource *self)
++{
++}
++
++static ESourceAuthentication *
++get_auth (ESource *source)
++{
++	return e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION);
++}
++
++static void
++setup_source (ESource *source,
++	      const gchar *permitted_origins)
++{
++	ESourceWebdav *webdav;
++	GUri *uri;
++
++	uri = g_uri_parse (good, SOUP_HTTP_URI_FLAGS, NULL);
++	webdav = e_source_get_extension (source, E_SOURCE_EXTENSION_WEBDAV_BACKEND);
++	e_source_webdav_set_uri (webdav, uri);
++	e_source_webdav_update_ssl_trust (webdav, g_uri_get_host (uri), certificate, E_TRUST_PROMPT_RESPONSE_ACCEPT);
++	g_uri_unref (uri);
++
++	e_source_authentication_set_method (get_auth (source), "OAuth2");
++	e_source_authentication_set_oauth2_permitted_origins (get_auth (source), permitted_origins);
++}
++
++static ESource *
++new_source (const gchar *permitted_origins)
++{
++	ESource *source;
++	GError *error = NULL;
++
++	source = g_initable_new (test_source_get_type (), NULL, &error, NULL);
++	g_assert_no_error (error);
++	setup_source (source, permitted_origins);
++
++	return source;
++}
++
++static void
++send_request (ESoupSession *session,
++	      const gchar *method,
++	      const gchar *origin,
++	      const gchar *path)
++{
++	SoupMessage *message;
++	GByteArray *bytes;
++	gchar *uri;
++	GError *error = NULL;
++
++	uri = g_strconcat (origin, path, NULL);
++	message = e_soup_session_new_message (session, method, uri, &error);
++	g_assert_no_error (error);
++
++	/* It is fine when it fails, the servers know what was sent */
++	bytes = e_soup_session_send_message_simple_sync (session, message, NULL, NULL);
++
++	g_clear_pointer (&bytes, g_byte_array_unref);
++	g_object_unref (message);
++	g_free (uri);
++}
++
++static gchar *
++redirect_path (guint status,
++	       const gchar *origin,
++	       const gchar *path)
++{
++	gchar *target, *escaped, *res;
++
++	target = g_strconcat (origin, path, NULL);
++	escaped = g_uri_escape_string (target, NULL, FALSE);
++	res = g_strdup_printf ("/redirect?status=%u&to=%s", status, escaped);
++	g_free (escaped);
++	g_free (target);
++
++	return res;
++}
++
++static const gchar *methods[] = { "GET", "PROPFIND", "REPORT" };
++
++/* ---- Tests of the policy ---- */
++
++static gboolean
++permits (const gchar *permitted_origins,
++	 const gchar *uri_str)
++{
++	GUri *uri;
++	gboolean res;
++
++	uri = g_uri_parse (uri_str, SOUP_HTTP_URI_FLAGS | G_URI_FLAGS_PARSE_RELAXED, NULL);
++	g_assert_nonnull (uri);
++	res = e_oauth2_origins_permit_uri (permitted_origins, uri);
++	g_uri_unref (uri);
++
++	return res;
++}
++
++static void
++test_origins_permit (void)
++{
++	const gchar *policy = "https://dav.example.com https://cards.example.com:8443 https://[2001:db8::1]";
++	const gchar *permitted[] = {
++		"https://dav.example.com",
++		"https://dav.example.com/a/b?c#d",
++		"https://dav.example.com:443/",
++		"HTTPS://DAV.Example.COM/",
++		"https://user@dav.example.com/",
++		"https://cards.example.com:8443/",
++		"https://[2001:db8::1]/",
++		"https://[2001:DB8::1]:443/"
++	};
++	const gchar *refused[] = {
++		"http://dav.example.com/",
++		"http://dav.example.com:443/",
++		"webcal://dav.example.com/",
++		"https://dav.example.com:8443/",
++		"https://dav.example.com:0/",
++		"https://cards.example.com/",
++		"https://example.com/",
++		"https://sub.dav.example.com/",
++		"https://dav.example.com.evil.test/",
++		"https://evildav.example.com/",
++		"https://dav.example.com@evil.test/",
++		"https://dav.example.com:443@evil.test/",
++		"https://evil.test/https://dav.example.com/",
++		"https://evil.test/#@dav.example.com/",
++		"https://[2001:db8::2]/",
++		"https://[2001:db8::1]:8443/"
++	};
++	/* One bad part makes all of it invalid */
++	const gchar *invalid[] = {
++		"", " ", E_OAUTH2_ORIGINS_NONE, "dav.example.com", "*", "https://", "http://dav.example.com",
++		"https://dav.example.com ", "https://dav.example.com none", "none https://dav.example.com",
++		"https://dav.example.com,https://b.example.com", "https://dav.example.com/path",
++		"https://dav.example.com?q", "https://user@dav.example.com", "https://dav.example.com:x"
++	};
++	guint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (permitted); ii++) {
++		g_test_message ("permitted: %s", permitted[ii]);
++		g_assert_true (permits (policy, permitted[ii]));
++	}
++
++	for (ii = 0; ii < G_N_ELEMENTS (refused); ii++) {
++		g_test_message ("refused: %s", refused[ii]);
++		g_assert_false (permits (policy, refused[ii]));
++	}
++
++	for (ii = 0; ii < G_N_ELEMENTS (invalid); ii++) {
++		g_test_message ("invalid: '%s'", invalid[ii]);
++		g_assert_false (permits (invalid[ii], "https://dav.example.com/"));
++	}
++
++	g_assert_false (e_oauth2_origins_permit_uri (policy, NULL));
++
++	/* No policy, no limit */
++	g_assert_true (permits (NULL, "https://dav.example.com/"));
++}
++
++static void
++assert_origins (const gchar *goa_provider_type,
++		const gchar *calendar_uri,
++		const gchar *contacts_uri,
++		const gchar *expected)
++{
++	gchar *permitted_origins;
++
++	permitted_origins = e_goa_oauth2_origins_for_account (goa_provider_type, calendar_uri, contacts_uri);
++	g_assert_cmpstr (permitted_origins, ==, expected);
++	g_free (permitted_origins);
++}
++
++static void
++test_origins_for_account (void)
++{
++	const gchar *cal = "https://user@DAV.example.com/cal/?x#y", *card = "https://cards.example.com:8443/";
++	const gchar *others[] = { "exchange", "google", "imap_smtp", "ms_graph", "owncloud", "webdav",
++		"windows_live", "yahoo", "mail_oauth2", "MAIL_OAUTH", "", NULL };
++	gchar *permitted_origins;
++	guint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (others); ii++) {
++		assert_origins (others[ii], cal, card, NULL);
++		assert_origins (others[ii], NULL, NULL, NULL);
++	}
++
++	assert_origins ("mail_oauth", cal, card, "https://DAV.example.com https://cards.example.com:8443");
++	assert_origins ("mail_oauth", cal, cal, "https://DAV.example.com");
++	assert_origins ("mail_oauth", cal, NULL, "https://DAV.example.com");
++	assert_origins ("mail_oauth", "", card, "https://cards.example.com:8443");
++	assert_origins ("mail_oauth", "https://dav.example.com:443/", NULL, "https://dav.example.com");
++	assert_origins ("mail_oauth", "https://[2001:db8::1]:8443/x", NULL, "https://[2001:db8::1]:8443");
++	assert_origins ("mail_oauth", "http://dav.example.com/", card, "https://cards.example.com:8443");
++
++	/* Nothing usable permits nothing */
++	assert_origins ("mail_oauth", NULL, NULL, E_OAUTH2_ORIGINS_NONE);
++	assert_origins ("mail_oauth", "", "", E_OAUTH2_ORIGINS_NONE);
++	assert_origins ("mail_oauth", "http://dav.example.com/", "dav.example.com", E_OAUTH2_ORIGINS_NONE);
++	assert_origins ("mail_oauth", "https:///path", "https://", E_OAUTH2_ORIGINS_NONE);
++
++	/* One address cannot bring in another origin */
++	permitted_origins = e_goa_oauth2_origins_for_account ("mail_oauth", "https://a%20https%3A%2F%2Fb/", NULL);
++	g_assert_false (permits (permitted_origins, "https://a/"));
++	g_assert_false (permits (permitted_origins, "https://b/"));
++	g_free (permitted_origins);
++}
++
++static void
++test_origins_permit_source (void)
++{
++	const gchar *extension_name = E_SOURCE_EXTENSION_WEBDAV_BACKEND;
++	ESource *source;
++	ESourceWebdav *webdav;
++	GUri *uri;
++
++	source = e_source_new (NULL, NULL, NULL);
++
++	/* Like a mail source; the check does not add the extension */
++	g_assert_true (e_goa_oauth2_origins_permit_source (E_OAUTH2_ORIGINS_NONE, source));
++	g_assert_false (e_source_has_extension (source, extension_name));
++
++	/* Like a collection, which does not have the address set */
++	webdav = e_source_get_extension (source, extension_name);
++	g_assert_true (e_goa_oauth2_origins_permit_source (E_OAUTH2_ORIGINS_NONE, source));
++
++	uri = g_uri_parse ("https://dav.example.com/cal/", SOUP_HTTP_URI_FLAGS, NULL);
++	e_source_webdav_set_uri (webdav, uri);
++	g_uri_unref (uri);
++
++	g_assert_true (e_goa_oauth2_origins_permit_source (NULL, source));
++	g_assert_true (e_goa_oauth2_origins_permit_source ("https://dav.example.com", source));
++	g_assert_false (e_goa_oauth2_origins_permit_source ("https://example.com", source));
++	g_assert_false (e_goa_oauth2_origins_permit_source (E_OAUTH2_ORIGINS_NONE, source));
++
++	g_object_unref (source);
++}
++
++/* Saves the source and loads it, as when it gets to another process */
++static ESource *
++reload_source (ESource *source)
++{
++	EDBusObjectSkeleton *dbus_object;
++	EDBusSource *dbus_source;
++	ESource *loaded;
++	gchar *data;
++	GError *error = NULL;
++
++	data = e_source_to_string (source, NULL);
++	dbus_source = e_dbus_source_skeleton_new ();
++	e_dbus_source_set_uid (dbus_source, e_source_get_uid (source));
++	e_dbus_source_set_data (dbus_source, data);
++	dbus_object = e_dbus_object_skeleton_new ("/test");
++	e_dbus_object_skeleton_set_source (dbus_object, dbus_source);
++
++	loaded = e_source_new (G_DBUS_OBJECT (dbus_object), NULL, &error);
++	g_assert_no_error (error);
++
++	g_object_unref (dbus_object);
++	g_object_unref (dbus_source);
++	g_free (data);
++
++	return loaded;
++}
++
++static void
++test_origins_saved (void)
++{
++	const gchar *values[] = { NULL, E_OAUTH2_ORIGINS_NONE, "https://a.example.com https://b.example.com:8443", "malformed" };
++	guint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (values); ii++) {
++		ESource *source, *loaded;
++		gchar *permitted_origins;
++
++		source = new_source (values[ii]);
++		loaded = reload_source (source);
++		permitted_origins = e_source_authentication_dup_oauth2_permitted_origins (get_auth (loaded));
++		g_assert_cmpstr (permitted_origins, ==, values[ii]);
++
++		g_free (permitted_origins);
++		g_object_unref (loaded);
++		g_object_unref (source);
++	}
++}
++
++/* ---- Tests of the requests ---- */
++
++static void
++test_session_permitted (void)
++{
++	ESource *source;
++	ESoupSession *session;
++	guint ii;
++
++	source = new_source (good);
++
++	for (ii = 0; ii < G_N_ELEMENTS (methods); ii++) {
++		forget_requests ();
++		session = e_soup_session_new (source);
++		send_request (session, methods[ii], good, "/item");
++
++		/* At the first attempt, without being asked for it */
++		g_assert_cmpuint (count_requests (methods[ii], good, "/item", BEARER), ==, 1);
++		g_assert_cmpuint (count_requests (methods[ii], good, "/item", NULL), ==, 0);
++		g_object_unref (session);
++	}
++
++	g_object_unref (source);
++}
++
++static void
++test_session_refused (void)
++{
++	const gchar *targets[] = { other_host, other_port, plain_http };
++	const gchar *paths[] = { "/open", "/asks-for-token" };
++	const guint statuses[] = { 301, 302, 307, 308 };
++	guint tt, mm, pp, ss;
++
++	for (tt = 0; tt < G_N_ELEMENTS (targets); tt++) {
++		for (mm = 0; mm < G_N_ELEMENTS (methods); mm++) {
++			for (pp = 0; pp < G_N_ELEMENTS (paths); pp++) {
++				ESource *source = new_source (good);
++				ESoupSession *session = e_soup_session_new (source);
++
++				/* Directly */
++				forget_requests ();
++				send_request (session, methods[mm], targets[tt], paths[pp]);
++				assert_only_without_token (methods[mm], targets[tt], paths[pp]);
++
++				/* The same session still can use the configured server */
++				send_request (session, methods[mm], good, "/item");
++				g_assert_cmpuint (count_requests (methods[mm], good, "/item", BEARER), >=, 1);
++				g_object_unref (session);
++
++				/* After a redirect */
++				for (ss = 0; ss < G_N_ELEMENTS (statuses); ss++) {
++					gchar *path = redirect_path (statuses[ss], targets[tt], paths[pp]);
++
++					forget_requests ();
++					session = e_soup_session_new (source);
++					send_request (session, methods[mm], good, path);
++					g_assert_cmpuint (count_requests (methods[mm], good, "/redirect", BEARER), >=, 1);
++					assert_token_only_at_good ();
++
++					/* EDS itself can refuse to go from https to http */
++					if (targets[tt] != plain_http)
++						assert_only_without_token (methods[mm], targets[tt], paths[pp]);
++
++					g_object_unref (session);
++					g_free (path);
++				}
++
++				g_object_unref (source);
++			}
++		}
++	}
++}
++
++static void
++test_session_same_origin_redirect (void)
++{
++	const guint statuses[] = { 301, 302, 307, 308 };
++	guint mm, ss;
++
++	for (mm = 0; mm < G_N_ELEMENTS (methods); mm++) {
++		for (ss = 0; ss < G_N_ELEMENTS (statuses); ss++) {
++			ESource *source = new_source (good);
++			ESoupSession *session = e_soup_session_new (source);
++			gchar *path = redirect_path (statuses[ss], good, "/item");
++
++			forget_requests ();
++			send_request (session, methods[mm], good, path);
++			g_assert_cmpuint (count_requests (methods[mm], good, "/item", BEARER), ==, 1);
++
++			g_free (path);
++			g_object_unref (session);
++			g_object_unref (source);
++		}
++	}
++}
++
++static void
++test_session_invalid_policy (void)
++{
++	const gchar *policies[] = { E_OAUTH2_ORIGINS_NONE, " ", "malformed", "https://", NULL };
++	const gchar *targets[] = { good, other_host, other_port, plain_http };
++	guint pp, tt;
++
++	/* A valid origin next to an invalid one */
++	policies[4] = g_strconcat (good, " malformed", NULL);
++
++	for (pp = 0; pp < G_N_ELEMENTS (policies); pp++) {
++		ESource *source = new_source (policies[pp]);
++
++		for (tt = 0; tt < G_N_ELEMENTS (targets); tt++) {
++			ESoupSession *session = e_soup_session_new (source);
++
++			forget_requests ();
++			send_request (session, "PROPFIND", targets[tt], "/asks-for-token");
++			assert_only_without_token ("PROPFIND", targets[tt], "/asks-for-token");
++			g_object_unref (session);
++		}
++
++		g_object_unref (source);
++	}
++
++	g_free ((gchar *) policies[4]);
++}
++
++static void
++send_done_cb (GObject *source_object,
++	      GAsyncResult *result,
++	      gpointer user_data)
++{
++	GInputStream *stream;
++
++	stream = e_soup_session_send_message_finish (E_SOUP_SESSION (source_object), result, NULL, NULL, NULL);
++	g_clear_object (&stream);
++	g_main_loop_quit (user_data);
++}
++
++static void
++test_session_async_redirect (void)
++{
++	const gchar *targets[] = { good, other_host, other_port, plain_http };
++	guint tt;
++
++	for (tt = 0; tt < G_N_ELEMENTS (targets); tt++) {
++		ESource *source = new_source (good);
++		ESoupSession *session = e_soup_session_new (source);
++		SoupMessage *message;
++		GMainLoop *loop;
++		gpointer prepared;
++		gchar *path, *uri;
++		GError *error = NULL;
++
++		path = redirect_path (302, targets[tt], "/asks-for-token");
++		uri = g_strconcat (good, path, NULL);
++		loop = g_main_loop_new (NULL, FALSE);
++
++		forget_requests ();
++		message = e_soup_session_new_message (session, "GET", uri, &error);
++		g_assert_no_error (error);
++		prepared = e_soup_session_prepare_message_send_sync (session, message, NULL, &error);
++		g_assert_no_error (error);
++		e_soup_session_send_message (session, message, G_PRIORITY_DEFAULT, prepared, NULL, send_done_cb, loop);
++		g_main_loop_run (loop);
++
++		if (targets[tt] == good)
++			g_assert_cmpuint (count_requests ("GET", good, "/asks-for-token", BEARER), ==, 1);
++		else
++			assert_only_without_token ("GET", targets[tt], "/asks-for-token");
++
++		g_main_loop_unref (loop);
++		g_object_unref (message);
++		g_object_unref (session);
++		g_object_unref (source);
++		g_free (path);
++		g_free (uri);
++	}
++}
++
++/* A header left from the previous address, when nothing replaces it */
++static void
++test_session_restarted (void)
++{
++	ESource *source = new_source (good);
++	ESoupSession *session = e_soup_session_new (source);
++	SoupMessage *message;
++	SoupMessageHeaders *headers;
++	GUri *uri;
++	gpointer prepared;
++	GError *error = NULL;
++
++	message = e_soup_session_new_message (session, "PROPFIND", good, &error);
++	g_assert_no_error (error);
++	prepared = e_soup_session_prepare_message_send_sync (session, message, NULL, &error);
++	g_assert_no_error (error);
++	g_assert_nonnull (prepared);
++
++	headers = soup_message_get_request_headers (message);
++	soup_message_headers_replace (headers, "Authorization", BEARER);
++
++	g_signal_emit_by_name (message, "restarted");
++	g_assert_cmpstr (soup_message_headers_get_one (headers, "Authorization"), ==, BEARER);
++
++	uri = g_uri_parse (other_port, SOUP_HTTP_URI_FLAGS, NULL);
++	soup_message_set_uri (message, uri);
++	g_uri_unref (uri);
++
++	g_signal_emit_by_name (message, "restarted");
++	g_assert_null (soup_message_headers_get_one (headers, "Authorization"));
++
++	g_object_unref (message);
++	g_object_unref (session);
++	g_object_unref (source);
++}
++
++static void
++test_bearer_proxy (void)
++{
++	SoupMessage *message = soup_message_new ("GET", good);
++	gint for_proxy;
++
++	for (for_proxy = 0; for_proxy < 2; for_proxy++) {
++		SoupAuth *auth;
++		gchar *authorization;
++
++		auth = g_object_new (E_TYPE_SOUP_AUTH_BEARER, "authority", "localhost", "is-for-proxy", for_proxy == 1, NULL);
++		e_soup_auth_bearer_set_permitted_origins (E_SOUP_AUTH_BEARER (auth), good);
++		e_soup_auth_bearer_set_access_token (E_SOUP_AUTH_BEARER (auth), TOKEN, TOKEN_LIFETIME);
++		authorization = soup_auth_get_authorization (auth, message);
++		g_assert_cmpstr (authorization, ==, for_proxy ? NULL : BEARER);
++
++		g_free (authorization);
++		g_object_unref (auth);
++	}
++
++	g_object_unref (message);
++}
++
++/* What an account of any other provider gets */
++static void
++test_session_without_policy (void)
++{
++	ENamedParameters *credentials;
++	ESource *source;
++	ESoupSession *session;
++	gchar *basic, *encoded;
++
++	source = new_source (NULL);
++	session = e_soup_session_new (source);
++	forget_requests ();
++	send_request (session, "PROPFIND", good, "/item");
++	g_assert_cmpuint (count_requests ("PROPFIND", good, "/item", BEARER), ==, 1);
++	g_assert_cmpuint (count_requests ("PROPFIND", good, "/item", NULL), ==, 0);
++	g_object_unref (session);
++
++	/* With a password instead of the token */
++	e_source_authentication_set_method (get_auth (source), "plain/password");
++	e_source_authentication_set_user (get_auth (source), "user");
++	credentials = e_named_parameters_new ();
++	e_named_parameters_set (credentials, E_SOURCE_CREDENTIAL_PASSWORD, "secret");
++	encoded = g_base64_encode ((const guchar *) "user:secret", strlen ("user:secret"));
++	basic = g_strconcat ("Basic ", encoded, NULL);
++
++	session = e_soup_session_new (source);
++	e_soup_session_set_credentials (session, credentials);
++	forget_requests ();
++	send_request (session, "PROPFIND", good, "/item");
++	g_assert_cmpuint (count_requests ("PROPFIND", good, "/item", basic), ==, 1);
++	g_assert_cmpuint (count_requests ("PROPFIND", good, "/item", NULL), ==, 0);
++
++	e_named_parameters_free (credentials);
++	g_free (encoded);
++	g_free (basic);
++	g_object_unref (session);
++	g_object_unref (source);
++}
++
++/* ---- Tests of the discovery ---- */
++
++static void
++set_home_set (const gchar *origin)
++{
++	g_mutex_lock (&lock);
++	g_free (home_set);
++	home_set = g_strconcat (origin, "/home/", NULL);
++	g_mutex_unlock (&lock);
++}
++
++static ESource *
++ref_no_source (gpointer user_data,
++	       const gchar *uid)
++{
++	return NULL;
++}
++
++static void
++test_discovery (void)
++{
++	const gchar *targets[] = { good, other_host, other_port, plain_http };
++	const guint32 supports[] = { DISCOVER_CALENDARS, DISCOVER_CONTACTS };
++	guint tt, ss;
++
++	for (tt = 0; tt < G_N_ELEMENTS (targets); tt++) {
++		for (ss = 0; ss < G_N_ELEMENTS (supports); ss++) {
++			ESource *source = new_source (good);
++			GSList *discovered = NULL;
++			gchar *url = g_strconcat (good, "/dav/", NULL);
++			GError *error = NULL;
++
++			set_home_set (targets[tt]);
++			forget_requests ();
++
++			e_webdav_discover_sources_full_sync (source, url, supports[ss], NULL, ref_no_source, NULL,
++				NULL, NULL, &discovered, NULL, NULL, &error);
++
++			g_assert_cmpuint (count_requests ("PROPFIND", good, "/dav/", BEARER), >=, 1);
++			assert_token_only_at_good ();
++
++			if (targets[tt] == good) {
++				g_assert_no_error (error);
++				g_assert_cmpuint (count_requests ("PROPFIND", good, "/home/", BEARER), >=, 1);
++				g_assert_cmpuint (g_slist_length (discovered), ==, 1);
++			} else {
++				assert_only_without_token ("PROPFIND", targets[tt], "/home/");
++				g_assert_null (discovered);
++			}
++
++			e_webdav_discover_free_discovered_sources (discovered);
++			g_clear_error (&error);
++			g_object_unref (source);
++			g_free (url);
++		}
++	}
++}
++
++/* ---- Test of the collection ---- */
++
++typedef struct _TestSupport { GObject parent; } TestSupport;
++typedef struct _TestSupportClass { GObjectClass parent_class; } TestSupportClass;
++
++GType test_support_get_type (void);
++static void test_support_iface_init (EOAuth2SupportInterface *iface);
++
++G_DEFINE_TYPE_WITH_CODE (TestSupport, test_support, G_TYPE_OBJECT,
++	G_IMPLEMENT_INTERFACE (E_TYPE_OAUTH2_SUPPORT, test_support_iface_init))
++
++static gboolean
++test_support_get_access_token_sync (EOAuth2Support *support,
++				    ESource *source,
++				    GCancellable *cancellable,
++				    gchar **out_access_token,
++				    gint *out_expires_in,
++				    GError **error)
++{
++	return test_source_get_oauth2_access_token_sync (source, cancellable, out_access_token, out_expires_in, error);
++}
++
++static void
++test_support_iface_init (EOAuth2SupportInterface *iface)
++{
++	iface->get_access_token_sync = test_support_get_access_token_sync;
++}
++
++static void
++test_support_class_init (TestSupportClass *klass)
++{
++}
++
++static void
++test_support_init (TestSupport *self)
++{
++}
++
++static void
++assert_children (ECollectionBackend *backend,
++		 const gchar *permitted_origins)
++{
++	GList *children, *link;
++
++	children = g_list_concat (
++		e_collection_backend_list_calendar_sources (backend),
++		e_collection_backend_list_contacts_sources (backend));
++	g_assert_cmpuint (g_list_length (children), ==, 2);
++
++	for (link = children; link; link = g_list_next (link)) {
++		gchar *value;
++
++		value = e_source_authentication_dup_oauth2_permitted_origins (get_auth (link->data));
++		g_assert_cmpstr (value, ==, permitted_origins);
++		g_free (value);
++	}
++
++	g_list_free_full (children, g_object_unref);
++}
++
++static void
++test_collection_children (void)
++{
++	ESourceRegistryServer *server;
++	ESourceCollection *collection;
++	ECollectionBackend *backend;
++	EOAuth2Support *support;
++	ESource *source;
++	gchar *both, *url;
++	const gchar *policies[3];
++	guint ii;
++	GError *error = NULL;
++
++	server = E_SOURCE_REGISTRY_SERVER (e_source_registry_server_new ());
++	source = e_server_side_source_new_memory_only (server, "test-collection", &error);
++	g_assert_no_error (error);
++
++	/* Before it is a collection, because only a running server has
++	   the backends to create for one */
++	e_source_registry_server_add_source (server, source);
++
++	setup_source (source, good);
++	collection = e_source_get_extension (source, E_SOURCE_EXTENSION_COLLECTION);
++	e_source_collection_set_calendar_enabled (collection, TRUE);
++	e_source_collection_set_contacts_enabled (collection, TRUE);
++
++	support = g_object_new (test_support_get_type (), NULL);
++	e_server_side_source_set_oauth2_support (E_SERVER_SIDE_SOURCE (source), support);
++
++	backend = g_object_new (E_TYPE_WEBDAV_COLLECTION_BACKEND, "server", server, "source", source, NULL);
++
++	set_home_set (good);
++	url = g_strconcat (good, "/dav/", NULL);
++	both = g_strconcat (good, " https://dav.example.com", NULL);
++
++	/* The second time the children exist already; the third time it is
++	   an account without the limit */
++	policies[0] = good;
++	policies[1] = both;
++	policies[2] = NULL;
++
++	for (ii = 0; ii < G_N_ELEMENTS (policies); ii++) {
++		ESourceAuthenticationResult result;
++
++		e_source_authentication_set_oauth2_permitted_origins (get_auth (source), policies[ii]);
++		result = e_webdav_collection_backend_discover_sync (E_WEBDAV_COLLECTION_BACKEND (backend),
++			url, url, NULL, NULL, NULL, NULL, &error);
++		g_assert_no_error (error);
++		g_assert_cmpint (result, ==, E_SOURCE_AUTHENTICATION_ACCEPTED);
++		assert_children (backend, policies[ii]);
++	}
++
++	g_free (both);
++	g_free (url);
++	g_object_unref (backend);
++	g_object_unref (support);
++}
++
++gint
++main (gint argc,
++      gchar **argv)
++{
++	GAsyncQueue *ready;
++	GFile *home_file;
++	gchar *home;
++	gint res;
++
++	/* Nothing of the user's settings should get in the way */
++	home = g_dir_make_tmp ("eds-origins-home-XXXXXX", NULL);
++	g_assert_nonnull (home);
++	g_setenv ("XDG_CONFIG_HOME", home, TRUE);
++	g_setenv ("XDG_CACHE_HOME", home, TRUE);
++	g_setenv ("XDG_DATA_HOME", home, TRUE);
++	g_setenv ("EDS_REGISTRY_MODULES", home, TRUE);
++	g_setenv ("EDS_CAMEL_PROVIDER_DIR", home, TRUE);
++	g_setenv ("GSETTINGS_SCHEMA_DIR", GSETTINGS_SCHEMA_DIR, TRUE);
++	g_setenv ("GSETTINGS_BACKEND", "memory", TRUE);
++	g_setenv ("GIO_USE_PROXY_RESOLVER", "dummy", TRUE);
++
++	g_test_init (&argc, &argv, NULL);
++
++	requests = g_ptr_array_new_with_free_func (request_free);
++	create_certificate ();
++	ready = g_async_queue_new ();
++	g_thread_unref (g_thread_new ("servers", servers_thread, ready));
++	g_async_queue_pop (ready);
++	g_async_queue_unref (ready);
++
++	g_test_add_func ("/oauth2-origins/permit", test_origins_permit);
++	g_test_add_func ("/oauth2-origins/for-account", test_origins_for_account);
++	g_test_add_func ("/oauth2-origins/permit-source", test_origins_permit_source);
++	g_test_add_func ("/oauth2-origins/saved", test_origins_saved);
++	g_test_add_func ("/oauth2-origins/session/permitted", test_session_permitted);
++	g_test_add_func ("/oauth2-origins/session/refused", test_session_refused);
++	g_test_add_func ("/oauth2-origins/session/same-origin-redirect", test_session_same_origin_redirect);
++	g_test_add_func ("/oauth2-origins/session/invalid-policy", test_session_invalid_policy);
++	g_test_add_func ("/oauth2-origins/session/async-redirect", test_session_async_redirect);
++	g_test_add_func ("/oauth2-origins/session/restarted", test_session_restarted);
++	g_test_add_func ("/oauth2-origins/session/proxy", test_bearer_proxy);
++	g_test_add_func ("/oauth2-origins/session/without-policy", test_session_without_policy);
++	g_test_add_func ("/oauth2-origins/discovery", test_discovery);
++	g_test_add_func ("/oauth2-origins/collection-children", test_collection_children);
++
++	res = g_test_run ();
++
++	home_file = g_file_new_for_path (home);
++	e_file_recursive_delete_sync (home_file, NULL, NULL);
++	g_object_unref (home_file);
++	g_free (home);
++
++	return res;
++}
+-- 
+2.52.0
