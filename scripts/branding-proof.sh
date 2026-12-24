@@ -57,7 +57,8 @@ if ! "${SSH[@]}" test -r /usr/share/tunaos/sibling-branding.env; then
 fi
 
 # The checks run on the guest, as the session's user, so they read the same
-# dconf databases and PATH the session does.
+# dconf databases and PATH the session does. Only verify-sibling-branding runs
+# as root.
 # shellcheck disable=SC2016 # expanded by the guest shell
 "${SSH[@]}" 'bash -s' >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
@@ -136,8 +137,10 @@ done
 if grep -qi 'projectbluefin' /usr/lib/os-release; then fail "os-release names projectbluefin"; fi
 
 # The image's own branding contract against tunaos.toml (verify-sibling-branding,
-# which tunaos-sibling-branding.service also runs at boot).
-if verdict=$(/usr/libexec/tunaos/verify-sibling-branding 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
+# which tunaos-sibling-branding.service also runs at boot). As root, like that
+# service: the session's user cannot read the boot loader entries on the ESP.
+# </dev/null keeps sudo from reading the rest of this script.
+if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding </dev/null 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
 else printf '%s\n' "$verdict" | sed 's/^/    | /'; fail "$(printf '%s\n' "$verdict" | tail -1)"; fi
 
 if [ "$fails" -eq 0 ]; then echo "OHIO_BRANDING_OK wallpaper=$WALLPAPER accent=${SIBLING_GNOME_ACCENT} terminal=org.tunaos.blueshell.desktop"

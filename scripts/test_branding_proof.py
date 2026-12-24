@@ -78,6 +78,18 @@ class BrandingProofVerdict(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.annotations(r), [])
 
+    def test_only_the_boot_contract_runs_as_root(self):
+        # The boot loader entries on the ESP are root's to read. The guest
+        # script is bash's stdin, so sudo must not read it.
+        lines = [line for line in SCRIPT.read_text().splitlines()
+                 if not line.lstrip().startswith("#")]
+        calls = [line.strip() for line in lines if "/usr/libexec/tunaos/verify-sibling-branding" in line]
+        self.assertEqual(calls, [
+            "if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding </dev/null 2>&1); "
+            'then ok "$(printf \'%s\\n\' "$verdict" | tail -1)"'])
+        self.assertEqual([line for line in lines if "sudo -n" in line],
+                         [line for line in lines if "verdict=$(sudo" in line])
+
 
 if __name__ == "__main__":
     unittest.main()
