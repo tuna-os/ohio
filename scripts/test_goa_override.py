@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """GNOME Online Accounts with the patches Ohio carries (tuna/gnome-online-accounts.bst)."""
 
+import base64
+import configparser
 from pathlib import Path
 import re
 import subprocess
@@ -137,7 +139,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
 
     def test_the_mail_oauth_provider_has_calendar_and_contacts_but_is_off(self) -> None:
         # CalDAV and CardDAV for the same provider (#365), still not shipped.
-        patch = next(PATCHES.glob("0014-*.patch")).read_text()
+        patch = next(PATCHES.glob("0015-*.patch")).read_text()
         self.assertIn('+#define GOA_MAIL_OAUTH_SCOPE_CALENDARS "urn:ietf:params:oauth:scope:calendars"\n', patch)
         self.assertIn('+#define GOA_MAIL_OAUTH_SCOPE_CONTACTS  "urn:ietf:params:oauth:scope:contacts"\n', patch)
         for feature in ("CALENDAR", "CONTACTS"):
@@ -146,8 +148,88 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             self.assertIn(f"+++ b/{test}\n", patch)
         self.assertNotIn("+++ b/meson_options.txt\n", patch)
         element = ELEMENT.read_text()
-        self.assertIn("# - 0014 ", element)
+        self.assertIn("# - 0015 ", element)
         self.assertNotIn("mail_oauth=", element)
+
+    def test_sandboxed_apps_get_credentials_by_grant_only(self) -> None:
+        # The caller filter (#361). Its own tests cover what it decides; this
+        # covers that goa-daemon uses it, and what Ohio grants.
+        patch = next(PATCHES.glob("0014-*.patch")).read_text()
+        self.assertIn("+++ b/src/daemon/goacallerfilter.c\n", patch)
+        self.assertIn("+test('caller-filter', test_caller_filter,", patch)
+        self.assertIn('+  self->caller_filter = goa_caller_filter_new ("/proc", ADMIN_GRANTS_DIR, SHIPPED_GRANTS_DIR);\n', patch)
+        # Attached to a new account object before it gets its interfaces,
+        # which goa-daemon does before the export.
+        self.assertRegex(
+            patch,
+            r"\n       object = goa_object_skeleton_new \(object_path\);\n"
+            r"(?:\+ +/\*.*\*/\n)?"
+            r"\+      goa_caller_filter_attach \(self->caller_filter, G_DBUS_OBJECT_SKELETON \(object\)\);\n"
+            r"       if \(update_account_object \(self,\n",
+        )
+        grants = {}
+        for app, body in re.findall(
+            r"\n\+\+\+ b/data/sandbox-grants\.d/(.+)\.conf\n@@ .* @@\n((?:\+.*\n)+)", patch
+        ):
+            grant = configparser.ConfigParser(interpolation=None)
+            grant.read_string(re.sub(r"(?m)^\+", "", body))
+            grants[app] = grant["Grant"]["Features"].rstrip(";").split(";")
+            # Anyone can publish a Flatpak with this app id: the grant is for
+            # the packages that the publisher's key signed.
+            for key in grant["Grant"]["GPGKey"].split(";"):
+                self.assertGreater(len(base64.b64decode(key, validate=True)), 200, app)
+        self.assertEqual(patch.count("+++ b/data/sandbox-grants.d/"), len(grants))
+        self.assertIn("- freedesktop-sdk.bst:components/gnupg.bst\n", ELEMENT.read_text())
+        for app in ("org.tunaos.lifafa", "co.hyprlab.Hylki"):
+            self.assertEqual(sorted(grants[app]), ["calendar", "contacts", "mail"], app)
+        for app, features in grants.items():
+            self.assertNotIn("chat", features, app)
+            self.assertIn(f"+    'sandbox-grants.d/{app}.conf',\n", patch)
+        self.assertIn("# - 0014 ", ELEMENT.read_text())
+
+    def test_ci_runs_the_caller_filter_tests(self) -> None:
+        # Both build what the image builds: the whole queue, with no fuzz.
+        source = (ROOT / "scripts/goa-patched-source.sh").read_text()
+        self.assertIn("--fuzz=0", source)
+        script = (ROOT / "scripts/goa-caller-filter-test.sh").read_text()
+        self.assertRegex(script, r"(?m)^meson test .* caller-filter$")
+        self.assertIn('. "$root/scripts/goa-patched-source.sh"\n', script)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        self.assertIn("run: scripts/goa-caller-filter-test.sh\n", workflow)
+        self.assertIn("goa_filter: ${{ steps.classify.outputs.goa_filter }}\n", workflow)
+        self.assertIn('echo "goa_filter=$goa_filter"\n', workflow)
+        self.assertIn(
+            "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"
+            "|scripts/goa-patched-source.sh|scripts/goa-caller-filter-test.sh"
+            "|scripts/goa-caller-filter-flatpak-test.sh) goa_filter=true",
+            workflow,
+        )
+
+    def test_ci_runs_the_published_lifafa_against_the_filter(self) -> None:
+        # The other tests of the filter imitate Flatpak. This one is the real
+        # sandbox, D-Bus proxy and package, so it must not be weakened.
+        script = (ROOT / "scripts/goa-caller-filter-flatpak-test.sh").read_text()
+        self.assertIn('. "$root/scripts/goa-patched-source.sh"\n', script)
+        self.assertIn("app=org.tunaos.lifafa\n", script)
+        self.assertIn("https://tuna-os.github.io/lifafa/repo/", script)
+        self.assertIn("--gpg-import=", script)
+        self.assertIn('flatpak run --user --command=gdbus "$app" call --session', script)
+        for weaker in ("no-gpg-verify", "-name=", "--socket", "--filesystem", "flatpak override"):
+            self.assertNotIn(weaker, script)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        job = workflow.split("\n  goa-caller-filter-flatpak:\n")[1]
+        job = re.split(r"\n  (?=\S)", job)[0]
+        self.assertIn("name: GNOME Online Accounts caller filter (Flatpak)\n", job)
+        self.assertIn("needs.changes.outputs.goa_filter == 'true'", job)
+        self.assertIn("persist-credentials: false\n", job)
+        self.assertIn("run: scripts/goa-caller-filter-flatpak-test.sh\n", job)
+        self.assertNotIn("secrets.", job)
+        self.assertNotIn("permissions:", job)
+        self.assertNotIn("continue-on-error", job)
+        justfile = (ROOT / "Justfile").read_text()
+        self.assertIn(
+            "\ntest-goa-caller-filter-flatpak:\n    scripts/goa-caller-filter-flatpak-test.sh\n", justfile
+        )
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()

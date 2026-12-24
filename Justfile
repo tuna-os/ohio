@@ -621,6 +621,16 @@ test-gvfs-google-drive:
 test-goa-providers:
     scripts/goa-provider-test.sh
 
+# Build goa-daemon with Ohio's patches and run the tests of its sandbox caller filter.
+[group('test')]
+test-goa-caller-filter:
+    scripts/goa-caller-filter-test.sh
+
+# Run the published Lifafa Flatpak against goa-daemon with Ohio's patches (downloads about 1 GB).
+[group('test')]
+test-goa-caller-filter-flatpak:
+    scripts/goa-caller-filter-flatpak-test.sh
+
 # Real non-root/sudo export in a disposable container; never changes host sudo.
 [group('test')]
 test-ownership-export:
