@@ -9,6 +9,10 @@
 #   - multi-user.target and graphical.target active, the system not "starting";
 #   - Power Profiles answers on D-Bus and its activation never timed out.
 #
+# Last it logs out as Tuna's power menu does (#381), and requires the greeter
+# back, no graphical session left for the user, and neither of GDM's two
+# session registration errors (#170) in the boot's journal.
+#
 # A login that never happened (a harness problem: look at greeter.png) fails
 # with its own message, before any of these checks run.
 #
@@ -48,7 +52,9 @@ finish() {
         # shellcheck disable=SC2016 # expanded by the guest shell
         timeout 60 "${SSH[@]}" 'echo "Sessions"; loginctl list-sessions --no-pager
             echo "Journal: plymouth-quit-wait, gdm, power-profiles-daemon"
-            sudo -n journalctl -b --no-pager -o short-monotonic -u plymouth-quit-wait -u gdm -u power-profiles-daemon' \
+            sudo -n journalctl -b --no-pager -o short-monotonic -u plymouth-quit-wait -u gdm -u power-profiles-daemon
+            echo "Journal: Tuna logout"
+            sudo -n journalctl -b --no-pager -o short-monotonic | grep -E "session manager: |end-session dialog"' \
             2>&1 | sed 's/^/    | /' >> "$LOG"
     fi
     rm -rf "$WORK"
@@ -64,7 +70,7 @@ finish() {
         echo "OHIO_PASSWORD_LOGIN_PROOF_FAIL" >&2
         exit 1
     fi
-    echo "::notice::password login proof passed: Plymouth released, boot targets reached, Power Profiles answered"
+    echo "::notice::password login proof passed: Plymouth released, boot targets reached, Power Profiles answered, logout returned to the greeter"
     echo "OHIO_PASSWORD_LOGIN_PROOF_PASS"
 }
 trap finish EXIT
@@ -114,6 +120,16 @@ has_session() {
     done
 }
 
+# Any state counts, "closing" included.
+has_graphical_session() {  # has_graphical_session <sessions>
+    has_session "$1" "Name=$USER_NAME" Type=wayland || has_session "$1" "Name=$USER_NAME" Type=x11
+}
+
+greeter_active() {  # greeter_active <sessions>
+    has_session "$1" Class=greeter State=active &&
+        timeout 20 "${SSH[@]}" pgrep -x tuna-greeter >/dev/null 2>&1
+}
+
 wait_login() {
     for _ in $(seq 1 40); do
         has_session "$(sessions)" "Name=$USER_NAME" Class=user Type=wayland State=active Service=gdm-password && return 0
@@ -159,8 +175,7 @@ for _ in $(seq 1 40); do
         screenshot greeter.png
         die "$USER_NAME already has a graphical session: automatic login is still on"
     fi
-    if has_session "$now" Class=greeter State=active &&
-       timeout 20 "${SSH[@]}" pgrep -x tuna-greeter >/dev/null 2>&1; then
+    if greeter_active "$now"; then
         greeter=1
         break
     fi
@@ -241,3 +256,63 @@ fi
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
 GUEST
+
+say "Log out"
+# The request of Tuna's own Log Out: the power menu calls the compositor's
+# org.gnome.SessionManager.Logout(0) (tuna-desktop crates/shell-gtk/src/power.rs,
+# crates/compositor/src/session_manager.rs). It opens the end-session dialog,
+# whose 60 s countdown confirms the logout, and then the compositor, the session
+# leader, exits. logind's TerminateSession takes another path through GDM.
+# shellcheck disable=SC2016 # expanded by the guest shell
+timeout 60 "${SSH[@]}" 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus \
+    gdbus call --session --dest org.gnome.SessionManager --object-path /org/gnome/SessionManager \
+    --method org.gnome.SessionManager.Logout 0' >> "$LOG" 2>&1 ||
+    die "the session manager did not accept the logout"
+sleep 5
+screenshot logout-dialog.png
+
+# The countdown, then as long again for GDM to bring its greeter back.
+greeter=""
+remains=1
+now=""
+for _ in $(seq 1 40); do
+    now=$(sessions)
+    greeter=""
+    remains=""
+    if greeter_active "$now"; then greeter=1; fi
+    if has_graphical_session "$now"; then remains=1; fi
+    [ -n "$greeter" ] && [ -z "$remains" ] && break
+    sleep 3
+done
+# Time for the greeter to paint, and for GDM to log a session that failed.
+sleep 15
+screenshot logout-greeter.png
+
+fails=0
+fail() { say "  FAIL: $*"; fails=$((fails + 1)); }
+if [ -n "$greeter" ]; then
+    say "  ok: tuna-greeter is back in an active greeter session"
+else
+    fail "no active greeter session with tuna-greeter came back 2 minutes after the logout"
+fi
+if [ -z "$now" ]; then
+    fail "could not read the login sessions after the logout"
+elif [ -n "$remains" ]; then
+    fail "$USER_NAME still has a graphical session 2 minutes after the logout"
+else
+    say "  ok: $USER_NAME has no graphical session left"
+fi
+if ! timeout 60 "${SSH[@]}" sudo -n journalctl -b --no-pager -o cat > "$WORK/journal" 2>/dev/null ||
+   [ ! -s "$WORK/journal" ]; then
+    fail "could not read this boot's journal after the logout"
+else
+    for message in "Can only be called before user is logged in" "Session never registered, failing"; do
+        if grep -aF -- "$message" "$WORK/journal" > "$WORK/matches"; then
+            fail "this boot's journal has '$message':"
+            sed 's/^/    | /' "$WORK/matches" >> "$LOG"
+        else
+            say "  ok: no '$message' in this boot's journal"
+        fi
+    done
+fi
+[ "$fails" = 0 ]

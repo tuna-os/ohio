@@ -45,6 +45,7 @@ echo "monitor $verb $path" >>"$FAKE_DIR/calls"
 [ "$verb" != screendump ] || : >"$path"
 ''',
     "convert": 'for out; do :; done; : >"$out"\n',
+    # The terminal shows from screendump number FAKE_SHOWN_AT on.
     # FAKE_DISPLAY=idle: off unless a key came right before the screendump;
     # FAKE_DISPLAY=off: no key brings it back.
     "tesseract": r'''
@@ -53,6 +54,7 @@ case "$FAKE_DISPLAY" in
     idle) tail -n 2 "$FAKE_DIR/calls" | grep -qx "monitor sendkey ctrl" || lit=0 ;;
     off) lit=0 ;;
 esac
+[ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
 [ "$lit" = 1 ] && echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH" || echo "Display output is not active."
 ''',
     "loginctl": 'echo "LockedHint=no"\n',
@@ -66,7 +68,7 @@ esac
 
 class DesktopFastfetchProof(unittest.TestCase):
     def run_proof(self, declared="1", ready_after=0, running=APP, branding=0,
-                  display="on"):
+                  display="on", shown_at=1):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             bindir = root / "bin"
@@ -82,7 +84,7 @@ class DesktopFastfetchProof(unittest.TestCase):
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
                        FAKE_DECLARED=declared, FAKE_READY_AFTER=str(ready_after),
-                       FAKE_RUNNING=running, FAKE_DISPLAY=display)
+                       FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at))
             result = subprocess.run(
                 ["bash", str(root / "desktop-fastfetch-proof.sh"), "22", str(root / "monitor"),
                  "u", "p", str(root / "out.png")],
@@ -110,6 +112,15 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertIn("xdg-terminal-exec", self.launch)
         launched = self.calls.index("flatpak ps --columns=application")
         self.assertGreaterEqual(self.calls[:launched].count("monitor sendkey ctrl"), 3)
+
+    def test_every_screendump_follows_a_key_press_that_keeps_the_display_on(self):
+        r = self.run_proof(shown_at=3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("read back from the desktop (attempt 3)", r.stdout)
+        verbs = [c.split()[1] for c in self.calls if c.startswith("monitor ")]
+        dumps = [i for i, v in enumerate(verbs) if v == "screendump"]
+        self.assertEqual(len(dumps), 3)
+        self.assertEqual([verbs[i - 1] for i in dumps], ["sendkey"] * 3)
 
     def test_wakes_an_idle_display_before_each_screendump(self):
         r = self.run_proof(display="idle")

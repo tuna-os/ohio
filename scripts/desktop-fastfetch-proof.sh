@@ -118,6 +118,7 @@ GUEST
 sleep 15
 for attempt in $(seq 1 24); do
     rm -f "${WORK}/shot.ppm"
+    # These attempts outlast the session's idle delay.
     wake
     sleep 2
     monitor "screendump ${WORK}/shot.ppm"
