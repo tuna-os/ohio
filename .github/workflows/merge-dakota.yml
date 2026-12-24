@@ -1,0 +1,85 @@
+name: Merge Dakota
+
+# Merges projectbluefin/dakota's newest green testing build into one pull
+# request, auto/merge-dakota, every day, so Ohio does not fall behind its fork
+# parent. scripts/merge_dakota.py has the rules for conflicts and for the files
+# it never takes from Dakota. If a conflict needs a person, the run fails, its
+# summary names the files, and an open pull request stays as it was.
+#
+# Merge that pull request with a merge commit, never a squash: a squash drops
+# Dakota's history, and every later run would meet the same conflicts again.
+
+on:
+  schedule:
+    - cron: '10 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: merge-dakota
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.BST_BOT_TOKEN || secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}
+      BRANCH: auto/merge-dakota
+      UPSTREAM: projectbluefin/dakota
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: testing
+          fetch-depth: 0
+          token: ${{ secrets.BST_BOT_TOKEN || secrets.BOT_TOKEN || secrets.GITHUB_TOKEN }}  # zizmor: ignore[artipacked] the last step pushes the branch with the persisted token
+
+      - name: Merge Dakota's newest green build
+        id: merge
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/${UPSTREAM}/actions/workflows/build.yml/runs?branch=testing&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::no green build.yml run on ${UPSTREAM}'s testing branch"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch -q --no-tags "https://github.com/${UPSTREAM}.git" "$sha"
+          before=$(git rev-parse HEAD)
+          status=0
+          python3 scripts/merge_dakota.py "$sha" > "$RUNNER_TEMP/body.md" || status=$?
+          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::Dakota ${sha:0:12} did not merge by itself; see the run summary"
+            exit "$status"
+          fi
+          if [ "$(git rev-parse HEAD)" != "$before" ]; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the pull request
+        if: steps.merge.outputs.sha != ''
+        env:
+          SHA: ${{ steps.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          title="chore(deps): merge projectbluefin/dakota (${SHA:0:12})"
+          {
+            echo
+            echo "**Merge this with a merge commit, not a squash.** A squash drops Dakota's history, and the next run meets the same conflicts again."
+            echo
+            echo "From [this run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+          } >> "$RUNNER_TEMP/body.md"
+          git push -q --force origin "HEAD:refs/heads/${BRANCH}"
+          if gh pr view "$BRANCH" --json state -q .state 2>/dev/null | grep -qx OPEN; then
+            gh pr edit "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base testing --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi

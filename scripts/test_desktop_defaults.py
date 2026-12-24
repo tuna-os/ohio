@@ -124,9 +124,24 @@ class DesktopDefaultsTests(unittest.TestCase):
         self.assertIn("bluefin/shell-extensions/tailscale-qs.bst", stack)
         self.assertIn("bluefin/tailscale.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
 
-    def test_budslink_and_supported_tiling_remain_enabled(self) -> None:
+    def test_dconf_defaults_do_not_leak_into_custom_command_menu(self) -> None:
+        custom_command = (ROOT / "elements/bluefin/shell-extensions/custom-command-menu.bst").read_text()
+        self.assertIn("directory: src", custom_command)
+        self.assertIn("directory: dconf", custom_command)
+        self.assertIn('cp -R src/* "%{install-root}/usr/share/gnome-shell/extensions/${_uuid}/"', custom_command)
+        self.assertNotIn("cp -R ./*", custom_command)
+        for keyfile in sorted((ROOT / "files/dconf").iterdir()):
+            # Ohio's *-tuna-* keyfiles are installed by tuna/extension-defaults.bst.
+            if keyfile.is_file() and "-tuna-" not in keyfile.name:
+                self.assertIn(f"install -Dm644 dconf/{keyfile.name}", custom_command)
+                self.assertIn(f"%{{sysconfdir}}/dconf/db/distro.d/{keyfile.name}", custom_command)
+
+    def test_supported_tiling_and_search_remain_enabled(self) -> None:
         enabled = self.enabled_extensions()
-        self.assertIn("BudsLink-Companion@maniacx.github.com", enabled)
+        # Dakota dropped the GNOME extension; Ohio keeps Tuna's own port
+        # (OHIO_EXTRAS in test_tuna_extensions.py) and the app it talks to.
+        self.assertNotIn("BudsLink-Companion@maniacx.github.com", enabled)
+        self.assertTrue((ROOT / "files/oci/bluefin-flatpak/preinstall.d/io.github.maniacx.BudsLink.preinstall").exists())
         self.assertIn("tilingshell@ferrarodomenico.com", enabled)
         self.assertIn("fuzzy-application-search@mkhl.codeberg.page", enabled)
         self.assertEqual(len(enabled), len(set(enabled)))

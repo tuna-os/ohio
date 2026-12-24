@@ -9,7 +9,10 @@ Add patch → Upstream-Status header → track upstream PR →
 upstream merges → junction bump includes fix → drop patch
 ```
 
-Every patch is maintenance debt. Drop as soon as it's upstream.
+Every patch is maintenance debt. The goal is an empty queue: send the fix to
+the project that owns the bug, and drop the patch as soon as it's upstream. The
+standing order in [AGENTS.md](../AGENTS.md#standing-order-fix-it-upstream) covers
+workarounds that are not patches too.
 
 ## Junction bumps
 

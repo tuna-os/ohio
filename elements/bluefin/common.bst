@@ -3,8 +3,9 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
-  track: main
-  ref: v2026.11-168-g4968668e02dd5e4c661b9bdc0b6ffe06a08495d9
+  # Common publishes weekly YY.MM.N release tags; track releases, not main.
+  track: '[0-9][0-9].[0-9][0-9].[0-9]*'
+  ref: 26.12.2-0-g32e481a51e8e3fcc777abd7a48f42e053104aaa4
 # 0002-ghostty-dual-theme is gone: common's Ghostty profile follows the
 # GNOME Dark/Light style itself now.
 # 0003-uwelcome-interactive-only is gone: common guards uwelcome on an
@@ -187,6 +188,23 @@ config:
     install -Dm644 ohio-signing/tuna-os.pub "%{install-root}%{prefix}/lib/pki/containers/tuna-os.pub"
     install -Dm644 ohio-signing/tuna-os.yaml "%{install-root}%{sysconfdir}/containers/registries.d/tuna-os.yaml"
 
+    # common ships Firefox defaults in /usr/share/ublue-os/firefox-config, but
+    # Flatpak Firefox only reads system prefs from its systemconfig extension
+    # point, mounted at /app/etc/firefox. Lay the prefs out as that extension
+    # and link the unmanaged extension path at it, so the sandbox always sees
+    # the prefs of the booted image. Without this none of common's Firefox
+    # prefs apply, including the one that turns on xdg-native-messaging-proxy.
+    FIREFOX_SYSTEMCONFIG="%{datadir}/ublue-os/firefox-systemconfig"
+    if ! ls system_files/bluefin/usr/share/ublue-os/firefox-config/*.js >/dev/null 2>&1; then
+      echo "ERROR: common no longer ships firefox-config/*.js: re-fit the Firefox systemconfig extension" >&2
+      exit 1
+    fi
+    install -Dm644 -t "%{install-root}${FIREFOX_SYSTEMCONFIG}/defaults/pref" \
+      system_files/bluefin/usr/share/ublue-os/firefox-config/*.js
+    install -Dm644 /dev/null "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"
+    printf 'L+ /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/%{arch}/stable - - - - %s\n' \
+      "${FIREFOX_SYSTEMCONFIG}" > "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"
+
     # Default Bluefin shell MOTD to disabled, while allowing user overrides.
     install -Dm644 /dev/null "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh"
     cat > "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh" <<'EOF'
@@ -237,12 +255,6 @@ config:
     # Ohio has one terminal, Blueshell; tuna/branding.bst lists it for the
     # GNOME desktop name in place of common's Ptyxis and Ghostty.
     rm -f "%{install-root}%{datadir}/xdg-terminal-exec/gnome-xdg-terminals.list"
-
-    # Dakota is a fresh BuildStream image — users never migrate from legacy-rechunk.
-    # Remove the rechunker-group-fix migration aid that common ships for Bluefin/LTS.
-    rm -f "%{install-root}%{prefix}/bin/rechunker-group-fix"
-    rm -f "%{install-root}%{prefix}/lib/systemd/system/rechunker-group-fix.service"
-    rm -f "%{install-root}%{prefix}/lib/systemd/system-preset/00-rechunker-group-fix.preset"
 
     # Dakota uses its own ublue-motd (from motd.bst) with a double-display guard.
     # Remove common's umotd.sh hook to prevent dual MOTD on every login.
