@@ -67,6 +67,7 @@ FAKE_GSETTINGS = r'''#!/usr/bin/bash
 FAKE_GDBUS = r'''#!/usr/bin/bash
 case "$*" in
     *Extensions.List*)
+        if [ -n "${FAKE_LIST:-}" ]; then printf '%s\n' "$FAKE_LIST"; exit 0; fi
         state=running; [ "$FAKE_GUEST" = not-running ] && state=failed
         echo "('[{\"id\":\"org.tuna.extensions.Valent\",\"state\":\"$state\"}]',)" ;;
     *Application.Activate*) [ "$FAKE_GUEST" != activate ] ;;
@@ -152,6 +153,21 @@ class ValentProof(unittest.TestCase):
         r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "ok"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("::error::", r.stdout)
+
+    def test_escaped_gdbus_reply(self):
+        # An apostrophe in any description makes gdbus quote the whole reply
+        # with double quotes and escape every inner quote.
+        for state, code in (("running", 0), ("failed", 1)):
+            with self.subTest(state):
+                reply = (r'''("[{\"id\":\"org.tuna.extensions.AgentQuota\",'''
+                         r'''\"description\":\"agents' quota\",\"state\":\"running\"},'''
+                         r'''{\"id\":\"org.tuna.extensions.Valent\",'''
+                         r'''\"state\":\"STATE\"}]",)''').replace("STATE", state)
+                r = self.run_proof(installed="1",
+                                   extra_env={"FAKE_GUEST": "ok", "FAKE_LIST": reply})
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                errors = [line for line in r.stdout.splitlines() if line.startswith("::error::")]
+                self.assertEqual(len(errors), code, r.stdout)
 
     def test_missing_preinstall_optional_skips_for_pr(self):
         r = self.run_proof(preinstall_exists="0", extra_env={"OHIO_VALENT_PROOF": "optional"})

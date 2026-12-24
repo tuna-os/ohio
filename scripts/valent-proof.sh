@@ -98,6 +98,9 @@ gsettings get org.tuna.shell.extensions enabled-extensions | grep -q org.tuna.ex
 for _ in $(seq 1 30); do
     list=$(gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
         --method org.tuna.Shell.Extensions.List 2>/dev/null || true)
+    # An apostrophe anywhere in the reply makes gdbus double-quote it and
+    # escape every inner quote.
+    list=${list//\\\"/\"}
     printf '%s' "$list" | grep -q '"id":"org.tuna.extensions.Valent"[^}]*"state":"running"' && break
     sleep 2
 done
