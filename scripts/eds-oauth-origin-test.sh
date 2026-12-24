@@ -5,7 +5,7 @@
 # Takes the release and its checksum from
 # elements/tuna/evolution-data-server.bst, applies the patch queue as
 # BuildStream does, builds the GNOME Online Accounts module and the WebDAV
-# collection backend, and runs the test 0002 adds, which brings its own fake
+# collection backend, and runs the test 0004 adds, which brings its own fake
 # servers. Only the source download needs the network; set EDS_TARBALL to use
 # a local copy.
 #

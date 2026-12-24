@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 00:34:50 +0000
+Subject: [PATCH] gnome-online-accounts: Use OAUTHBEARER for the OAuth mail
+ provider
+
+The module set the XOAUTH2 mechanism for every account with GOA's
+OAuth2Based interface. The servers of a "mail_oauth" account follow
+draft-ietf-mailmaint-oauth-public, which requires OAUTHBEARER and does not
+mention XOAUTH2 (tuna-os/ohio#372).
+
+Set OAUTHBEARER for IMAP and SMTP on accounts of that type. All other types
+keep XOAUTH2.
+
+Upstream-Status: Inappropriate [the provider is carried only in TunaOS]
+Exit: Drop when TunaOS stops carrying the provider, or upstream maps it
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ .../gnome-online-accounts/CMakeLists.txt      |  47 ++++++
+ .../module-gnome-online-accounts.c            |  29 +++-
+ .../test-goa-mail-auth.c                      | 137 ++++++++++++++++++
+ 3 files changed, 209 insertions(+), 4 deletions(-)
+ create mode 100644 src/modules/gnome-online-accounts/test-goa-mail-auth.c
+
+diff --git a/src/modules/gnome-online-accounts/CMakeLists.txt b/src/modules/gnome-online-accounts/CMakeLists.txt
+index e86cc72..f526c73 100644
+--- a/src/modules/gnome-online-accounts/CMakeLists.txt
++++ b/src/modules/gnome-online-accounts/CMakeLists.txt
+@@ -36,3 +36,50 @@ add_credentials_module(module-credentials-goa
+ 	extra_incdirs
+ 	extra_ldflags
+ )
++
++if(ENABLE_TESTS)
++	add_executable(test-goa-mail-auth
++		test-goa-mail-auth.c
++		e-goa-client.c
++		e-goa-client.h
++		goaewsclient.c
++		goaewsclient.h
++	)
++
++	add_dependencies(test-goa-mail-auth
++		camelimapx
++		camelsmtp
++	)
++
++	target_compile_definitions(test-goa-mail-auth PRIVATE
++		-DG_LOG_DOMAIN=\"test-goa-mail-auth\"
++		-DTEST_IMAPX_PROVIDER=\"$<TARGET_FILE:camelimapx>\"
++		-DTEST_SMTP_PROVIDER=\"$<TARGET_FILE:camelsmtp>\"
++	)
++
++	target_compile_options(test-goa-mail-auth PUBLIC
++		${BACKEND_CFLAGS}
++		${DATA_SERVER_CFLAGS}
++		${GOA_SERVER_CFLAGS}
++	)
++
++	target_include_directories(test-goa-mail-auth PUBLIC
++		${CMAKE_BINARY_DIR}
++		${CMAKE_BINARY_DIR}/src
++		${CMAKE_SOURCE_DIR}/src
++		${BACKEND_INCLUDE_DIRS}
++		${DATA_SERVER_INCLUDE_DIRS}
++		${GOA_INCLUDE_DIRS}
++	)
++
++	target_link_libraries(test-goa-mail-auth
++		ebackend
++		edataserver
++		${BACKEND_LDFLAGS}
++		${DATA_SERVER_LDFLAGS}
++		${GOA_LDFLAGS}
++	)
++
++	add_check_test(test-goa-mail-auth)
++	set_tests_properties(test-goa-mail-auth PROPERTIES ENVIRONMENT "GSETTINGS_SCHEMA_DIR=${CMAKE_BINARY_DIR}/data")
++endif(ENABLE_TESTS)
+diff --git a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+index 073e562..c49c58b 100644
+--- a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
++++ b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+@@ -28,6 +28,7 @@
+ #define CAMEL_SMTP_MECHANISM_NAME   "PLAIN"
+ #define CAMEL_OAUTH_MECHANISM_NAME  "XOAUTH"
+ #define CAMEL_OAUTH2_MECHANISM_NAME "XOAUTH2"
++#define CAMEL_OAUTHBEARER_MECHANISM_NAME "OAUTHBEARER"
+ 
+ static void
+ e_goa_debug_printf (const gchar *format,
+@@ -162,8 +163,28 @@ gnome_online_accounts_get_backend_name (const gchar *goa_provider_type)
+ }
+ 
+ static const gchar *
+-gnome_online_accounts_get_smtp_auth (GoaMail *goa_mail)
++gnome_online_accounts_get_oauth2_mechanism (GoaObject *goa_object)
+ {
++	GoaAccount *goa_account;
++
++	goa_account = goa_object_peek_account (goa_object);
++
++	/* draft-ietf-mailmaint-oauth-public requires OAUTHBEARER of the mail
++	 * servers of this provider, and does not know XOAUTH2. */
++	if (goa_account != NULL && g_strcmp0 (
++	    goa_account_get_provider_type (goa_account), "mail_oauth") == 0)
++		return CAMEL_OAUTHBEARER_MECHANISM_NAME;
++
++	return CAMEL_OAUTH2_MECHANISM_NAME;
++}
++
++static const gchar *
++gnome_online_accounts_get_smtp_auth (GoaObject *goa_object)
++{
++	GoaMail *goa_mail;
++
++	goa_mail = goa_object_peek_mail (goa_object);
++
+ 	if (!goa_mail_get_smtp_use_auth (goa_mail))
+ 		return NULL;
+ 
+@@ -173,7 +194,7 @@ gnome_online_accounts_get_smtp_auth (GoaMail *goa_mail)
+ 	 *     as a set of flags, but we can only choose one. */
+ 
+ 	if (goa_mail_get_smtp_auth_xoauth2 (goa_mail))
+-		return "XOAUTH2";
++		return gnome_online_accounts_get_oauth2_mechanism (goa_object);
+ 
+ 	if (goa_mail_get_smtp_auth_plain (goa_mail))
+ 		return "PLAIN";
+@@ -582,7 +603,7 @@ gnome_online_accounts_config_smtp (EGnomeOnlineAccounts *extension,
+ 
+ 	camel_network_settings_set_auth_mechanism (
+ 		CAMEL_NETWORK_SETTINGS (settings),
+-		gnome_online_accounts_get_smtp_auth (goa_mail));
++		gnome_online_accounts_get_smtp_auth (goa_object));
+ 
+ 	/* Prefer "use_ssl" over "use_tls" if both are set. */
+ 	camel_network_settings_set_security_method (
+@@ -629,7 +650,7 @@ gnome_online_accounts_config_oauth2 (EGnomeOnlineAccounts *extension,
+ 
+ 	e_source_authentication_set_method (
+ 		E_SOURCE_AUTHENTICATION (source_extension),
+-		CAMEL_OAUTH2_MECHANISM_NAME);
++		gnome_online_accounts_get_oauth2_mechanism (goa_object));
+ }
+ 
+ static void
+diff --git a/src/modules/gnome-online-accounts/test-goa-mail-auth.c b/src/modules/gnome-online-accounts/test-goa-mail-auth.c
+new file mode 100644
+index 0000000..883d8a5
+--- /dev/null
++++ b/src/modules/gnome-online-accounts/test-goa-mail-auth.c
+@@ -0,0 +1,137 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/* Which SASL mechanism the mail sources of a GOA account get. Includes the
++ * module to call its own functions; it exports none of them. */
++
++#include "module-gnome-online-accounts.c"
++
++typedef struct _TestCase {
++	const gchar *provider_type;
++	gboolean oauth2_based;
++	const gchar *imap_method;
++	const gchar *smtp_method;
++} TestCase;
++
++static GoaObject *
++new_goa_object (const TestCase *test_case)
++{
++	GoaObjectSkeleton *object;
++	GoaAccount *account;
++	GoaMail *mail;
++
++	object = goa_object_skeleton_new ("/org/gnome/OnlineAccounts/Accounts/test");
++
++	account = goa_account_skeleton_new ();
++	goa_account_set_provider_type (account, test_case->provider_type);
++	goa_object_skeleton_set_account (object, account);
++	g_object_unref (account);
++
++	mail = goa_mail_skeleton_new ();
++	g_object_set (mail,
++		"imap-supported", TRUE,
++		"imap-host", "imap.example.org",
++		"imap-user-name", "alice@example.org",
++		"imap-use-ssl", TRUE,
++		"smtp-supported", TRUE,
++		"smtp-host", "smtp.example.org",
++		"smtp-user-name", "alice@example.org",
++		"smtp-use-auth", TRUE,
++		"smtp-use-ssl", TRUE,
++		"smtp-auth-xoauth2", test_case->oauth2_based,
++		"smtp-auth-plain", !test_case->oauth2_based,
++		NULL);
++	goa_object_skeleton_set_mail (object, mail);
++	g_object_unref (mail);
++
++	if (test_case->oauth2_based) {
++		GoaOAuth2Based *oauth2_based = goa_oauth2_based_skeleton_new ();
++
++		goa_object_skeleton_set_oauth2_based (object, oauth2_based);
++		g_object_unref (oauth2_based);
++	}
++
++	return GOA_OBJECT (object);
++}
++
++static void
++assert_source (ESource *source,
++	       const gchar *provider_name,
++	       const gchar *method)
++{
++	ESourceAuthentication *authentication;
++	CamelNetworkSettings *settings;
++
++	authentication = e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION);
++	g_assert_cmpstr (e_source_authentication_get_method (authentication), ==, method);
++
++	settings = CAMEL_NETWORK_SETTINGS (e_source_camel_get_settings (
++		e_source_get_extension (source, e_source_camel_get_extension_name (provider_name))));
++	g_assert_cmpint (camel_network_settings_get_security_method (settings), ==,
++		CAMEL_NETWORK_SECURITY_METHOD_SSL_ON_ALTERNATE_PORT);
++}
++
++static void
++test_mail_auth (gconstpointer user_data)
++{
++	const TestCase *test_case = user_data;
++	GoaObject *goa_object;
++	ESource *source;
++	GError *error = NULL;
++
++	goa_object = new_goa_object (test_case);
++
++	/* As gnome_online_accounts_config_mail_account(), which needs a
++	 * running registry. */
++	source = e_source_new (NULL, NULL, &error);
++	g_assert_no_error (error);
++	gnome_online_accounts_config_imap (NULL, source, goa_object);
++	gnome_online_accounts_config_oauth2 (NULL, source, goa_object);
++	assert_source (source, "imapx", test_case->imap_method);
++	g_object_unref (source);
++
++	/* As gnome_online_accounts_config_mail_transport(). */
++	source = e_source_new (NULL, NULL, &error);
++	g_assert_no_error (error);
++	gnome_online_accounts_config_smtp (NULL, source, goa_object);
++	assert_source (source, "smtp", test_case->smtp_method);
++	g_object_unref (source);
++
++	g_object_unref (goa_object);
++}
++
++gint
++main (gint argc,
++      gchar **argv)
++{
++	const TestCase test_cases[] = {
++		{ "mail_oauth", TRUE, "OAUTHBEARER", "OAUTHBEARER" },
++		{ "google", TRUE, "XOAUTH2", "XOAUTH2" },
++		{ "windows_live", TRUE, "XOAUTH2", "XOAUTH2" },
++		{ "yahoo", TRUE, "XOAUTH2", "XOAUTH2" },
++		{ "imap_smtp", FALSE, "none", "PLAIN" }
++	};
++	const gchar *providers[] = { TEST_IMAPX_PROVIDER, TEST_SMTP_PROVIDER };
++	guint ii;
++	GError *error = NULL;
++
++	g_test_init (&argc, &argv, NULL);
++
++	/* Use the providers of this build, not installed ones. */
++	g_setenv ("EDS_CAMEL_PROVIDER_DIR", g_get_tmp_dir (), TRUE);
++	for (ii = 0; ii < G_N_ELEMENTS (providers); ii++) {
++		camel_provider_load (providers[ii], &error);
++		g_assert_no_error (error);
++	}
++	e_source_camel_register_types ();
++
++	for (ii = 0; ii < G_N_ELEMENTS (test_cases); ii++) {
++		gchar *path = g_strconcat ("/GnomeOnlineAccounts/MailAuth/", test_cases[ii].provider_type, NULL);
++
++		g_test_add_data_func (path, &test_cases[ii], test_mail_auth);
++		g_free (path);
++	}
++
++	return g_test_run ();
++}
+-- 
+2.56.1
+

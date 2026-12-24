@@ -696,7 +696,7 @@ index 3e1faab..a85f10f 100644
  #include <libedataserver/e-oauth2-service-base.h>
  #include <libedataserver/e-oauth2-service-google.h>
 diff --git a/src/modules/gnome-online-accounts/CMakeLists.txt b/src/modules/gnome-online-accounts/CMakeLists.txt
-index e86cc72..20db7cd 100644
+index f526c73..359f611 100644
 --- a/src/modules/gnome-online-accounts/CMakeLists.txt
 +++ b/src/modules/gnome-online-accounts/CMakeLists.txt
 @@ -3,6 +3,7 @@ set(sources
@@ -761,7 +761,7 @@ index 0000000..6222ad5
 +
 +#endif /* E_GOA_OAUTH2_ORIGINS_H */
 diff --git a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
-index 073e562..9f9c3d9 100644
+index c49c58b..0cf3b2c 100644
 --- a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
 +++ b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
 @@ -11,6 +11,7 @@
@@ -772,8 +772,8 @@ index 073e562..9f9c3d9 100644
  
  /* Standard GObject macros */
  #define E_TYPE_GNOME_ONLINE_ACCOUNTS \
-@@ -632,6 +633,113 @@ gnome_online_accounts_config_oauth2 (EGnomeOnlineAccounts *extension,
- 		CAMEL_OAUTH2_MECHANISM_NAME);
+@@ -653,6 +654,113 @@ gnome_online_accounts_config_oauth2 (EGnomeOnlineAccounts *extension,
+ 		gnome_online_accounts_get_oauth2_mechanism (goa_object));
  }
  
 +static gchar *
@@ -886,7 +886,7 @@ index 073e562..9f9c3d9 100644
  static void
  gnome_online_accounts_config_collection (EGnomeOnlineAccounts *extension,
                                           ESource *source,
-@@ -677,6 +785,8 @@ gnome_online_accounts_config_collection (EGnomeOnlineAccounts *extension,
+@@ -698,6 +806,8 @@ gnome_online_accounts_config_collection (EGnomeOnlineAccounts *extension,
  			G_BINDING_SYNC_CREATE);
  	}
  
@@ -895,7 +895,7 @@ index 073e562..9f9c3d9 100644
  	extension_name = E_SOURCE_EXTENSION_COLLECTION;
  	source_extension = e_source_get_extension (source, extension_name);
  
-@@ -1735,6 +1845,8 @@ gnome_online_accounts_get_access_token_sync (EOAuth2Support *support,
+@@ -1756,6 +1866,8 @@ gnome_online_accounts_get_access_token_sync (EOAuth2Support *support,
  	GoaObject *goa_object;
  	GoaAccount *goa_account;
  	GoaOAuth2Based *goa_oauth2_based;
@@ -904,7 +904,7 @@ index 073e562..9f9c3d9 100644
  	gboolean success;
  	GError *local_error = NULL;
  
-@@ -1778,6 +1890,22 @@ gnome_online_accounts_get_access_token_sync (EOAuth2Support *support,
+@@ -1799,6 +1911,22 @@ gnome_online_accounts_get_access_token_sync (EOAuth2Support *support,
  		return FALSE;
  	}
  
