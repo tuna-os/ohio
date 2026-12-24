@@ -133,9 +133,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"\+  libgoa_backend_sources \+= files\('goamailoauth\.c', 'goamailoauthprovider\.c'\)\n"
             r"\+endif$",
         )
-        element = ELEMENT.read_text()
-        self.assertIn("# - 0013 ", element)
-        self.assertNotIn("-Dmail_oauth", element)
+        self.assertIn("# - 0013 ", ELEMENT.read_text())
 
     def test_the_mail_oauth_provider_has_calendar_and_contacts_but_is_off(self) -> None:
         # CalDAV and CardDAV for the same provider (#365), still not shipped.
@@ -147,9 +145,64 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         for test in ("src/goabackend/test-mail-oauth.c", "src/daemon/test-mail-oauth-daemon.py"):
             self.assertIn(f"+++ b/{test}\n", patch)
         self.assertNotIn("+++ b/meson_options.txt\n", patch)
-        element = ELEMENT.read_text()
-        self.assertIn("# - 0015 ", element)
-        self.assertNotIn("mail_oauth=", element)
+        self.assertIn("# - 0015 ", ELEMENT.read_text())
+
+    def test_the_mail_oauth_client_registers_as_tuna_accounts(self) -> None:
+        # The sign-in page shows the client name (#387).
+        patch = next(PATCHES.glob("0016-*.patch")).read_text()
+        self.assertIn('+#define GOA_MAIL_OAUTH_CLIENT_NAME "Tuna Accounts"\n', patch)
+        self.assertIn('+  add_string (builder, "client_name", GOA_MAIL_OAUTH_CLIENT_NAME);\n', patch)
+        self.assertIn(
+            '+  g_assert_cmpstr (json_object_get_string_member (request, "client_name"), ==, "Tuna Accounts");\n',
+            patch,
+        )
+        # Nothing else: the Matrix client keeps its name.
+        self.assertEqual(
+            re.findall(r"(?m)^\+\+\+ b/(.+)$", patch),
+            [f"src/goabackend/{name}" for name in ("goamailoauth.c", "goamailoauth.h", "test-mail-oauth.c")],
+        )
+        self.assertIn("# - 0016 ", ELEMENT.read_text())
+
+    def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
+        # Published images have no OAuth mail provider; the live check of the
+        # sign-in needs one (#387).
+        variables = ELEMENT.read_text().split("\nvariables:\n")[1].split("\nconfig:\n")[0]
+        settings = [line for line in variables.splitlines() if not line.lstrip().startswith("#")]
+        self.assertEqual(
+            "\n".join(settings).rstrip(),
+            "  meson-local: >-\n"
+            "    -Dkerberos=true\n"
+            "  (?):\n"
+            "  - goa_mail_oauth == true:\n"
+            "      meson-local: >-\n"
+            "        -Dkerberos=true -Dmail_oauth=true",
+        )
+        self.assertEqual(ELEMENT.read_text().count("-Dmail_oauth"), 1)
+        project = (ROOT / "project.conf").read_text()
+        self.assertRegex(
+            project,
+            r"(?m)^  goa_mail_oauth:\n    type: bool\n    description: .*not for published images.*\n"
+            r"    default: false$",
+        )
+        # Neither CI nor a recipe sets it.
+        callers = [ROOT / "Justfile", ROOT / "iso.justfile"]
+        callers += [path for path in (ROOT / ".github").rglob("*") if path.is_file()]
+        self.assertGreater(len(callers), 2)
+        for path in callers:
+            self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
+
+    def test_the_test_scripts_read_the_images_options_only(self) -> None:
+        # Not those of the goa_mail_oauth branch, or the check that the image
+        # has no OAuth mail provider would test the wrong build.
+        for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
+            script = (ROOT / "scripts" / name).read_text()
+            command = re.search(r"(?m)^mapfile -t options < <\((sed .*)\)$", script)
+            self.assertIsNotNone(command, name)
+            result = subprocess.run(
+                ["bash", "-c", f'element=$1; {command[1]}', "bash", str(ELEMENT)],
+                text=True, capture_output=True, check=True,
+            )
+            self.assertEqual(result.stdout, "-Dkerberos=true\n", name)
 
     def test_sandboxed_apps_get_credentials_by_grant_only(self) -> None:
         # The caller filter (#361). Its own tests cover what it decides; this
