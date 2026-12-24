@@ -17,7 +17,8 @@
 #     xdg-terminals.list, and xdg-terminal-exec resolves to it.
 # It also screendumps the desktop, before any window opens, to
 # <out_dir>/desktop-wallpaper.png, and writes its log to
-# <out_dir>/branding-proof.log.
+# <out_dir>/branding-proof.log. A failure also names the failed checks in a
+# GitHub annotation.
 #
 # OHIO_BRANDING_PROOF=optional skips the assertions, with a warning, when the
 # installed payload predates Ohio's branding (a pull request installs
@@ -52,11 +53,13 @@ if ! "${SSH[@]}" test -r /usr/share/tunaos/sibling-branding.env; then
         exit 0
     fi
     echo "OHIO_BRANDING_FAIL reason=no-sibling-branding (/usr/share/tunaos/sibling-branding.env)" | tee "$LOG" >&2
+    echo "::error::branding proof failed: no-sibling-branding"
     exit 1
 fi
 
 # The checks run on the guest, as the session's user, so they read the same
-# dconf databases and PATH the session does.
+# dconf databases and PATH the session does. Only verify-sibling-branding runs
+# as root.
 # shellcheck disable=SC2016 # expanded by the guest shell
 "${SSH[@]}" 'bash -s' >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
@@ -136,13 +139,23 @@ if grep -qi 'projectbluefin' /usr/lib/os-release; then fail "os-release names pr
 
 # The image's own branding contract against tunaos.toml (verify-sibling-branding,
 # which tunaos-sibling-branding.service also runs at boot). As root, like that
-# service: systemd mounts the ESP for root only, and the check fails when the
-# ESP is mounted and no boot entry is readable.
-if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
+# service: systemd mounts the ESP for root only, so the session's user cannot
+# read the boot loader entries, and the check fails when the ESP is mounted and
+# no entry is readable. </dev/null keeps sudo from reading the rest of this
+# script.
+if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding </dev/null 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
 else printf '%s\n' "$verdict" | sed 's/^/    | /'; fail "$(printf '%s\n' "$verdict" | tail -1)"; fi
 
 if [ "$fails" -eq 0 ]; then echo "OHIO_BRANDING_OK wallpaper=$WALLPAPER accent=${SIBLING_GNOME_ACCENT} terminal=org.tunaos.blueshell.desktop"
 else echo "OHIO_BRANDING_FAIL failures=$fails"; exit 1; fi
 GUEST
 cat "$LOG"
+if [ "$status" != 0 ]; then
+    # Quoted command output is prefixed with "|", so it never matches.
+    fails=$(awk 'sub(/^ *FAIL:/, "FAIL:") { sub(/\r$/, ""); out = out sep $0; sep = "; " } END { print out }' "$LOG")
+    fails=${fails:0:600}
+    fails=${fails:-no FAIL line, see branding-proof.log}
+    # GitHub decodes %XX in annotations.
+    echo "::error::branding proof failed: ${fails//%/%25}"
+fi
 exit "$status"
