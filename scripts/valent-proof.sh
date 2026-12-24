@@ -95,17 +95,24 @@ set -e
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 gsettings get org.tuna.shell.extensions enabled-extensions | grep -q org.tuna.extensions.Valent ||
     { echo "::error::Valent's extension is not enabled by default"; exit 1; }
+# Parse the reply, never grep it: gdbus prints GVariant text, whose quoting
+# depends on the strings in it, and List's entries hold nested objects.
+valent_state() {
+    python3 -I -c '
+import ast, json, sys
+rows = json.loads(ast.literal_eval(sys.stdin.read().strip())[0])
+row = next(r for r in rows if r.get("id") == "org.tuna.extensions.Valent")
+print("state={} error={}".format(row.get("state"), row.get("error")))
+' 2>/dev/null
+}
 for _ in $(seq 1 30); do
-    list=$(gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
-        --method org.tuna.Shell.Extensions.List 2>/dev/null || true)
-    # An apostrophe anywhere in the reply makes gdbus double-quote it and
-    # escape every inner quote.
-    list=${list//\\\"/\"}
-    printf '%s' "$list" | grep -q '"id":"org.tuna.extensions.Valent"[^}]*"state":"running"' && break
+    state=$(gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.List 2>/dev/null | valent_state || true)
+    [[ $state == "state=running "* ]] && break
     sleep 2
 done
-printf '%s' "$list" | grep -q '"id":"org.tuna.extensions.Valent"[^}]*"state":"running"' ||
-    { echo "::error::the shell is not running Valent's extension: $list"; exit 1; }
+[[ $state == "state=running "* ]] ||
+    { echo "::error::the shell is not running Valent's extension: ${state:-no Valent entry in the Extensions list}"; exit 1; }
 # Start Valent as the tile would, and see it come up on the bus.
 gdbus call --session --dest org.tunaos.valent --object-path /org/tunaos/valent \
     --method org.freedesktop.Application.Activate '{}' >/dev/null ||

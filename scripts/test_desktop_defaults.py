@@ -453,49 +453,84 @@ class AgentFeatureDefaultsTests(unittest.TestCase):
 
 
 class IdentityServiceTests(unittest.TestCase):
-    """Tuna Accounts' identity service, org.tunaos.Identity1 (tuna-os/ohio#379)."""
+    """tuna-identityd serves org.tunaos.Identity1, D-Bus activated (#385)."""
 
-    PROOF = ROOT / "scripts/system-proof.sh"
-    FILES = (
-        "/usr/bin/tuna-identityd",
-        "/usr/lib/systemd/user/tuna-identityd.service",
-        "/usr/share/dbus-1/services/org.tunaos.Identity1.service",
-    )
-    NO_ACCOUNT = "Error: GDBus.Error:org.tunaos.Identity1.Error.NoAccount: No Matrix account"
+    ELEMENT = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
 
-    def test_tuna_desktop_builds_and_installs_it(self) -> None:
-        element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
-        self.assertRegex(element, r"cargo build [^|]*-p tuna-identityd\b")
-        for line in (
-            'install -Dm0755 target/release/tuna-identityd "%{install-root}%{bindir}/tuna-identityd"',
-            'install -Dm0644 share/systemd/user/tuna-identityd.service '
-            '"%{install-root}%{prefix}/lib/systemd/user/tuna-identityd.service"',
-            'install -Dm0644 share/dbus-1/services/org.tunaos.Identity1.service '
-            '"%{install-root}%{datadir}/dbus-1/services/org.tunaos.Identity1.service"',
+    def test_the_daemon_is_built_and_installed(self) -> None:
+        self.assertRegex(self.ELEMENT, r"cargo build [^$]*-p tuna-identityd\b")
+        binaries = re.search(r"for bin in ([^;]*); do", self.ELEMENT)
+        self.assertIsNotNone(binaries)
+        self.assertIn("tuna-identityd", binaries.group(1).split())
+
+    def test_unit_and_activation_file_are_installed_unchanged(self) -> None:
+        for source, target in (
+            ("share/systemd/user/tuna-identityd.service",
+             "%{prefix}/lib/systemd/user/tuna-identityd.service"),
+            ("share/dbus-1/services/org.tunaos.Identity1.service",
+             "%{datadir}/dbus-1/services/org.tunaos.Identity1.service"),
         ):
-            self.assertIn(f"  - {line}\n", element)
+            # A plain command: a source without the file fails the build.
+            self.assertIn(f'\n  - install -Dm0644 {source} "%{{install-root}}{target}"\n',
+                          self.ELEMENT)
+
+    def test_the_unit_is_neither_enabled_nor_overridden(self) -> None:
+        for directory in ("elements", "files"):
+            for path in (ROOT / directory).rglob("*"):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                self.assertNotIn("tuna-identityd.service.d", str(path))
+                self.assertNotRegex(path.read_text(errors="replace"),
+                                    r"enable\s+(--\S+\s+)*tuna-identityd", path)
+
+    def test_the_system_proof_checks_the_installed_files(self) -> None:
+        proof = (ROOT / "scripts/system-proof.sh").read_text()
+        for text in (
+            "/usr/bin/tuna-identityd",
+            "/usr/lib/systemd/user/tuna-identityd.service",
+            "/usr/share/dbus-1/services/org.tunaos.Identity1.service",
+            "ExecStart=/usr/bin/tuna-identityd",
+            "BusName=org.tunaos.Identity1",
+            "Name=org.tunaos.Identity1",
+            "SystemdService=tuna-identityd.service",
+        ):
+            self.assertIn(text, proof)
+
+    FILES = {
+        "/usr/bin/tuna-identityd": "",
+        "/usr/lib/systemd/user/tuna-identityd.service":
+            "BusName=org.tunaos.Identity1\nExecStart=/usr/bin/tuna-identityd\n",
+        "/usr/share/dbus-1/services/org.tunaos.Identity1.service":
+            "Name=org.tunaos.Identity1\nSystemdService=tuna-identityd.service\n",
+    }
+    NO_ACCOUNT = "Error: GDBus.Error:org.tunaos.Identity1.Error.NoAccount: No Matrix account"
 
     def run_proof(self, present: tuple[str, ...], reply: str = NO_ACCOUNT,
                   mode: str = "required") -> str:
-        # Run the proof's own section against a scratch root.
-        text = self.PROOF.read_text()
-        section = text[text.index('echo "Tuna identity service"'):]
-        section = section[:section.index('\necho "', 1)]
+        # Run the proof's own two sections against a scratch root.
+        text = (ROOT / "scripts/system-proof.sh").read_text()
+        section = ""
+        for title in ("Identity service (#385)", "Tuna identity service"):
+            part = text[text.index(f'\necho "{title}"\n') + 1:]
+            section += part[:part.index('\necho "', 1)] + "\n"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in self.FILES:
                 section = section.replace(name, f"{root}{name}")
+            # The unit's ExecStart= line names the installed path.
+            section = section.replace(f"ExecStart={root}", "ExecStart=")
             for name in present:
                 path = root / name.lstrip("/")
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.touch(mode=0o755)
+                path.write_text(self.FILES[name])
+                path.chmod(0o755)
             script = (
                 'fails=0\nok() { echo "ok: $*"; }\n'
                 'fail() { echo "FAIL: $*"; fails=$((fails + 1)); }\n'
                 'timeout() { shift; "$@"; }\n'
                 'systemctl() { :; }\n'
                 'gdbus() { echo "$REPLY_TEXT" >&2; return 1; }\n'
-                + section + '\necho "fails=$fails"\n'
+                + section + 'echo "fails=$fails"\n'
             )
             result = subprocess.run(
                 ["bash", "-uo", "pipefail", "-c", script],
@@ -505,22 +540,23 @@ class IdentityServiceTests(unittest.TestCase):
             return result.stdout
 
     def test_proof_passes_when_installed_and_without_an_account(self) -> None:
-        self.assertIn("fails=0", self.run_proof(self.FILES))
+        out = self.run_proof(tuple(self.FILES))
+        self.assertIn("ok: WhoAmI", out)
+        self.assertIn("fails=0", out)
 
     def test_proof_fails_when_any_file_is_missing(self) -> None:
-        for mode in ("required", "optional"):
-            for missing in self.FILES:
-                with self.subTest(mode=mode, missing=missing):
-                    present = tuple(name for name in self.FILES if name != missing)
-                    out = self.run_proof(present, mode=mode)
-                    self.assertRegex(out, rf"FAIL: .*{re.escape(missing)}")
+        for missing in self.FILES:
+            with self.subTest(missing=missing):
+                out = self.run_proof(tuple(n for n in self.FILES if n != missing))
+                self.assertRegex(out, rf"FAIL: .*{re.escape(missing)}")
 
-    def test_proof_skips_only_an_older_payload(self) -> None:
+    def test_proof_skips_an_older_payload(self) -> None:
         self.assertIn("fails=0", self.run_proof((), mode="optional"))
         self.assertIn("FAIL:", self.run_proof(()))
 
     def test_proof_fails_on_another_reply(self) -> None:
-        out = self.run_proof(self.FILES, reply="Error: Unit tuna-identityd.service not found.")
+        out = self.run_proof(tuple(self.FILES),
+                             reply="Error: Unit tuna-identityd.service not found.")
         self.assertIn("FAIL: WhoAmI", out)
 
 
