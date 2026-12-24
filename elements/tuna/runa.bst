@@ -23,11 +23,11 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: claude/upbeat-dirac-m6jn8d
-  ref: cf1b56902ba10dbf68dc16a41088db22c1d1184e
+  ref: bda0d3080d13e832d7f185b70a4b835256a124e0
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   directory: runa/.deps/rune-adwaita
-  ref: b9897f4ce5c4275d4606f10539598616935e9a83
+  ref: 373d8276ac1349c71d9e0c5ea3ee3091b91d1608
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: runa/.deps/rune
