@@ -29,6 +29,11 @@ class TestsuiteWorkflowTest(unittest.TestCase):
         # common skips every scenario on an image name it does not know.
         self.assertEqual(self.inputs["suites"], "lifecycle")
 
+    def test_excludes_only_the_updater_timer_scenario(self):
+        # The pinned testsuite masks uupd.timer on composefs images and counts
+        # only bootc/ostree timers. No other scenario may be filtered out.
+        self.assertEqual(self.inputs.get("extra-tags"), "'~autoupdate'")
+
 
 if __name__ == "__main__":
     unittest.main()

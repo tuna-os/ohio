@@ -154,7 +154,7 @@ validate:
     python3 -m unittest scripts.test_luks_unlock
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow
     python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
-    python3 -m unittest scripts.test_nsswitch_sss scripts.test_sssd_build
+    python3 -m unittest scripts.test_nsswitch_sss scripts.test_mdns scripts.test_sssd_build
     python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate

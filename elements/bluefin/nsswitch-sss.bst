@@ -3,8 +3,15 @@ kind: manual
 # /etc/nsswitch.conf with `sss` added to passwd, group and shadow (#116), so
 # SSSD directory users resolve through NSS.
 #
-# The base is systemd's factory nsswitch.conf; only passwd, group and shadow
-# gain `sss` after `files`, as in Fedora's authselect sssd profile. Local users
+# The hosts line gains nss-mdns before `resolve`: systemd-resolved's mDNS is off
+# (network.bst), and `resolve [!UNAVAIL=return]` would end a .local lookup
+# before avahi is asked. With no avahi running, nss-mdns returns UNAVAIL and the
+# lookup continues. `[NOTFOUND=return]` ends the lookup for a .local name avahi
+# does not know, so `files` (/etc/hosts) and `myhostname` move ahead of it; in
+# the factory line they follow `resolve`, which answers from both itself.
+#
+# The base is systemd's factory nsswitch.conf; passwd, group and shadow gain
+# `sss` after `files`, as in Fedora's authselect sssd profile. Local users
 # are unaffected: with no sssd running, the sss module returns UNAVAIL and NSS
 # moves on.
 #
@@ -32,6 +39,7 @@ build-depends:
 
 depends:
 - freedesktop-sdk.bst:bootstrap/glibc.bst
+- gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/nss-mdns.bst
 
 variables:
   strip-binaries: ""
@@ -44,6 +52,8 @@ config:
     install -Dm644 "$src" "%{install-root}%{sysconfdir}/nsswitch.conf"
     sed -i -E '/^(passwd|group|shadow):/ { /(^|[[:space:]])sss([[:space:]]|$)/! s/(^[a-z]+:[[:space:]]*files)/\1 sss/ }' \
       "%{install-root}%{sysconfdir}/nsswitch.conf"
+    sed -i -E '/^hosts:/ s/[[:space:]]resolve \[!UNAVAIL=return\] files myhostname([[:space:]]|$)/ files myhostname mdns4_minimal [NOTFOUND=return] resolve [!UNAVAIL=return]\1/' \
+      "%{install-root}%{sysconfdir}/nsswitch.conf"
     for db in passwd group shadow; do
       grep -Eq "^$db:[[:space:]]*files sss" "%{install-root}%{sysconfdir}/nsswitch.conf" || {
         echo "nsswitch.conf: $db lacks 'files sss'; generated file:" >&2
@@ -51,3 +61,8 @@ config:
         exit 1
       }
     done
+    grep -Eq '^hosts:.* files myhostname mdns4_minimal \[NOTFOUND=return\] resolve ' "%{install-root}%{sysconfdir}/nsswitch.conf" || {
+      echo "nsswitch.conf: hosts lacks 'files myhostname mdns4_minimal [NOTFOUND=return] resolve'; generated file:" >&2
+      cat "%{install-root}%{sysconfdir}/nsswitch.conf" >&2
+      exit 1
+    }

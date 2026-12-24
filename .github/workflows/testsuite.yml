@@ -15,8 +15,18 @@ name: Testsuite (nightly, advisory)
 # fallback to be Tuna (#249) and a tuna-desktop that creates `wayland-0`.
 # Images from before #249, such as the :stable built from b7ef00fe, lack it.
 #
-# Expected to fail on Ohio until the testsuite changes: "Bluefin version is
-# tracked in os-release", which accepts only a Fedora or Bluefin identity.
+# Expected result: the run is red, with exactly one failed scenario, until the
+# testsuite changes: "Bluefin version is tracked in os-release", which accepts
+# only a Fedora or Bluefin identity. It stays in because its tags are the same
+# as those of "bootc status shows image reference format is valid", so no tag
+# filter can drop it alone.
+#
+# Excluded by tag (`extra-tags`):
+#   @autoupdate - "Auto-update timer is present and not masked". It counts only
+#       timers named bootc or ostree. Ohio updates through uupd.timer, which the
+#       testsuite itself masks on composefs images; bootc's own timer never runs
+#       there. Remove the exclusion when the pinned testsuite checks that
+#       uupd.timer is shipped enabled, in a way that holds with that mask.
 #
 # Left out:
 #   common - it recognises image families by image name (bluefin, bazzite,
@@ -71,4 +81,5 @@ jobs:
       # exact candidate rather than whatever :testing points at by now.
       target-image: ${{ github.event_name == 'workflow_dispatch' && inputs.image || format('ghcr.io/tuna-os/ohio:{0}', github.event.workflow_run.head_sha) }}
       suites: lifecycle
+      extra-tags: '~autoupdate'
       test_ref: 060e3fa6830822cb2127d3cae97ea82a62bf991a

@@ -25,3 +25,13 @@ config:
     127.0.0.1   localhost
     ::1         localhost
     EOF
+
+  - |
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/resolved.conf.d/ohio-mdns.conf"
+    cat > "%{install-root}%{indep-libdir}/systemd/resolved.conf.d/ohio-mdns.conf" <<'EOF'
+    # avahi-daemon is the only mDNS stack: two on port 5353 make printer and
+    # service discovery unreliable. nss-mdns resolves .local names through
+    # avahi (hosts line in /etc/nsswitch.conf, bluefin/nsswitch-sss.bst).
+    [Resolve]
+    MulticastDNS=no
+    EOF
