@@ -46,14 +46,20 @@ echo "monitor $verb $path" >>"$FAKE_DIR/calls"
 ''',
     "convert": 'for out; do :; done; : >"$out"\n',
     # The terminal shows from screendump number FAKE_SHOWN_AT on.
+    # FAKE_DISPLAY=idle: off unless a key came right before the screendump;
+    # FAKE_DISPLAY=off: no key brings it back.
     "tesseract": r'''
-if [ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ]; then
-    echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH"
-else
-    echo "Display output is not active."
-fi
+lit=1
+case "$FAKE_DISPLAY" in
+    idle) tail -n 2 "$FAKE_DIR/calls" | grep -qx "monitor sendkey ctrl" || lit=0 ;;
+    off) lit=0 ;;
+esac
+[ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
+[ "$lit" = 1 ] && echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH" || echo "Display output is not active."
 ''',
-    "sudo": 'exec "$@"\n',
+    "loginctl": 'echo "LockedHint=no"\n',
+    "coredumpctl": 'echo "no coredumps"\n',
+    "sudo": '[ "$1" != -n ] || shift\nexec "$@"\n',
     "journalctl": 'echo "preinstall journal"\n',
     "pgrep": "exit 1\n",
     "sleep": "exit 0\n",
@@ -61,7 +67,8 @@ fi
 
 
 class DesktopFastfetchProof(unittest.TestCase):
-    def run_proof(self, declared="1", ready_after=0, running=APP, branding=0, shown_at=1):
+    def run_proof(self, declared="1", ready_after=0, running=APP, branding=0,
+                  display="on", shown_at=1):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             bindir = root / "bin"
@@ -77,7 +84,7 @@ class DesktopFastfetchProof(unittest.TestCase):
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
                        FAKE_DECLARED=declared, FAKE_READY_AFTER=str(ready_after),
-                       FAKE_RUNNING=running, FAKE_SHOWN_AT=str(shown_at))
+                       FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at))
             result = subprocess.run(
                 ["bash", str(root / "desktop-fastfetch-proof.sh"), "22", str(root / "monitor"),
                  "u", "p", str(root / "out.png")],
@@ -103,15 +110,29 @@ class DesktopFastfetchProof(unittest.TestCase):
         r = self.run_proof(ready_after=3)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("xdg-terminal-exec", self.launch)
-        # One for each wait, and one before the screendump.
-        self.assertEqual(self.calls.count("monitor sendkey ctrl"), 4)
+        launched = self.calls.index("flatpak ps --columns=application")
+        self.assertGreaterEqual(self.calls[:launched].count("monitor sendkey ctrl"), 3)
 
     def test_every_screendump_follows_a_key_press_that_keeps_the_display_on(self):
         r = self.run_proof(shown_at=3)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("read back from the desktop (attempt 3)", r.stdout)
         verbs = [c.split()[1] for c in self.calls if c.startswith("monitor ")]
-        self.assertEqual(verbs, ["sendkey", "screendump"] * 3)
+        dumps = [i for i, v in enumerate(verbs) if v == "screendump"]
+        self.assertEqual(len(dumps), 3)
+        self.assertEqual([verbs[i - 1] for i in dumps], ["sendkey"] * 3)
+
+    def test_wakes_an_idle_display_before_each_screendump(self):
+        r = self.run_proof(display="idle")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("fastfetch read back from the desktop (attempt 1)", r.stdout)
+
+    def test_display_that_stays_off_fails_with_the_session_state(self):
+        r = self.run_proof(display="off")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("fastfetch output was not visible", r.stderr)
+        self.assertIn("LockedHint=no", r.stderr)
+        self.assertIn("no coredumps", r.stderr)
 
     def test_preinstall_that_never_finishes_fails_and_still_takes_the_screenshot(self):
         r = self.run_proof(ready_after=10**6)
@@ -133,7 +154,7 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("::warning::the installed payload has no Blueshell", r.stdout)
         self.assertIn("/var/tmp/vte_term.py", self.launch)
-        self.assertEqual(self.calls.count("monitor sendkey ctrl"), 1)  # the screendump's
+        self.assertFalse([c for c in self.calls if c.startswith("flatpak info")])
 
     def test_branding_failure_still_fails_at_the_end(self):
         r = self.run_proof(branding=1)
