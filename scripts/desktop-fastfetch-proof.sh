@@ -101,6 +101,10 @@ GUEST
 sleep 15
 for attempt in $(seq 1 24); do
     rm -f "${WORK}/shot.ppm"
+    # These attempts outlast the session's idle delay: without input the
+    # display goes off and QEMU dumps "Display output is not active."
+    monitor "sendkey ctrl"
+    sleep 1
     monitor "screendump ${WORK}/shot.ppm"
     sleep 2
     # In CI QEMU runs under sudo, so the dump belongs to root.
