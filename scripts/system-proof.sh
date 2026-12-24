@@ -14,6 +14,8 @@
 #     authenticates (scripts/pam-auth-check.py runs that stack);
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
+#   - the session's shell is Runa, not the GTK shell that takes over when
+#     Runa can't start, and the compositor speaks its protocol;
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
@@ -92,7 +94,7 @@ else
 fi
 agent=""
 for _ in $(seq 1 12); do
-    agent=$(journal | grep 'tuna-shell-gtk: location agent \(not \)\?registered' | tail -1)
+    agent=$(journal | grep '\(tuna-shell-gtk\|runa-tuna\): location agent \(not \)\?registered' | tail -1)
     [ -n "$agent" ] && break
     sleep 5
 done
@@ -306,6 +308,29 @@ for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwait
     if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
 done
 
+echo "Shell"
+# Ohio's session runs Runa (elements/tuna/runa.bst). The GTK shell in its
+# place means that Runa could not start here.
+if [ ! -x /usr/bin/runa-tuna ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates Runa"
+    else
+        fail "runa-tuna is not installed"
+    fi
+elif pgrep -u "$(id -u)" -x runa-tuna >/dev/null; then
+    ok "the session's shell is runa-tuna"
+    # Runa is pinned and the compositor is not: a compositor with a newer
+    # protocol refuses it, and it goes on without menus or a lock screen.
+    refused=$(journal --grep 'runa-tuna: control handshake failed' | tail -1 || true)
+    if [ -n "$refused" ]; then
+        fail "the compositor refuses Runa: $refused"
+    else
+        ok "the compositor takes Runa"
+    fi
+else
+    fail "the session's shell is not runa-tuna: $(journal --grep 'runa-tuna: ' | tail -3 | tr '\n' ' ')"
+fi
+
 echo "Tuna dock"
 # Ohio ships Tuna's built-in Dash to Dock on (files/dconf/09-tuna-dock), as
 # Dakota ships the extension: a fresh account's session shows it.
@@ -324,7 +349,7 @@ else
     # The shell logs each time the dock shows or hides.
     shown=""
     for _ in $(seq 1 30); do
-        shown=$(journal --grep 'tuna-shell-gtk: dock shown' | tail -1 || true)
+        shown=$(journal --grep '(tuna-shell-gtk|runa-tuna): dock shown' | tail -1 || true)
         [ -n "$shown" ] && break
         sleep 2
     done
@@ -346,14 +371,14 @@ else
     if [ "$got" = true ]; then ok "org.tuna.shell.blur enabled = true from the distro database"; else fail "org.tuna.shell.blur enabled = $got"; fi
     blurred=""
     for _ in $(seq 1 30); do
-        blurred=$(journal --grep 'tuna-shell-gtk: shell blur: panel true' | tail -1 || true)
+        blurred=$(journal --grep '(tuna-shell-gtk|runa-tuna): shell blur: panel true' | tail -1 || true)
         [ -n "$blurred" ] && break
         sleep 2
     done
     if [ -n "$blurred" ]; then
         ok "the session blurs behind the bar ($blurred)"
     else
-        fail "the session never blurred the bar: $(journal --grep 'tuna-shell-gtk: shell blur' | tail -2 | tr '\n' ' ')"
+        fail "the session never blurred the bar: $(journal --grep '(tuna-shell-gtk|runa-tuna): shell blur' | tail -2 | tr '\n' ' ')"
     fi
 fi
 

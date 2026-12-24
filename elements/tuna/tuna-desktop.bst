@@ -2856,7 +2856,8 @@ config:
     for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
       install -Dm0755 "target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
-  - install -Dm0644 share/wayland-sessions/tuna.desktop "%{install-root}%{datadir}/wayland-sessions/tuna.desktop"
+  # The session file, tuna.desktop, is tuna/runa.bst's: Ohio's only session
+  # runs Runa. The GTK shell built here takes over where Runa can't start.
   - install -Dm0644 share/systemd/user/tuna-session.target "%{install-root}%{prefix}/lib/systemd/user/tuna-session.target"
   - install -Dm0644 share/systemd/user/tuna-greeter.service "%{install-root}%{prefix}/lib/systemd/user/tuna-greeter.service"
   # Tuna Accounts' identity service: D-Bus activation starts it through its

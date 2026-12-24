@@ -1,11 +1,10 @@
-# Runa Tuna (tuna-desktop's runa/ on its branch): Tuna Desktop with its shell
-# and settings drawn by Rune instead of GTK. Experimental and opt-in: it adds
-# "Runa Tuna (experimental)" to the login screen's sessions and Tuna Settings
-# to that session. Tuna Desktop's own session stays the default, and nothing
-# in it changes. Compositor, session and services are tuna/tuna-desktop.bst's.
+# Runa (tuna-desktop's runa/ on its branch): the shell and settings of Ohio's
+# session, drawn by Rune instead of GTK. Compositor, session and services are
+# tuna/tuna-desktop.bst's.
 #
-# Its lock screen and password dialogs have not had a security review
-# (tuna-os/tuna-desktop#2642, #2643 and #2671).
+# It installs the session file, tuna.desktop, in the place of the GTK shell's.
+# The session keeps its id, so accounts, GDM's FallbackSession, automatic
+# logins and the live ISO that name "tuna" need no change.
 #
 # Without a working Vulkan driver, or after three failed starts, runa-tuna
 # starts tuna-shell-gtk in its place.
@@ -15,8 +14,8 @@
 # those two refs and run `just bst source track tuna/runa.bst`, which takes
 # the branch's head and makes the crate list from runa/Cargo.lock.
 #
-# Drop the element when the experiment ends, or when Runa is part of
-# tuna-desktop's main and tuna/tuna-desktop.bst can build it.
+# Drop the element when Runa is part of tuna-desktop's main and
+# tuna/tuna-desktop.bst can build it.
 
 kind: manual
 
@@ -24,11 +23,11 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: claude/upbeat-dirac-m6jn8d
-  ref: ddbb0decb2ff2b1db15f05bb1c06ce14e416a13d
+  ref: cf1b56902ba10dbf68dc16a41088db22c1d1184e
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   directory: runa/.deps/rune-adwaita
-  ref: 5050f8d7215e52e83a8bb200d7c201e07644884c
+  ref: b9897f4ce5c4275d4606f10539598616935e9a83
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: runa/.deps/rune
@@ -322,6 +321,10 @@ sources:
     version: 0.22.11
     sha: c9c4cbf1972a07741ae5ce9b23a582a90efc69745fc713f8b037b8d962f604da
   - kind: registry
+    name: glib-build-tools
+    version: 0.22.8
+    sha: f9871f38b67853c358b8190f77b9f878eb27d933a950f1045b244c4559a9f5f0
+  - kind: registry
     name: glib-macros
     version: 0.21.5
     sha: cf59b675301228a696fe01c3073974643365080a76cc3ed5bc2cbc466ad87f17
@@ -353,6 +356,10 @@ sources:
     name: gobject-sys
     version: 0.22.9
     sha: 07595c9ba696bd9819cb6a8df39f08078f3dd679508fe052dd558492c2053834
+  - kind: registry
+    name: gweather-sys
+    version: 4.8.0
+    sha: 5bd48d8a64d00703dc2a77efb2284c07192a1345d0162e0bc15488b55d577f0e
   - kind: registry
     name: hash32
     version: 0.2.1
@@ -481,6 +488,10 @@ sources:
     name: libc
     version: 0.2.192
     sha: 8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308
+  - kind: registry
+    name: libgweather
+    version: 4.8.0
+    sha: 18dd39da07edc7e068f1b02da95d5813030343cfd94ae1f132d25695ba8e6c9f
   - kind: registry
     name: linux-raw-sys
     version: 0.12.1
@@ -977,7 +988,6 @@ sources:
     name: zruntime
     version: 0.2.5
     sha: 48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23
-
 build-depends:
 - freedesktop-sdk.bst:components/rust.bst
 - freedesktop-sdk.bst:components/llvm.bst
@@ -987,6 +997,7 @@ build-depends:
 
 depends:
 - tuna/tuna-desktop.bst
+- gnome-build-meta.bst:core-deps/libgweather.bst
 - freedesktop-sdk.bst:components/libxkbcommon.bst
 - freedesktop-sdk.bst:components/wayland.bst
 - freedesktop-sdk.bst:components/fontconfig.bst
@@ -996,11 +1007,13 @@ config:
   build-commands:
   - |
     # As runa/setup does with a network: the revisions have to match, and
-    # Rune needs the patch that lets a panel open popup menus.
+    # Rune gets rune-adwaita's patches, in the order of their names.
     cd runa
     rune=$(sed -n 's/^rune = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
     grep -q "anomalyco/rune\", rev = \"$rune\"" .deps/rune-adwaita/Cargo.toml
-    patch -d .deps/rune -p1 < .deps/rune-adwaita/patches/rune-layer-popups.patch
+    for patch in .deps/rune-adwaita/patches/rune-*.patch; do
+      patch -d .deps/rune -p1 < "$patch"
+    done
     cargo build --offline --frozen --release
 
   install-commands:
@@ -1008,9 +1021,9 @@ config:
     for bin in runa-tuna tuna-settings; do
       install -Dm0755 "runa/target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
-  - install -Dm0644 runa/data/runa.desktop "%{install-root}%{datadir}/wayland-sessions/runa.desktop"
+  - install -Dm0644 runa/data/tuna.desktop "%{install-root}%{datadir}/wayland-sessions/tuna.desktop"
   - |
-    # Only in Runa's session; the default one keeps GNOME Settings alone.
+    # Quick settings open it. GNOME Settings stays, for the pages it lacks.
     settings=runa/.deps/rune-adwaita/apps/tuna-settings
     install -Dm0644 $settings/data/org.tunaos.Settings.desktop \
       "%{install-root}%{datadir}/applications/org.tunaos.Settings.desktop"

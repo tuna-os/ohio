@@ -10,7 +10,7 @@ depends:
   # Shell extensions have no shell to run in.
   - tuna/tuna-desktop.bst
   - tuna/greeter.bst
-  # Tuna Desktop on Rune: an extra, experimental session to pick at login.
+  # The session itself: Tuna Desktop's shell and settings on Rune.
   - tuna/runa.bst
   # Spiel speech synthesis: libspiel, the eSpeak NG and Piper speech
   # providers and the default Piper voice (docs/speech.md).
