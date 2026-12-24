@@ -69,3 +69,10 @@ with its own initramfs generator has to install the same files itself.
 Nothing here has booted on a Mac. CI builds the parts on arm64 and checks the
 initramfs contents; it does not test hardware, Stage 2, the firmware handoff, or
 the GPU driver.
+
+## Full image
+
+`.github/workflows/aurora-image.yml` builds the whole image on arm64 and runs
+`scripts/check-aurora-image.py` on it (kernel, Mesa driver, boot chain,
+firmware handoff, initramfs). It publishes no image; it saves BuildStream
+artifacts to GHCR so that a re-run resumes.

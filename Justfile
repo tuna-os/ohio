@@ -168,6 +168,7 @@ validate:
     python3 -m unittest scripts.test_just_overrides
     python3 -m unittest scripts.test_validate_coverage
     python3 -m unittest scripts.test_aurora
+    python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
