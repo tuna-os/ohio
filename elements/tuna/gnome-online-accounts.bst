@@ -111,6 +111,13 @@
 #   `just test-goa-providers` runs its tests, one of which drives the real
 #   providers' dialogs. It needs 0002, 0012, 0013 and 0021. Not in the fork
 #   yet: add it to tuna/3.58 before the next export.
+# - 0026 lets apps use the mail of 0023's account (#399): the
+#   org.gnome.OnlineAccounts.TunaTuta interface, whose one method runs an
+#   allowed mail operation on the account's helper, so that no app gets the
+#   session. A sandboxed app needs a mail grant (0014), and the account gets
+#   a mail switch. All of it is off in the image with 0023: no meson option,
+#   no interface. It needs 0014 and 0023. Ohio's own until it lands in the
+#   fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
