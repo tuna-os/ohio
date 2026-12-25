@@ -15,7 +15,7 @@ STUBS = {
     # "test -r" finds sibling-branding.env; "bash -s" prints the guest's report.
     "sshpass": r'''
 case "${!#}" in
-    "bash -s") cat >/dev/null; printf '%s\n' "$FAKE_REPORT"; exit "$FAKE_STATUS" ;;
+    *"bash -s") cat >/dev/null; printf '%s\n' "$FAKE_REPORT"; exit "$FAKE_STATUS" ;;
     *) exit "${FAKE_NO_BRANDING:-0}" ;;
 esac
 ''',
@@ -78,17 +78,61 @@ class BrandingProofVerdict(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.annotations(r), [])
 
+    def run_contract(self, installed, checkout, mode):
+        """The guest script's boot-contract block, with a stub for each checker."""
+        lines = SCRIPT.read_text().splitlines()
+        start = next(i for i, line in enumerate(lines)
+                     if line.startswith("if verdict=$(sudo -n /usr/libexec"))
+        end = next(i for i in range(start, len(lines)) if lines[i].endswith("; fi"))
+        block = "\n".join(lines[start:end + 1])
+        with tempfile.TemporaryDirectory() as d:
+            checker = pathlib.Path(d) / "checker"
+            checker.write_text("")
+            guest = f"""
+fails=0
+ok() {{ echo "  ok: $*"; }}
+fail() {{ echo "  FAIL: $*"; fails=$((fails + 1)); }}
+sudo() {{
+    case "$*" in
+        *libexec*) echo "{installed}"; case "{installed}" in *_OK*) return 0 ;; esac ;;
+        *) echo "{checkout}"; case "{checkout}" in *_OK*) return 0 ;; esac ;;
+    esac
+    return 1
+}}
+PR_CHECKER={checker if mode == "optional" else ""}
+{block}
+exit "$fails"
+"""
+            return subprocess.run(["bash", "-c", guest], capture_output=True, text=True)
+
+    def test_a_pull_request_accepts_the_checkouts_fix_of_the_installed_contract(self):
+        r = self.run_contract("TUNAOS_BRANDING_FAIL", "TUNAOS_BRANDING_OK", "optional")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: TUNAOS_BRANDING_OK", r.stdout)
+        self.assertIn("| TUNAOS_BRANDING_FAIL", r.stdout)
+
+    def test_a_contract_that_fails_in_both_copies_fails(self):
+        r = self.run_contract("TUNAOS_BRANDING_FAIL old", "TUNAOS_BRANDING_FAIL new", "optional")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL: TUNAOS_BRANDING_FAIL old", r.stdout)
+
+    def test_a_required_proof_judges_only_the_installed_contract(self):
+        r = self.run_contract("TUNAOS_BRANDING_FAIL", "TUNAOS_BRANDING_OK", "required")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
     def test_only_the_boot_contract_runs_as_root(self):
         # The boot loader entries on the ESP are root's to read. The guest
         # script is bash's stdin, so sudo must not read it.
         lines = [line for line in SCRIPT.read_text().splitlines()
                  if not line.lstrip().startswith("#")]
-        calls = [line.strip() for line in lines if "/usr/libexec/tunaos/verify-sibling-branding" in line]
+        calls = [line.strip() for line in lines if "/usr/libexec/tunaos/verify-sibling-branding" in line
+                 and "files/branding/" not in line]
         self.assertEqual(calls, [
             "if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding </dev/null 2>&1); "
             'then ok "$(printf \'%s\\n\' "$verdict" | tail -1)"'])
         self.assertEqual([line for line in lines if "sudo -n" in line],
                          [line for line in lines if "verdict=$(sudo" in line])
+        self.assertTrue(all("</dev/null" in line for line in lines if "sudo -n" in line))
 
 
 if __name__ == "__main__":
