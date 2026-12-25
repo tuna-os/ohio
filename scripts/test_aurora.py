@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,6 +19,17 @@ class OptIn(unittest.TestCase):
         conf = (ROOT / "project.conf").read_text()
         block = conf.split("\n  aurora:\n", 1)[1].split("\n(?):", 1)[0]
         self.assertIn("default: false", block)
+
+    def test_every_option_is_declared_under_options(self):
+        # An option that lands after the top-level `(?):` parses as part of its
+        # last assertion, and BuildStream then refuses to load the project.
+        conf = (ROOT / "project.conf").read_text()
+        options = re.split(r"\n(?=[^\s#])", conf.split("\noptions:\n", 1)[1], maxsplit=1)[0]
+        declared = re.findall(r"^  (\w+):\n    type:", conf, re.MULTILINE)
+        self.assertIn("goa_icloud", declared)
+        for name in declared:
+            with self.subTest(name):
+                self.assertIn(f"  {name}:\n", options)
 
     def test_every_option_is_declared_before_the_assertions(self):
         """An option after the (?) list joins its last item, and BuildStream loads no such project."""
