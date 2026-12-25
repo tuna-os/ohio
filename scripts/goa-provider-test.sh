@@ -10,7 +10,8 @@
 # bring a fake helper (and need python3), of the account group's logic, and of
 # goa-daemon's Nextcloud and Group handling against a fake server. The OAuth
 # mail, iCloud and Tuta providers are off in the image; they are on here, for
-# their goa-daemon tests and for the test of the Tuta dialog. Only the source
+# their goa-daemon tests and for the test of the Tuta dialog. The tests of
+# discovery and of the account group also run without them. Only the source
 # download needs the network; set GOA_TARBALL to use a local copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
@@ -78,6 +79,10 @@ if ! grep -qxF '#undef GOA_TUTA_ENABLED' "$work/image/config.h"; then
     echo "the element's options turn the Tuta provider on" >&2
     exit 1
 fi
+
+# The tests of discovery and of the account group, without those providers.
+meson compile -C "$work/image" test-discovery test-account-group
+meson test -C "$work/image" --no-rebuild --print-errorlogs discovery account-group
 
 # The Tuta helper is the fake one: the tests must not reach Tuta. Their goa.conf
 # cases write to the build's sysconfdir, so it has one of its own.
