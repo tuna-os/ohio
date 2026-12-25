@@ -428,6 +428,8 @@ class SystemProofTests(unittest.TestCase):
         output = self.prove(FAIL_STEP="install")
         self.assertIn("fails=1", output)
         self.assertIn("    | ohio-bluefin-cli-migrate: could not install", output)
+        # The CI annotation carries only FAIL lines: the reason is on it.
+        self.assertRegex(output, r"FAIL: .*: ohio-bluefin-cli-migrate: could not install ")
 
     def test_no_homebrew_skips_the_switched_machine_case(self) -> None:
         (self.prefix / "Cellar").rmdir()
@@ -439,12 +441,12 @@ class SystemProofTests(unittest.TestCase):
 class PlainInstallHarnessTests(unittest.TestCase):
     """What lets the plain-install run reach the system proof."""
 
-    def test_system_proof_runs_after_an_unrelated_failure(self) -> None:
+    def test_system_proof_runs_after_a_failed_desktop_proof(self) -> None:
         text = PLAIN_WORKFLOW.read_text(encoding="utf-8")
         condition = re.search(r"\n        id: system_proof\n(?: +#.*\n)*        if: (.*)\n", text)
         self.assertIsNotNone(condition)
         self.assertEqual(
-            condition[1], "${{ !cancelled() && steps.plain_test.outcome == 'success' }}"
+            condition[1], "${{ !cancelled() && steps.plain_test.outcome != 'skipped' }}"
         )
 
 

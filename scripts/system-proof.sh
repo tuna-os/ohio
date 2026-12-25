@@ -8,6 +8,9 @@
 #     answers, rather than timing out after 120 s;
 #   - GeoClue admits Tuna's shell as its location agent;
 #   - NetworkManager loads every device plugin (no "undefined symbol");
+#   - avahi is the only mDNS stack: it is active and warns of no other,
+#     systemd-resolved's mDNS is off, and the system's own .local name
+#     resolves through nss-mdns;
 #   - the initramfs carries early CPU microcode, mei_gsc_proxy and the
 #     wireless regulatory database, and the kernel loaded regulatory.db;
 #   - pam_oo7 logs nothing about the password when gdm-password
@@ -47,12 +50,25 @@ OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ER
 SSH=(sshpass -p "$PASSWORD" ssh "${OPTS[@]}" -p "$PORT" "${USER_NAME}@127.0.0.1")
 mkdir -p "$(dirname "$LOG")"
 
+# The workflow also runs this after a failed plain test, which may have left no
+# installed system. That is a failure, not an old payload.
+unreachable() {
+    echo "::error::system proof failed: the installed system is unreachable over SSH" | tee "$LOG"
+    echo "OHIO_SYSTEM_PROOF_FAIL" >&2
+    exit 1
+}
+reachable=""
 for _ in $(seq 1 60); do
-    "${SSH[@]}" true 2>/dev/null && break
+    "${SSH[@]}" true 2>/dev/null && { reachable=1; break; }
     sleep 5
 done
+[ -n "$reachable" ] || unreachable
 
-if ! "${SSH[@]}" test -e /usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf; then
+payload=0
+"${SSH[@]}" test -e /usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf || payload=$?
+# 1 is test's own "no such file"; anything else is SSH failing.
+[ "$payload" -le 1 ] || unreachable
+if [ "$payload" = 1 ]; then
     if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
         echo "::warning::the installed payload predates the system fixes; system proof skipped" | tee "$LOG"
         exit 0
@@ -125,6 +141,63 @@ if journal -u NetworkManager.service | grep -q 'undefined symbol'; then fail "Ne
 for factory in NMWwanFactory NMBluezManager; do
     if printf '%s\n' "$plugins" | grep -q "Loaded device plugin: $factory"; then ok "loaded $factory"; else fail "$factory did not load"; fi
 done
+
+echo "mDNS"
+# avahi is the only mDNS stack (elements/bluefin/network.bst), and .local
+# names resolve through nss-mdns (elements/bluefin/nsswitch-sss.bst).
+if [ ! -e /usr/lib/systemd/resolved.conf.d/ohio-mdns.conf ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-mdns.conf"
+    else
+        fail "resolved.conf.d/ohio-mdns.conf is not installed"
+    fi
+else
+    state=""
+    for _ in $(seq 1 10); do
+        state=$(systemctl is-active avahi-daemon.service 2>/dev/null || true)
+        [ "$state" = active ] && break
+        sleep 2
+    done
+    if [ "$state" = active ]; then ok "avahi-daemon.service is active"; else fail "avahi-daemon.service is ${state:-unknown}"; fi
+    # avahi logs its start, so an empty journal means there is no log to judge.
+    # -q: without it journalctl prints "-- No entries --" for an empty one.
+    avahi_log=$(journal -q -u avahi-daemon.service || true)
+    stacks=$(printf '%s\n' "$avahi_log" | grep -E 'Detected another IPv[46] mDNS stack' || true)
+    if [ -z "$avahi_log" ]; then
+        fail "no avahi-daemon.service journal for this boot"
+    elif [ -n "$stacks" ]; then
+        fail "avahi detected another mDNS stack:"
+        printf '%s\n' "$stacks" | sed 's/^/    | /'
+    else
+        ok "avahi detected no other mDNS stack this boot"
+    fi
+    resolved=$(timeout 10 resolvectl mdns 2>&1 || true)
+    if printf '%s\n' "$resolved" | grep -Eq '^Global: no[[:space:]]*$' &&
+       ! printf '%s\n' "$resolved" | grep -Eq '^Link .*: yes[[:space:]]*$'; then
+        ok "systemd-resolved's mDNS is off globally and on every link"
+    else
+        fail "systemd-resolved's mDNS is not off:"
+        printf '%s\n' "$resolved" | sed 's/^/    | /'
+    fi
+    # avahi renames the host on a conflict, so ask it for the name each time.
+    fqdn=""; module_addr=""; hosts_addr=""
+    for _ in $(seq 1 10); do
+        fqdn=$(timeout 10 busctl --system call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostNameFqdn 2>/dev/null |
+            sed -n 's/^s "\(.*\)"$/\1/p')
+        if [ -n "$fqdn" ]; then
+            module_addr=$(timeout 10 getent -s hosts:mdns4_minimal ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }')
+            hosts_addr=$(timeout 10 getent ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }')
+            [ -n "$module_addr" ] && [ -n "$hosts_addr" ] && break
+        fi
+        sleep 2
+    done
+    if [ -z "$fqdn" ]; then
+        fail "avahi gave no host name over D-Bus"
+    else
+        if [ -n "$module_addr" ]; then ok "nss-mdns resolves $fqdn to $module_addr"; else fail "nss-mdns does not resolve $fqdn"; fi
+        if [ -n "$hosts_addr" ]; then ok "the hosts line resolves $fqdn to $hosts_addr"; else fail "the hosts line does not resolve $fqdn"; fi
+    fi
+fi
 
 echo "Enterprise login clients (#116)"
 # realmd cannot install packages on a bootc image, so the Kerberos client
@@ -658,7 +731,10 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "-c", "exec bash -xil 2>\"
         elif printf '%s\n' "$log" | grep -Eq 'ohio-bluefin-cli-migrate: could not (tap|download) '; then
             echo "  warning: not proven, network: $(printf '%s\n' "$log" | grep -Eo 'could not (tap|download) [^ ]+' | head -1)"
         else
-            fail "$cli_unit left bluefin-cli from ${tap:-no tap}, not tuna-os/tap:"
+            # The CI annotation carries only FAIL lines: put Homebrew's error
+            # and the hook's reason on this one.
+            why=$(printf '%s\n' "$log" | grep -E '^(Error|ohio-bluefin-cli-migrate): ' | head -3 | tr '\n' ' ')
+            fail "$cli_unit left bluefin-cli from ${tap:-no tap}, not tuna-os/tap: $why"
             printf '%s\n' "$log" | sed 's/^/    | /'
         fi
     fi

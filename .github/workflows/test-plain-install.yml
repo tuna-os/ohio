@@ -343,8 +343,10 @@ jobs:
         # logs nothing about the password, and fc-match picks Adwaita Sans
         # and Adwaita Mono (scripts/system-proof.sh).
         id: system_proof
-        # !cancelled() runs it even when an unrelated proof failed.
-        if: ${{ !cancelled() && steps.plain_test.outcome == 'success' }}
+        # It also runs when the desktop proof failed the plain test, which
+        # leaves the installed VM running; !cancelled() runs it even when an
+        # unrelated proof failed.
+        if: ${{ !cancelled() && steps.plain_test.outcome != 'skipped' }}
         env:
           # A pull request installs the committed payload_ref (:testing),
           # which has these fixes only once the PR that adds them has merged.
