@@ -242,8 +242,8 @@ PINNED = {
     # Apple Silicon (docs/aurora.md).
     **dict.fromkeys(
         ["aurora/linux.bst", "aurora/mesa.bst", "aurora/aura.bst", "aurora/uboot.bst",
-         "aurora/firmware.bst"],
-        "part of the set Aurora Silicon ships together (kernel, config, Mesa, aura, U-Boot): move them together (docs/aurora.md)",
+         "aurora/firmware.bst", "aurora/update-aura.bst"],
+        "part of the set Aurora Silicon ships together (kernel, config, Mesa, aura, U-Boot, update-aura): move them together (docs/aurora.md)",
     ),
     "aurora/bindgen.bst": "carries the bindgen patches and release the Aurora kernel tree names; "
                           "move it with aurora/linux.bst",
