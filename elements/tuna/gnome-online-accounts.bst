@@ -71,6 +71,10 @@
 #   There is no provider and no helper in the image. Offering the unofficial
 #   SDK is a maintainer's decision, after a security review. Ohio's own until
 #   it lands in the fork, as 0010.
+# - 0019 makes 0012's library name the Microsoft 365 provider ("ms_graph")
+#   for outlook.com, hotmail.com and live.com addresses, and for domains
+#   whose preferred MX host is Exchange Online's (#395). It needs 0012 and
+#   goes into the fork with it. Nothing calls it yet.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in

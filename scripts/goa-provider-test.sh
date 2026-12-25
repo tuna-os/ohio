@@ -4,9 +4,11 @@
 # Takes the release, its checksum and the meson options from
 # elements/tuna/gnome-online-accounts.bst, applies the patch queue as
 # BuildStream does, and runs the protocol tests of the Matrix provider and of
-# the OAuth mail sign-in, which bring their own fake servers, and of the Tuta
-# helper's client, which brings a fake helper (and needs python3). The OAuth
-# mail provider is off in the image; it is on here, for its goa-daemon test.
+# the OAuth mail sign-in, which bring their own fake servers, of discovery
+# from an address, which also brings a fake DNS resolver (and needs
+# glib-networking), and of the Tuta helper's client, which brings a fake
+# helper (and needs python3). The OAuth mail provider is off in the image; it
+# is on here, for its goa-daemon test.
 # Only the source download needs the network; set GOA_TARBALL to use a local
 # copy.
 #
@@ -60,7 +62,7 @@ fi
 meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true
 meson compile -C "$work/build"
 # A name that matches no test fails, so none can vanish unnoticed.
-meson test -C "$work/build" --print-errorlogs matrix-auth mail-oauth mail-oauth-daemon tuta-helper
+meson test -C "$work/build" --print-errorlogs discovery matrix-auth mail-oauth mail-oauth-daemon tuta-helper
 
 # Meson counts a skipped test as a success.
 if grep -q '"result": "SKIP"' "$work/build/meson-logs/testlog.json"; then
