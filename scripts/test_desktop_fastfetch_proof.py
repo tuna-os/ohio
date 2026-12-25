@@ -44,11 +44,14 @@ read -r verb path
 echo "monitor $verb $path" >>"$FAKE_DIR/calls"
 [ "$verb" != screendump ] || : >"$path"
 ''',
-    "convert": 'for out; do :; done; : >"$out"\n',
+    # The copy remembers how it was made, for the tesseract stub.
+    "convert": 'for out; do :; done; echo "$*" >"$out"\n',
     # The terminal shows from screendump number FAKE_SHOWN_AT on.
     # FAKE_DISPLAY=idle: off unless a key came right before the screendump;
     # FAKE_DISPLAY=off: no key brings it back. keyring: the login keyring's
     # prompt covers the terminal until Enter; stuck-keyring: until Escape.
+    # tesseract reads nothing from that dark dialog unless the image is
+    # thresholded (run 51659164810's screenshots).
     "tesseract": r'''
 lit=1
 case "$FAKE_DISPLAY" in
@@ -58,7 +61,8 @@ case "$FAKE_DISPLAY" in
     stuck-keyring) key=esc ;;
 esac
 if [ -n "${key:-}" ] && ! grep -qx "monitor sendkey $key" "$FAKE_DIR/calls"; then
-    printf '%s\n' "Authentication required" "access to the keyring Login, but it" "is locked"
+    grep -qs -- -threshold "$1" &&
+        printf '%s\n' "Authentication required" "access to the keyring Login, but it" "is locked"
     exit 0
 fi
 [ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0

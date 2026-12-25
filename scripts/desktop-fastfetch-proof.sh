@@ -40,10 +40,15 @@ wake() { monitor "sendkey ctrl"; }
 # The prompt for the locked login keyring is modal and covers every window
 # (run 51659164810). Type the password into it as the autologin user would;
 # cancel it if it is still there after that.
+# tesseract reads nothing from that dark dialog as it is (run 51659164810), so
+# look for it on a thresholded, inverted copy. That text is only for finding the
+# prompt: fastfetch is never matched against it.
 KEYRING_TYPED=0
 dismiss_keyring_prompt() {
-    grep -qi 'keyring' "${WORK}/ocr.txt" &&
-        grep -qiE 'is locked|Authentication required' "${WORK}/ocr.txt" || return 0
+    convert "$OUT" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
+    tesseract "${WORK}/keyring.png" stdout 2>/dev/null > "${WORK}/keyring.txt" || true
+    grep -qi 'keyring' "${WORK}/keyring.txt" &&
+        grep -qiE 'is locked|Authentication required' "${WORK}/keyring.txt" || return 0
     if [ "$KEYRING_TYPED" = 0 ]; then
         echo "the locked login keyring's prompt covers the desktop: typing the password"
         local i
@@ -191,5 +196,7 @@ done
     identify -verbose "$OUT" 2>&1 | grep -E "Geometry|Colors:|mean:" || true
     echo "fastfetch output was not visible in $OUT; last OCR transcript:"
     cat "${WORK}/ocr.txt"
+    echo "Transcript of the thresholded copy:"
+    cat "${WORK}/keyring.txt"
 } 2>&1 | tee "$(dirname "$OUT")/desktop-session-state.log" >&2
 exit 1
