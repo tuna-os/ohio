@@ -99,7 +99,13 @@ def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> s
             "set -uo pipefail\n"
             'fails=0\nok() { echo "  ok: $*"; }\n'
             'fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }\n'
-            'journal() { [ "$*" = "-u avahi-daemon.service" ] && printf "%s\\n" "$JOURNAL"; }\n'
+            # As journalctl: without -q, no matching entry prints a notice.
+            'journal() {\n'
+            '  local quiet=""; [ "$1" != -q ] || { quiet=1; shift; }\n'
+            '  [ "$*" = "-u avahi-daemon.service" ] || return 1\n'
+            '  if [ -n "$JOURNAL" ]; then printf "%s\\n" "$JOURNAL"\n'
+            '  elif [ -z "$quiet" ]; then echo "-- No entries --"; fi\n'
+            '}\n'
             + section.replace(DROPIN, str(fake_dropin))
             + 'echo "fails=$fails"\n'
         )

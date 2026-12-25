@@ -50,12 +50,25 @@ OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ER
 SSH=(sshpass -p "$PASSWORD" ssh "${OPTS[@]}" -p "$PORT" "${USER_NAME}@127.0.0.1")
 mkdir -p "$(dirname "$LOG")"
 
+# The workflow also runs this after a failed plain test, which may have left no
+# installed system. That is a failure, not an old payload.
+unreachable() {
+    echo "::error::system proof failed: the installed system is unreachable over SSH" | tee "$LOG"
+    echo "OHIO_SYSTEM_PROOF_FAIL" >&2
+    exit 1
+}
+reachable=""
 for _ in $(seq 1 60); do
-    "${SSH[@]}" true 2>/dev/null && break
+    "${SSH[@]}" true 2>/dev/null && { reachable=1; break; }
     sleep 5
 done
+[ -n "$reachable" ] || unreachable
 
-if ! "${SSH[@]}" test -e /usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf; then
+payload=0
+"${SSH[@]}" test -e /usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf || payload=$?
+# 1 is test's own "no such file"; anything else is SSH failing.
+[ "$payload" -le 1 ] || unreachable
+if [ "$payload" = 1 ]; then
     if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
         echo "::warning::the installed payload predates the system fixes; system proof skipped" | tee "$LOG"
         exit 0
@@ -146,8 +159,9 @@ else
         sleep 2
     done
     if [ "$state" = active ]; then ok "avahi-daemon.service is active"; else fail "avahi-daemon.service is ${state:-unknown}"; fi
-    # avahi logs its start, so an empty journal means it could not be read.
-    avahi_log=$(journal -u avahi-daemon.service || true)
+    # avahi logs its start, so an empty journal means there is no log to judge.
+    # -q: without it journalctl prints "-- No entries --" for an empty one.
+    avahi_log=$(journal -q -u avahi-daemon.service || true)
     stacks=$(printf '%s\n' "$avahi_log" | grep -E 'Detected another IPv[46] mDNS stack' || true)
     if [ -z "$avahi_log" ]; then
         fail "no avahi-daemon.service journal for this boot"
