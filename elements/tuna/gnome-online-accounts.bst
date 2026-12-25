@@ -100,10 +100,12 @@
 # - 0024 lets 0021's group run its members' own add flows (#360): Matrix,
 #   the OAuth mail provider and Nextcloud fill their dialog from what
 #   discovery found, the person still signs in there, and the account gets
-#   the Group key, as a Microsoft 365 one does. It builds 0021's logic into
-#   the library. No dialog runs the group yet. `just test-goa-providers`
-#   runs its test. It needs 0002, 0012, 0013 and 0021. Not in the fork yet:
-#   add it to tuna/3.58 before the next export.
+#   the Group key, as a Microsoft 365 one does. A flow with a preset ends
+#   with its error, so that the group can run it again. It builds 0021's
+#   logic into the library. No dialog runs the group yet.
+#   `just test-goa-providers` runs its tests, one of which drives the real
+#   providers' dialogs. It needs 0002, 0012, 0013 and 0021. Not in the fork
+#   yet: add it to tuna/3.58 before the next export.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
