@@ -51,11 +51,11 @@ Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
  po/POTFILES.in                     |   1 +
  src/daemon/goadaemon.c             |  10 +
  src/daemon/meson.build             |  35 ++
- src/daemon/test-tuta-daemon.py     | 408 +++++++++++++++++
- src/daemon/test-tuta-dialog.c      | 423 ++++++++++++++++++
+ src/daemon/test-tuta-daemon.py     | 408 ++++++++++++++++++++++
+ src/daemon/test-tuta-dialog.c      | 423 +++++++++++++++++++++++
  src/goabackend/goaprovider.c       |  12 +-
- src/goabackend/goatutaprovider.c   | 677 +++++++++++++++++++++++++++++
- src/goabackend/goatutaprovider.h   |  22 +
+ src/goabackend/goatutaprovider.c   | 677 +++++++++++++++++++++++++++++++++++++
+ src/goabackend/goatutaprovider.h   |  22 ++
  src/goabackend/meson.build         |   8 +-
  src/goabackend/test-tuta-helper.py |   8 +-
  12 files changed, 1611 insertions(+), 4 deletions(-)
@@ -65,12 +65,12 @@ Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
  create mode 100644 src/goabackend/goatutaprovider.h
 
 diff --git a/meson.build b/meson.build
-index 18869e8..88e9dba 100644
+index e47b553..421926c 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -224,6 +224,14 @@ config_h.set_quoted('GOA_ICLOUD_NAME', 'icloud')
- enable_icloud = get_option('icloud')
- config_h.set('GOA_ICLOUD_ENABLED', enable_icloud)
+@@ -227,6 +227,14 @@ config_h.set('GOA_ICLOUD_ENABLED', enable_icloud)
+ # Accounts by address (TunaOS addition). It adds accounts of the others.
+ config_h.set_quoted('GOA_ADDRESS_GROUP_NAME', 'address_group')
  
 +# Tuta, through the unofficial SDK's helper (TunaOS addition)
 +config_h.set_quoted('GOA_TUTA_NAME', 'tuta')
@@ -83,7 +83,7 @@ index 18869e8..88e9dba 100644
  # Microsoft Graph API account
  config_h.set_quoted('GOA_MS_GRAPH_NAME', 'ms_graph')
  
-@@ -303,6 +311,7 @@ summary({
+@@ -306,6 +314,7 @@ summary({
      'Matrix': enable_matrix,
      'Mail (OAuth)': enable_mail_oauth,
      'iCloud': enable_icloud,
@@ -114,13 +114,13 @@ index 9651173..07e1d5b 100644
  src/goabackend/goaimapsmtpprovider.c
  src/goabackend/goakerberosprovider.c
 diff --git a/src/daemon/goadaemon.c b/src/daemon/goadaemon.c
-index efb4cad..da4f686 100644
+index ae051ce..c8a193e 100644
 --- a/src/daemon/goadaemon.c
 +++ b/src/daemon/goadaemon.c
-@@ -1414,6 +1414,16 @@ remove_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data
-                  error->message,
-                  g_quark_to_string (error->domain),
-                  error->code);
+@@ -1469,6 +1469,16 @@ remove_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data
+   if (!goa_provider_remove_account_finish (provider, res, &error))
+     {
+       log_remove_error (error);
 +#ifdef GOA_TUTA_ENABLED
 +      /* A Tuta session that was not closed would stay open with its
 +       * credentials gone: keep the account, so removing it can be retried.
@@ -135,10 +135,10 @@ index efb4cad..da4f686 100644
      }
  
 diff --git a/src/daemon/meson.build b/src/daemon/meson.build
-index 9b9dea6..771f305 100644
+index edbcc18..77abd54 100644
 --- a/src/daemon/meson.build
 +++ b/src/daemon/meson.build
-@@ -61,6 +61,41 @@ if enable_icloud and python3.found()
+@@ -71,6 +71,41 @@ if enable_matrix and enable_owncloud and python3.found()
    )
  endif
  
@@ -177,9 +177,9 @@ index 9b9dea6..771f305 100644
 +  )
 +endif
 +
- # The caller filter on a private bus, with a fake /proc. It needs dbus-daemon.
- test_caller_filter = executable(
-   'test-caller-filter',
+ # The dialogs of goaaddressprovider.c, on a display and a network of their
+ # own. Skipped likewise, and without Xvfb and openssl.
+ if enable_matrix and enable_owncloud and enable_imap_smtp and enable_google and python3.found()
 diff --git a/src/daemon/test-tuta-daemon.py b/src/daemon/test-tuta-daemon.py
 new file mode 100644
 index 0000000..081e4bb
@@ -1024,10 +1024,10 @@ index 0000000..fb3e2d7
 +  return 0;
 +}
 diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
-index 8756033..2c53806 100644
+index ebfd704..bbe66ab 100644
 --- a/src/goabackend/goaprovider.c
 +++ b/src/goabackend/goaprovider.c
-@@ -34,6 +34,9 @@
+@@ -35,6 +35,9 @@
  #ifdef GOA_ICLOUD_ENABLED
  #include "goaicloudprovider.h"
  #endif
@@ -1037,7 +1037,7 @@ index 8756033..2c53806 100644
  #ifdef GOA_MAIL_OAUTH_ENABLED
  #include "goamailoauthprovider.h"
  #endif
-@@ -1068,7 +1071,11 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
+@@ -1161,7 +1164,11 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
          }
      }
  
@@ -1050,10 +1050,10 @@ index 8756033..2c53806 100644
      {
        g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED, _("Account is disabled"));
        goto out;
-@@ -1213,6 +1220,9 @@ static struct
- #ifdef GOA_ICLOUD_ENABLED
+@@ -1307,6 +1314,9 @@ static struct
    { GOA_ICLOUD_NAME, goa_icloud_provider_get_type },
  #endif
+   { GOA_ADDRESS_GROUP_NAME, goa_address_provider_get_type },
 +#ifdef GOA_TUTA_ENABLED
 +  { GOA_TUTA_NAME, goa_tuta_provider_get_type },
 +#endif
@@ -1772,10 +1772,10 @@ index 0000000..5f64851
 +
 +#endif /* __GOA_TUTA_PROVIDER_H__ */
 diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
-index 7d637b5..61f6c47 100644
+index 949c643..9170ddf 100644
 --- a/src/goabackend/meson.build
 +++ b/src/goabackend/meson.build
-@@ -108,6 +108,10 @@ if enable_icloud
+@@ -111,6 +111,10 @@ if enable_icloud
    libgoa_backend_sources += files('goaicloud.c', 'goaicloudprovider.c')
  endif
  
@@ -1786,9 +1786,9 @@ index 7d637b5..61f6c47 100644
  libgoa_backend = shared_library(
    goa_backend_api_name,
    libgoa_backend_sources,
-@@ -186,8 +190,8 @@ test_account_group = executable(
+@@ -177,8 +181,8 @@ test_discovery = executable(
  )
- test('account-group', test_account_group, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ test('discovery', test_discovery, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
  
 -# The client of the unofficial Tuta SDK's helper, against a fake helper. No
 -# provider uses it yet, so only its test builds it.

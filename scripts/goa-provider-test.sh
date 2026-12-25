@@ -7,22 +7,22 @@
 # OAuth mail sign-in and of the iCloud provider, which bring their own fake
 # servers, of discovery from an address, which also brings a fake DNS resolver
 # (and needs glib-networking), of the Tuta helper's client and provider, which
-# bring a fake helper (and need python3), of the account group's logic and of
-# the presets of its add flows, of the real providers' dialogs with a preset,
-# against fake servers and a fake goa-daemon, of goa-daemon's Nextcloud and
-# Group handling against a fake server, and of which sandboxed apps may use an
-# account, which with the Tuta provider on covers its mail (and needs gpg).
-# The OAuth mail, iCloud and Tuta providers are off in the image; they are on
-# here, for their goa-daemon tests and for the dialog tests. The tests of
-# discovery and of the account group also run without them. Only the source
-# download needs the network; set GOA_TARBALL to use a local copy.
+# bring a fake helper (and need python3), of the accounts that are added by one
+# address, and of which sandboxed apps may use an account, which with the Tuta
+# provider on covers its mail (and needs gpg). The OAuth mail, iCloud and Tuta
+# providers are off in the image, so there are two builds: the image's, which
+# runs what depends on them, and one that has all three and runs all tests.
+# Only the source download needs the network; set GOA_TARBALL to use a local
+# copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
-# librest, libsecret, libsoup 3 and libxml2. The goa-daemon test also needs
-# dbus-run-session, gdbus and gnome-keyring-daemon, and the Tuta dialog test
-# xvfb-run too; the preset dialog test needs dbus-daemon and xvfb-run. Without
-# them they are skipped, which is an error in CI.
+# librest, libsecret, libsoup 3 and libxml2. The goa-daemon and dialog tests
+# also need dbus-run-session, gdbus, gnome-keyring-daemon, glib-networking,
+# openssl, Xvfb and xvfb-run; without them they are skipped, which is an error
+# in CI.
+#
+# GOA_TEST_SHOTS=<directory> saves pictures of the dialogs there.
 #
 #   just test-goa-providers
 set -euo pipefail
@@ -69,6 +69,19 @@ done
 # The tests need neither the bindings nor the documentation.
 options+=(-Ddocumentation=false -Dintrospection=false -Dman=false -Dvapi=false)
 
+# Run a build's tests. A name that matches no test fails, so none can vanish
+# unnoticed.
+run_tests() {
+    local build=$1
+    shift
+    meson test -C "$build" --print-errorlogs "$@"
+    # Meson counts a skipped test as a success.
+    if grep -q '"result": "SKIP"' "$build/meson-logs/testlog.json"; then
+        echo "a test was skipped: install the tools named at the top of $0" >&2
+        [ -z "${CI:-}" ] || exit 1
+    fi
+}
+
 # What the image gets: no OAuth mail, iCloud or Tuta provider.
 meson setup "$work/image" "$work/src" --prefix=/usr "${options[@]}"
 if ! grep -qxF '#undef GOA_MAIL_OAUTH_ENABLED' "$work/image/config.h"; then
@@ -83,10 +96,8 @@ if ! grep -qxF '#undef GOA_TUTA_ENABLED' "$work/image/config.h"; then
     echo "the element's options turn the Tuta provider on" >&2
     exit 1
 fi
-
-# The tests of discovery and of the account group, without those providers.
-meson compile -C "$work/image" test-discovery test-account-group
-meson test -C "$work/image" --no-rebuild --print-errorlogs discovery account-group
+meson compile -C "$work/image"
+run_tests "$work/image" discovery address-plan account-group-daemon address-dialog
 
 # The Tuta helper is the fake one: the tests must not reach Tuta. Their goa.conf
 # cases write to the build's sysconfdir, so it has one of its own.
@@ -94,11 +105,6 @@ meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth
     --sysconfdir="$work/etc" \
     -Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"
 meson compile -C "$work/build"
-# A name that matches no test fails, so none can vanish unnoticed.
-meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group account-preset preset-dialog nextcloud-remove caller-filter
-
-# Meson counts a skipped test as a success.
-if grep -q '"result": "SKIP"' "$work/build/meson-logs/testlog.json"; then
-    echo "a test was skipped: install dbus-daemon, dbus-run-session, gdbus, gnome-keyring-daemon and xvfb-run" >&2
-    [ -z "${CI:-}" ] || exit 1
-fi
+run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \
+    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \
+    nextcloud-remove tuta-daemon tuta-dialog caller-filter
