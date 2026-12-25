@@ -1,0 +1,2107 @@
+From d391a4c093e2c21d18ff3ccbbbf6a256f6f191cf Mon Sep 17 00:00:00 2001
+From: hive-lite <hive-lite@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:20:02 +0000
+Subject: [PATCH] goabackend: Run a provider's add flow with a preset
+
+The account group adds its members through their own providers' add
+flows. goaaccountpreset.c turns a GoaDiscovery result into what one flow
+starts with: the address, the server or issuer, and the group. Every
+address in it must be https, loopback included, because none of it was
+typed. goaaccountgroupadd.c is the group's add function: it offers the
+preset to a new provider instance, which takes it in add_account.
+
+Matrix, OAuth mail and Nextcloud fill their dialog from the preset, with
+the fields read-only, and the person still signs in there. Matrix refuses
+a homeserver that now names another issuer. Accounts made from a preset
+carry Group in AddAccount's details. Microsoft 365 has nothing to fill;
+the OAuth2 base adds Group when the dialog it is given holds a preset.
+A provider that is not built, or has no preset, is a failed member.
+Without a preset each flow is as before.
+
+The filled fields cannot be edited, so a preset's dialog could not offer
+another try: a flow that fails ends with its error, and the group can run
+it again. A preset the dialog would refuse fails before a dialog is
+shown. Mail settings other than TLS on ports 993 and 465 with the address
+as user name, which the OAuth mail provider cannot use, fail the member.
+
+test-preset-dialog runs the real providers with a preset, under xvfb-run,
+against fake servers and a fake goa-daemon on a private bus.
+
+No dialog runs the group yet.
+
+Upstream-Status: Inappropriate [for the TunaOS account group, carried only here]
+Exit: drop it when GOA can add and remove the accounts of one address together.
+---
+ src/goabackend/goaaccountgroupadd.c   |  77 +++
+ src/goabackend/goaaccountgroupadd.h   |  43 ++
+ src/goabackend/goaaccountpreset.c     | 181 ++++++
+ src/goabackend/goaaccountpreset.h     |  72 +++
+ src/goabackend/goamailoauthprovider.c |  97 +++-
+ src/goabackend/goamatrixprovider.c    |  57 +-
+ src/goabackend/goamsgraphprovider.c   |   5 +
+ src/goabackend/goaoauth2provider.c    |   3 +
+ src/goabackend/goaowncloudprovider.c  |  27 +
+ src/goabackend/meson.build            |  42 +-
+ src/goabackend/test-account-preset.c  | 317 +++++++++++
+ src/goabackend/test-preset-dialog.c   | 770 ++++++++++++++++++++++++++
+ 12 files changed, 1662 insertions(+), 29 deletions(-)
+ create mode 100644 src/goabackend/goaaccountgroupadd.c
+ create mode 100644 src/goabackend/goaaccountgroupadd.h
+ create mode 100644 src/goabackend/goaaccountpreset.c
+ create mode 100644 src/goabackend/goaaccountpreset.h
+ create mode 100644 src/goabackend/test-account-preset.c
+ create mode 100644 src/goabackend/test-preset-dialog.c
+
+diff --git a/src/goabackend/goaaccountgroupadd.c b/src/goabackend/goaaccountgroupadd.c
+new file mode 100644
+index 0000000..b7ac47e
+--- /dev/null
++++ b/src/goabackend/goaaccountgroupadd.c
+@@ -0,0 +1,77 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#include "config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "goaaccountgroupadd.h"
++#include "goaaccountpreset.h"
++
++static void
++on_account_added (GObject      *source,
++                  GAsyncResult *result,
++                  gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  g_autoptr(GoaObject) object = NULL;
++  GError *error = NULL;
++
++  object = goa_provider_add_account_finish ((GoaProvider *) source, result, &error);
++  if (error != NULL)
++    g_task_return_error (task, error);
++  else
++    g_task_return_pointer (task,
++                           g_strdup (g_dbus_object_get_object_path (G_DBUS_OBJECT (object))),
++                           g_free);
++}
++
++void
++goa_account_group_add_member (const char          *provider_type,
++                              const char          *group,
++                              GCancellable        *cancellable,
++                              GAsyncReadyCallback  callback,
++                              gpointer             callback_data,
++                              gpointer             user_data)
++{
++  const GoaAccountGroupFlow *flow = user_data;
++  g_autoptr(GTask) task = g_task_new (NULL, cancellable, callback, callback_data);
++  g_autoptr(GoaProvider) provider = NULL;
++  GoaAccountPreset *preset;
++  GError *error = NULL;
++
++  /* An account that was made is reported, even after a cancel. */
++  g_task_set_check_cancellable (task, FALSE);
++
++  preset = goa_account_preset_new (flow->discovery, provider_type, group, &error);
++  if (preset == NULL)
++    {
++      g_task_return_error (task, error);
++      return;
++    }
++
++  provider = goa_provider_get_for_provider_type (provider_type);
++  if (provider == NULL)
++    {
++      goa_account_preset_free (preset);
++      g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                               _("This system cannot add a %s account"), provider_type);
++      return;
++    }
++
++  goa_account_preset_offer (G_OBJECT (provider), preset);
++  goa_provider_add_account (provider, flow->client, flow->parent, cancellable,
++                            on_account_added, g_steal_pointer (&task));
++}
++
++char *
++goa_account_group_add_member_finish (GAsyncResult  *result,
++                                     GError       **error,
++                                     gpointer       user_data)
++{
++  return g_task_propagate_pointer (G_TASK (result), error);
++}
+diff --git a/src/goabackend/goaaccountgroupadd.h b/src/goabackend/goaaccountgroupadd.h
+new file mode 100644
+index 0000000..7351642
+--- /dev/null
++++ b/src/goabackend/goaaccountgroupadd.h
+@@ -0,0 +1,43 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#ifndef __GOA_ACCOUNT_GROUP_ADD_H__
++#define __GOA_ACCOUNT_GROUP_ADD_H__
++
++#include <gtk/gtk.h>
++
++#include "goaaccountgroup.h"
++#include "goaprovider.h"
++#include "goaprovider-priv.h"
++
++G_BEGIN_DECLS
++
++/* The user_data of the functions below. All of it must outlive the adding. */
++typedef struct
++{
++  GoaClient          *client;
++  GtkWidget          *parent;    /* nullable */
++  const GoaDiscovery *discovery; /* the one the group was planned from */
++} GoaAccountGroupFlow;
++
++/* GoaAccountGroupOps.add: runs @provider_type's own add flow with the
++ * group's preset. A provider that is not built fails.
++ */
++void  goa_account_group_add_member        (const char          *provider_type,
++                                           const char          *group,
++                                           GCancellable        *cancellable,
++                                           GAsyncReadyCallback  callback,
++                                           gpointer             callback_data,
++                                           gpointer             user_data);
++/* GoaAccountGroupOps.add_finish. */
++char *goa_account_group_add_member_finish (GAsyncResult        *result,
++                                           GError             **error,
++                                           gpointer             user_data);
++
++G_END_DECLS
++
++#endif /* __GOA_ACCOUNT_GROUP_ADD_H__ */
+diff --git a/src/goabackend/goaaccountpreset.c b/src/goabackend/goaaccountpreset.c
+new file mode 100644
+index 0000000..3af9295
+--- /dev/null
++++ b/src/goabackend/goaaccountpreset.c
+@@ -0,0 +1,181 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#include "config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "goaaccountpreset.h"
++#include "goamatrixauth.h"
++
++#define PRESET_KEY "goa-account-preset"
++
++static gboolean
++copy_url (const char  *url,
++          char       **out,
++          GError     **error)
++{
++  if (!goa_matrix_endpoint_is_safe (url, FALSE))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++                   _("%s is not a secure (https) address"), url != NULL ? url : "");
++      return FALSE;
++    }
++
++  *out = g_strdup (url);
++  return TRUE;
++}
++
++static gboolean
++not_found (GError     **error,
++           const char  *address)
++{
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
++               _("%s has no such service"), address);
++  return FALSE;
++}
++
++/* Whether the OAuth mail provider can use @server as discovery found it: it
++ * only does TLS from the start, on @port, with the address as the user name.
++ */
++static gboolean
++check_mail_server (const GoaDiscoveryServer  *server,
++                   guint16                    port,
++                   const char                *address,
++                   GError                   **error)
++{
++  if (server->port == port && !server->starttls
++      && (server->username == NULL || g_ascii_strcasecmp (server->username, address) == 0))
++    return TRUE;
++
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++               _("%s needs mail settings that cannot be set up yet"), server->host);
++  return FALSE;
++}
++
++static gboolean
++fill (GoaAccountPreset    *preset,
++      const GoaDiscovery  *discovery,
++      const char          *provider_type,
++      GError             **error)
++{
++  if (g_str_equal (provider_type, "matrix"))
++    {
++      if (discovery->matrix == NULL)
++        return not_found (error, preset->address);
++      preset->user_id = g_strdup (discovery->matrix->user_id);
++      return copy_url (discovery->matrix->homeserver_url, &preset->server, error)
++             && copy_url (discovery->matrix->issuer, &preset->issuer, error);
++    }
++
++  if (g_str_equal (provider_type, "owncloud"))
++    {
++      if (discovery->nextcloud_url == NULL)
++        return not_found (error, preset->address);
++      return copy_url (discovery->nextcloud_url, &preset->server, error);
++    }
++
++  if (g_str_equal (provider_type, "mail_oauth"))
++    {
++      const GoaDiscoveryMail *mail = discovery->mail;
++      const GoaDiscoveryDav *calendar = discovery->calendar;
++      const GoaDiscoveryDav *contacts = discovery->contacts;
++
++      if (mail == NULL || mail->imap == NULL || mail->smtp == NULL || mail->issuer == NULL)
++        return not_found (error, preset->address);
++      if (!check_mail_server (mail->imap, 993, preset->address, error)
++          || !check_mail_server (mail->smtp, 465, preset->address, error))
++        return FALSE;
++      preset->imap_host = g_strdup (mail->imap->host);
++      preset->smtp_host = g_strdup (mail->smtp->host);
++      if (!copy_url (mail->issuer, &preset->issuer, error))
++        return FALSE;
++      /* The mail sign-in's token only goes to services of the same issuer. */
++      if (calendar != NULL && g_strcmp0 (calendar->issuer, mail->issuer) == 0
++          && !copy_url (calendar->url, &preset->caldav_uri, error))
++        return FALSE;
++      if (contacts != NULL && g_strcmp0 (contacts->issuer, mail->issuer) == 0
++          && !copy_url (contacts->url, &preset->carddav_uri, error))
++        return FALSE;
++      return TRUE;
++    }
++
++  /* Its servers are fixed. */
++  if (g_str_equal (provider_type, "ms_graph"))
++    return TRUE;
++
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++               _("A %s account cannot be added with others yet"), provider_type);
++  return FALSE;
++}
++
++GoaAccountPreset *
++goa_account_preset_new (const GoaDiscovery  *discovery,
++                        const char          *provider_type,
++                        const char          *group,
++                        GError             **error)
++{
++  g_autoptr(GoaAccountPreset) preset = g_new0 (GoaAccountPreset, 1);
++
++  preset->group = g_strdup (group);
++  preset->address = g_strdup (discovery->address);
++  if (!fill (preset, discovery, provider_type, error))
++    return NULL;
++  return g_steal_pointer (&preset);
++}
++
++void
++goa_account_preset_free (GoaAccountPreset *preset)
++{
++  if (preset == NULL)
++    return;
++
++  g_free (preset->group);
++  g_free (preset->address);
++  g_free (preset->server);
++  g_free (preset->user_id);
++  g_free (preset->issuer);
++  g_free (preset->imap_host);
++  g_free (preset->smtp_host);
++  g_free (preset->caldav_uri);
++  g_free (preset->carddav_uri);
++  g_free (preset);
++}
++
++void
++goa_account_preset_add_details (const GoaAccountPreset *preset,
++                                GVariantBuilder        *details)
++{
++  if (preset != NULL && preset->group != NULL)
++    g_variant_builder_add (details, "{ss}", "Group", preset->group);
++}
++
++gboolean
++goa_account_preset_check_issuer (const char  *expected,
++                                 const char  *issuer,
++                                 GError     **error)
++{
++  if (expected == NULL || g_strcmp0 (expected, issuer) == 0)
++    return TRUE;
++
++  g_set_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
++               _("The server now names another sign-in service than %s"), expected);
++  return FALSE;
++}
++
++void
++goa_account_preset_offer (GObject          *provider,
++                          GoaAccountPreset *preset)
++{
++  g_object_set_data_full (provider, PRESET_KEY, preset, (GDestroyNotify) goa_account_preset_free);
++}
++
++GoaAccountPreset *
++goa_account_preset_take (GObject *provider)
++{
++  return g_object_steal_data (provider, PRESET_KEY);
++}
+diff --git a/src/goabackend/goaaccountpreset.h b/src/goabackend/goaaccountpreset.h
+new file mode 100644
+index 0000000..bab41df
+--- /dev/null
++++ b/src/goabackend/goaaccountpreset.h
+@@ -0,0 +1,72 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#ifndef __GOA_ACCOUNT_PRESET_H__
++#define __GOA_ACCOUNT_PRESET_H__
++
++#include <gio/gio.h>
++
++#include "goadiscovery.h"
++
++G_BEGIN_DECLS
++
++/* What a provider's add flow starts with when an account group runs it. It
++ * only fills the provider's dialog: the person still confirms and signs in
++ * there, and every check on typed input still applies.
++ *
++ * The filled fields cannot be edited, so the dialog could not offer another
++ * try. A preset flow that fails ends with the error instead, and so does one
++ * whose values the dialog would refuse; the group can then run it again.
++ */
++typedef struct
++{
++  char *group;        /* the new account's "Group" key */
++  char *address;
++
++  char *server;       /* Matrix homeserver or Nextcloud URL */
++  char *user_id;      /* Matrix: the sign-in hint, or NULL */
++  char *issuer;       /* Matrix and OAuth mail */
++  char *imap_host;    /* OAuth mail */
++  char *smtp_host;
++  char *caldav_uri;   /* OAuth mail, or NULL */
++  char *carddav_uri;
++} GoaAccountPreset;
++
++/* The preset of @provider_type ("matrix", "mail_oauth", "owncloud" or
++ * "ms_graph") from what discovery found. Its values come from the network,
++ * so every address must be https: loopback http is only for what the person
++ * typed. NULL with @error for another provider, a service that was not
++ * found, an insecure address or mail settings the provider cannot use.
++ */
++GoaAccountPreset *goa_account_preset_new         (const GoaDiscovery      *discovery,
++                                                  const char              *provider_type,
++                                                  const char              *group,
++                                                  GError                 **error);
++void              goa_account_preset_free        (GoaAccountPreset        *preset);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaAccountPreset, goa_account_preset_free)
++
++/* Adds "Group" to AddAccount's details. A NULL @preset adds nothing. */
++void              goa_account_preset_add_details (const GoaAccountPreset  *preset,
++                                                  GVariantBuilder         *details);
++
++/* FALSE when the server names another sign-in service than the one the
++ * person confirmed. A NULL @expected accepts any.
++ */
++gboolean          goa_account_preset_check_issuer (const char             *expected,
++                                                   const char             *issuer,
++                                                   GError                **error);
++
++/* Hands @preset, which is taken, to the next add flow of @provider. The
++ * provider's add_account takes it before it returns.
++ */
++void              goa_account_preset_offer       (GObject                 *provider,
++                                                  GoaAccountPreset        *preset);
++GoaAccountPreset *goa_account_preset_take        (GObject                 *provider);
++
++G_END_DECLS
++
++#endif /* __GOA_ACCOUNT_PRESET_H__ */
+diff --git a/src/goabackend/goamailoauthprovider.c b/src/goabackend/goamailoauthprovider.c
+index ceef831..42b2b78 100644
+--- a/src/goabackend/goamailoauthprovider.c
++++ b/src/goabackend/goamailoauthprovider.c
+@@ -27,6 +27,7 @@
+ 
+ #include <glib/gi18n-lib.h>
+ 
++#include "goaaccountpreset.h"
+ #include "goamailoauth.h"
+ #include "goaobjectskeletonutils.h"
+ #include "goaprovider.h"
+@@ -746,6 +747,7 @@ typedef struct
+   GtkWidget *smtp_host;
+   GtkWidget *caldav_uri;
+   GtkWidget *carddav_uri;
++  GoaAccountPreset *preset; /* an account group's, else NULL */
+ } AccountData;
+ 
+ static void
+@@ -758,24 +760,19 @@ account_data_free (gpointer user_data)
+   g_clear_object (&data->dialog);
+   g_clear_object (&data->client);
+   g_clear_object (&data->object);
++  goa_account_preset_free (data->preset);
+   g_free (data);
+ }
+ 
+-static char *
+-dup_entry_text (GtkWidget *entry)
+-{
+-  return g_strstrip (g_strdup (gtk_editable_get_text (GTK_EDITABLE (entry))));
+-}
+-
+ /* FALSE when there is text and it is not an address to use. No text is no
+  * address.
+  */
+ static gboolean
+-read_dav_entry (GtkWidget   *entry,
+-                const char  *issuer,
+-                char       **out_uri)
++read_dav (const char  *input,
++          const char  *issuer,
++          char       **out_uri)
+ {
+-  g_autofree char *text = dup_entry_text (entry);
++  g_autofree char *text = g_strstrip (g_strdup (input != NULL ? input : ""));
+ 
+   if (*text == '\0')
+     return TRUE;
+@@ -784,14 +781,19 @@ read_dav_entry (GtkWidget   *entry,
+   return *out_uri != NULL;
+ }
+ 
+-/* What the person typed, or NULL when it cannot be right. */
++/* The sign-in for these values, or NULL when they cannot be right. */
+ static SignIn *
+-sign_in_new_from_entries (AccountData *data)
++sign_in_new (const char *address_input,
++             const char *issuer_input,
++             const char *imap_input,
++             const char *smtp_input,
++             const char *caldav_input,
++             const char *carddav_input)
+ {
+-  g_autofree char *address = dup_entry_text (data->address);
+-  g_autofree char *issuer = dup_entry_text (data->issuer);
+-  g_autofree char *imap_host = goa_mail_oauth_host_from_input (gtk_editable_get_text (GTK_EDITABLE (data->imap_host)), NULL);
+-  g_autofree char *smtp_host = goa_mail_oauth_host_from_input (gtk_editable_get_text (GTK_EDITABLE (data->smtp_host)), NULL);
++  g_autofree char *address = g_strstrip (g_strdup (address_input != NULL ? address_input : ""));
++  g_autofree char *issuer = g_strstrip (g_strdup (issuer_input != NULL ? issuer_input : ""));
++  g_autofree char *imap_host = goa_mail_oauth_host_from_input (imap_input, NULL);
++  g_autofree char *smtp_host = goa_mail_oauth_host_from_input (smtp_input, NULL);
+   g_autofree char *caldav_uri = NULL;
+   g_autofree char *carddav_uri = NULL;
+   SignIn *sign_in;
+@@ -799,8 +801,8 @@ sign_in_new_from_entries (AccountData *data)
+   if (!goa_utils_parse_email_address (address, NULL, NULL)
+       || !goa_mail_oauth_endpoint_is_safe (issuer, issuer)
+       || imap_host == NULL || smtp_host == NULL
+-      || !read_dav_entry (data->caldav_uri, issuer, &caldav_uri)
+-      || !read_dav_entry (data->carddav_uri, issuer, &carddav_uri))
++      || !read_dav (caldav_input, issuer, &caldav_uri)
++      || !read_dav (carddav_input, issuer, &carddav_uri))
+     return NULL;
+ 
+   sign_in = g_new0 (SignIn, 1);
+@@ -813,6 +815,17 @@ sign_in_new_from_entries (AccountData *data)
+   return sign_in;
+ }
+ 
++static SignIn *
++sign_in_new_from_entries (AccountData *data)
++{
++  return sign_in_new (gtk_editable_get_text (GTK_EDITABLE (data->address)),
++                      gtk_editable_get_text (GTK_EDITABLE (data->issuer)),
++                      gtk_editable_get_text (GTK_EDITABLE (data->imap_host)),
++                      gtk_editable_get_text (GTK_EDITABLE (data->smtp_host)),
++                      gtk_editable_get_text (GTK_EDITABLE (data->caldav_uri)),
++                      gtk_editable_get_text (GTK_EDITABLE (data->carddav_uri)));
++}
++
+ static void
+ on_entry_changed (GtkEditable *editable,
+                   AccountData *data)
+@@ -877,6 +890,19 @@ create_account_details_ui (AccountData *data)
+       return;
+     }
+ 
++  if (data->preset != NULL)
++    {
++      /* The hosts the person confirmed. */
++      fill_entry (data->address, data->preset->address);
++      fill_entry (data->issuer, data->preset->issuer);
++      fill_entry (data->imap_host, data->preset->imap_host);
++      fill_entry (data->smtp_host, data->preset->smtp_host);
++      fill_entry (data->caldav_uri, data->preset->caldav_uri);
++      fill_entry (data->carddav_uri, data->preset->carddav_uri);
++      on_entry_changed (NULL, data);
++      return;
++    }
++
+   g_signal_connect (data->address, "changed", G_CALLBACK (on_entry_changed), data);
+   g_signal_connect (data->issuer, "changed", G_CALLBACK (on_entry_changed), data);
+   g_signal_connect (data->imap_host, "changed", G_CALLBACK (on_entry_changed), data);
+@@ -892,7 +918,8 @@ revocation_endpoint_or_empty (const GoaMailOAuthServer *server)
+ }
+ 
+ static GVariant *
+-build_details (SignIn *sign_in)
++build_details (SignIn                 *sign_in,
++               const GoaAccountPreset *preset)
+ {
+   GVariantBuilder details;
+ 
+@@ -911,6 +938,7 @@ build_details (SignIn *sign_in)
+   if (sign_in->carddav_uri != NULL)
+     g_variant_builder_add (&details, "{ss}", "CardDavUri", sign_in->carddav_uri);
+   g_variant_builder_add (&details, "{ss}", "ContactsEnabled", sign_in->carddav_uri != NULL ? "true" : "false");
++  goa_account_preset_add_details (preset, &details);
+   return g_variant_builder_end (&details);
+ }
+ 
+@@ -961,7 +989,12 @@ add_account_sign_in_cb (GObject      *source,
+ 
+   if (!g_task_propagate_boolean (G_TASK (result), &error))
+     {
+-      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++      if (goa_provider_dialog_get_state (data->dialog) == GOA_DIALOG_DONE)
++        return;
++      /* Nothing in a preset's dialog can be changed to try again. */
++      if (data->preset != NULL)
++        goa_provider_task_return_error (task, g_steal_pointer (&error));
++      else
+         goa_provider_dialog_report_error (data->dialog, error);
+       return;
+     }
+@@ -971,7 +1004,7 @@ add_account_sign_in_cb (GObject      *source,
+                                 sign_in->address,
+                                 sign_in->address,
+                                 build_credentials (sign_in->tokens),
+-                                build_details (sign_in),
++                                build_details (sign_in, data->preset),
+                                 data->cancellable,
+                                 (GAsyncReadyCallback) add_account_credentials_cb,
+                                 g_object_ref (task));
+@@ -1014,11 +1047,31 @@ add_account (GoaProvider         *provider,
+              gpointer             user_data)
+ {
+   g_autoptr(GTask) task = NULL;
+-  AccountData *data = g_new0 (AccountData, 1);
++  g_autoptr(GoaAccountPreset) preset = goa_account_preset_take (G_OBJECT (provider));
++  AccountData *data;
++
++  if (preset != NULL)
++    {
++      /* Values the dialog would refuse would leave it with nothing to do. */
++      SignIn *sign_in = sign_in_new (preset->address, preset->issuer, preset->imap_host,
++                                     preset->smtp_host, preset->caldav_uri, preset->carddav_uri);
++
++      if (sign_in == NULL)
++        {
++          g_task_report_new_error (provider, callback, user_data, add_account,
++                                   G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++                                   _("The mail settings found for %s cannot be used"),
++                                   preset->address);
++          return;
++        }
++      sign_in_free (sign_in);
++    }
+ 
++  data = g_new0 (AccountData, 1);
+   data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
+   data->client = g_object_ref (client);
+   data->cancellable = g_cancellable_new ();
++  data->preset = g_steal_pointer (&preset);
+ 
+   task = g_task_new (provider, cancellable, callback, user_data);
+   g_task_set_check_cancellable (task, FALSE);
+diff --git a/src/goabackend/goamatrixprovider.c b/src/goabackend/goamatrixprovider.c
+index 559fd32..c11315e 100644
+--- a/src/goabackend/goamatrixprovider.c
++++ b/src/goabackend/goamatrixprovider.c
+@@ -28,6 +28,7 @@
+ 
+ #include <glib/gi18n-lib.h>
+ 
++#include "goaaccountpreset.h"
+ #include "goamatrixauth.h"
+ #include "goaprovider.h"
+ #include "goaproviderdialog.h"
+@@ -399,6 +400,8 @@ typedef struct
+   char *input;            /* what the person typed */
+   char *device_id;        /* reused on re-authentication, else NULL */
+   char *expected_user;    /* on re-authentication, else NULL */
++  char *login_hint;       /* from a preset, else NULL */
++  char *expected_issuer;  /* from a preset, else NULL */
+ 
+   /* results */
+   GoaMatrixServer *server;
+@@ -416,6 +419,8 @@ sign_in_free (gpointer data)
+   g_free (self->input);
+   g_free (self->device_id);
+   g_free (self->expected_user);
++  g_free (self->login_hint);
++  g_free (self->expected_issuer);
+   goa_matrix_server_free (self->server);
+   goa_matrix_tokens_free (self->tokens);
+   g_free (self->client_id);
+@@ -453,6 +458,9 @@ sign_in_thread (GTask        *task,
+   if (data->server == NULL)
+     goto fail;
+ 
++  if (!goa_account_preset_check_issuer (data->expected_issuer, data->server->issuer, &error))
++    goto fail;
++
+   /* Register the loopback redirect without a port, as the spec requires,
+    * and sign in on the port the listener got (RFC 8252 §7.3).
+    */
+@@ -472,7 +480,9 @@ sign_in_thread (GTask        *task,
+                          goa_matrix_build_authorization_uri (data->server, data->client_id,
+                                                              goa_matrix_loopback_get_redirect_uri (loopback),
+                                                              data->device, state, challenge,
+-                                                             data->expected_user != NULL ? data->expected_user : data->input));
++                                                             data->expected_user != NULL ? data->expected_user
++                                                             : data->login_hint != NULL ? data->login_hint
++                                                             : data->input));
+ 
+   code = goa_matrix_loopback_wait (loopback, state, SIGN_IN_TIMEOUT_SECONDS, cancellable, &error);
+   if (code == NULL)
+@@ -521,6 +531,7 @@ typedef struct
+   GoaObject *object;        /* re-authentication only */
+   GCancellable *cancellable;
+   GtkWidget *entry;
++  GoaAccountPreset *preset; /* an account group's, else NULL */
+ } AccountData;
+ 
+ static void
+@@ -533,6 +544,7 @@ account_data_free (gpointer user_data)
+   g_clear_object (&data->dialog);
+   g_clear_object (&data->client);
+   g_clear_object (&data->object);
++  goa_account_preset_free (data->preset);
+   g_free (data);
+ }
+ 
+@@ -569,10 +581,17 @@ create_account_details_ui (AccountData *data,
+                              goa_account_get_identity (goa_object_peek_account (data->object)));
+       gtk_editable_set_editable (GTK_EDITABLE (data->entry), FALSE);
+     }
++  else if (data->preset != NULL)
++    {
++      /* The homeserver the person confirmed. "changed" makes the dialog ready. */
++      gtk_editable_set_text (GTK_EDITABLE (data->entry), data->preset->server);
++      gtk_editable_set_editable (GTK_EDITABLE (data->entry), FALSE);
++    }
+ }
+ 
+ static GVariant *
+-build_details (SignIn *sign_in)
++build_details (SignIn                 *sign_in,
++               const GoaAccountPreset *preset)
+ {
+   GVariantBuilder details;
+ 
+@@ -587,6 +606,7 @@ build_details (SignIn *sign_in)
+   g_variant_builder_add (&details, "{ss}", "ClientId", sign_in->client_id);
+   g_variant_builder_add (&details, "{ss}", "DeviceId", sign_in->device);
+   g_variant_builder_add (&details, "{ss}", "ChatEnabled", "true");
++  goa_account_preset_add_details (preset, &details);
+   return g_variant_builder_end (&details);
+ }
+ 
+@@ -624,7 +644,12 @@ add_account_sign_in_cb (GObject      *source,
+ 
+   if (!g_task_propagate_boolean (G_TASK (result), &error))
+     {
+-      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++      if (goa_provider_dialog_get_state (data->dialog) == GOA_DIALOG_DONE)
++        return;
++      /* Nothing in a preset's dialog can be changed to try again. */
++      if (data->preset != NULL)
++        goa_provider_task_return_error (task, g_steal_pointer (&error));
++      else
+         goa_provider_dialog_report_error (data->dialog, error);
+       return;
+     }
+@@ -634,7 +659,7 @@ add_account_sign_in_cb (GObject      *source,
+                                 sign_in->user_id,
+                                 sign_in->user_id,
+                                 build_credentials (sign_in->tokens),
+-                                build_details (sign_in),
++                                build_details (sign_in, data->preset),
+                                 data->cancellable,
+                                 (GAsyncReadyCallback) add_account_credentials_cb,
+                                 g_object_ref (task));
+@@ -653,6 +678,11 @@ start_sign_in (GTask               *task,
+   sign_in->input = g_strdup (gtk_editable_get_text (GTK_EDITABLE (data->entry)));
+   sign_in->device_id = g_strdup (device_id);
+   sign_in->expected_user = g_strdup (expected_user);
++  if (data->preset != NULL)
++    {
++      sign_in->login_hint = g_strdup (data->preset->user_id);
++      sign_in->expected_issuer = g_strdup (data->preset->issuer);
++    }
+ 
+   worker = g_task_new (g_task_get_source_object (task), data->cancellable, callback, g_object_ref (task));
+   g_task_set_task_data (worker, sign_in, sign_in_free);
+@@ -681,11 +711,28 @@ add_account (GoaProvider         *provider,
+              gpointer             user_data)
+ {
+   g_autoptr(GTask) task = NULL;
+-  AccountData *data = g_new0 (AccountData, 1);
++  g_autoptr(GoaAccountPreset) preset = goa_account_preset_take (G_OBJECT (provider));
++  AccountData *data;
++
++  if (preset != NULL)
++    {
++      /* A value the dialog would refuse would leave it with nothing to do. */
++      g_autofree char *server = NULL;
++      GError *error = NULL;
++
++      server = goa_matrix_server_name_from_input (preset->server, &error);
++      if (server == NULL)
++        {
++          g_task_report_error (provider, callback, user_data, add_account, error);
++          return;
++        }
++    }
+ 
++  data = g_new0 (AccountData, 1);
+   data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
+   data->client = g_object_ref (client);
+   data->cancellable = g_cancellable_new ();
++  data->preset = g_steal_pointer (&preset);
+ 
+   task = g_task_new (provider, cancellable, callback, user_data);
+   g_task_set_check_cancellable (task, FALSE);
+diff --git a/src/goabackend/goamsgraphprovider.c b/src/goabackend/goamsgraphprovider.c
+index c2e24f1..6cbbc03 100644
+--- a/src/goabackend/goamsgraphprovider.c
++++ b/src/goabackend/goamsgraphprovider.c
+@@ -25,6 +25,7 @@
+ #include <json-glib/json-glib.h>
+ 
+ #include "goaauthflowbutton.h"
++#include "goaaccountpreset.h"
+ #include "goaprovider.h"
+ #include "goaproviderdialog.h"
+ #include "goaprovider-priv.h"
+@@ -627,6 +628,10 @@ add_account (GoaProvider         *provider,
+   data = g_new0 (AccountData, 1);
+   data->dialog = goa_provider_dialog_new_full (provider, client, parent, 480, 460);
+   data->client = g_object_ref (client);
++  g_object_set_data_full (G_OBJECT (data->dialog),
++                          "goa-account-preset",
++                          goa_account_preset_take (G_OBJECT (provider)),
++                          (GDestroyNotify) goa_account_preset_free);
+ 
+   task = g_task_new (provider, cancellable, callback, user_data);
+   g_task_set_check_cancellable (task, FALSE);
+diff --git a/src/goabackend/goaoauth2provider.c b/src/goabackend/goaoauth2provider.c
+index 07e8748..b32f9cf 100644
+--- a/src/goabackend/goaoauth2provider.c
++++ b/src/goabackend/goaoauth2provider.c
+@@ -26,6 +26,7 @@
+ #include <json-glib/json-glib.h>
+ 
+ #include "goaauthflowbutton.h"
++#include "goaaccountpreset.h"
+ #include "goaprovider.h"
+ #include "goaproviderdialog.h"
+ #include "goautils.h"
+@@ -1577,6 +1578,8 @@ add_account_authorize_uri_cb (GoaOAuth2Provider *provider,
+ 
+   g_variant_builder_init (&details, G_VARIANT_TYPE ("a{ss}"));
+   goa_oauth2_provider_add_account_key_values (self, &details);
++  goa_account_preset_add_details (g_object_get_data (G_OBJECT (data->dialog), "goa-account-preset"),
++                                  &details);
+ 
+   goa_manager_call_add_account (goa_client_get_manager (data->client),
+                                 goa_provider_get_provider_type (GOA_PROVIDER (self)),
+diff --git a/src/goabackend/goaowncloudprovider.c b/src/goabackend/goaowncloudprovider.c
+index 46daf59..8ef6c46 100644
+--- a/src/goabackend/goaowncloudprovider.c
++++ b/src/goabackend/goaowncloudprovider.c
+@@ -26,6 +26,7 @@
+ 
+ #include "goaauthflowbutton.h"
+ #include "goaoauth2provider-priv.h"
++#include "goaaccountpreset.h"
+ #include "goaprovider.h"
+ #include "goaproviderdialog.h"
+ #include "goasouplogger.h"
+@@ -706,6 +707,8 @@ typedef struct
+   GtkWidget *discovery_status;
+   GtkWidget *discovery_spinner;
+   unsigned int discovery_id;
++  GoaAccountPreset *preset; /* an account group's, else NULL */
++  GTask *task;              /* unowned; set with a preset */
+ } AddAccountData;
+ 
+ static void
+@@ -721,6 +724,7 @@ add_account_data_free (gpointer user_data)
+   g_cancellable_cancel (data->discover);
+   g_clear_object (&data->discover);
+   g_clear_handle_id (&data->discovery_id, g_source_remove);
++  goa_account_preset_free (data->preset);
+   g_free (data);
+ }
+ 
+@@ -752,6 +756,19 @@ loginflow2_query_cb (GObject      *unused,
+     {
+       g_debug ("%s(): %s", G_STRFUNC, error->message);
+ 
++      /* The server field starts a new query when it changes, which a
++       * preset's cannot. A certificate error ends the flow too.
++       */
++      if (data->preset != NULL)
++        {
++          /* Closing the dialog drops the reference that the task had. */
++          g_autoptr(GTask) task = g_object_ref (data->task);
++
++          if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++            goa_provider_task_return_error (task, g_steal_pointer (&error));
++          return;
++        }
++
+       goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_IDLE);
+       gtk_widget_set_visible (data->discovery_status, FALSE);
+       gtk_accessible_update_state (GTK_ACCESSIBLE (data->uri),
+@@ -918,6 +935,12 @@ create_account_details_ui (GoaProvider    *provider,
+       gtk_editable_set_text (GTK_EDITABLE (data->uri), server);
+       gtk_editable_set_editable (GTK_EDITABLE (data->uri), FALSE);
+     }
++  else if (data->preset != NULL)
++    {
++      /* The server the person confirmed. "changed" starts the query. */
++      gtk_editable_set_text (GTK_EDITABLE (data->uri), data->preset->server);
++      gtk_editable_set_editable (GTK_EDITABLE (data->uri), FALSE);
++    }
+ }
+ 
+ 
+@@ -1014,6 +1037,7 @@ add_account_loginflow2_cb (GObject      *unused,
+   g_variant_builder_add (&details, "{ss}", "ContactsEnabled", "true");
+   g_variant_builder_add (&details, "{ss}", "CardDavUri", dav_uri);
+   g_variant_builder_add (&details, "{ss}", "AcceptSslErrors", "false");
++  goa_account_preset_add_details (data->preset, &details);
+ 
+   goa_manager_call_add_account (goa_client_get_manager (data->client),
+                                 goa_provider_get_provider_type (provider),
+@@ -1073,11 +1097,14 @@ add_account (GoaProvider         *provider,
+   data->dialog = goa_provider_dialog_new (provider, client, parent);
+   data->client = g_object_ref (client);
+   data->cancellable = g_cancellable_new ();
++  data->preset = goa_account_preset_take (G_OBJECT (provider));
+ 
+   task = g_task_new (provider, cancellable, callback, user_data);
+   g_task_set_check_cancellable (task, FALSE);
+   g_task_set_source_tag (task, add_account);
+   g_task_set_task_data (task, data, add_account_data_free);
++  if (data->preset != NULL)
++    data->task = task;
+ 
+   create_account_details_ui (provider, data, TRUE);
+   g_signal_connect_object (data->dialog,
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index 61f6c47..d2526b6 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -3,6 +3,9 @@ libgoa_backend_headers_built = []
+ libgoa_backend_sources = files(
+   'goaauthflowbutton.c',
+   'goaoauth2provider.c',
++  'goaaccountgroup.c',
++  'goaaccountgroupadd.c',
++  'goaaccountpreset.c',
+   'goabackendinit.c',
+   'goadavclient.c',
+   'goadavconfig.c',
+@@ -178,8 +181,7 @@ test_discovery = executable(
+ )
+ test('discovery', test_discovery, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
+-# The account group's logic, against fake add and remove functions. No
+-# dialog uses it yet, so only its test builds it.
++# The account group's logic, against fake add and remove functions.
+ test_account_group = executable(
+   'test-account-group',
+   files('test-account-group.c', 'goaaccountgroup.c'),
+@@ -190,6 +192,42 @@ test_account_group = executable(
+ )
+ test('account-group', test_account_group, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
++# The presets of the group's add flows, with fake providers in place of the
++# real ones, so no display.
++test_account_preset = executable(
++  'test-account-preset',
++  files('test-account-preset.c', 'goaaccountgroup.c', 'goaaccountgroupadd.c',
++        'goaaccountpreset.c', 'goamatrixauth.c'),
++  include_directories: incs,
++  dependencies: [libgoa_dep, gtk_dep, gio_dep, json_glib_dep, libsoup_dep],
++  c_args: cflags,
++  install: false,
++)
++test('account-preset', test_account_preset, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
++
++# The real providers' add flows with a preset, their dialogs driven on an X
++# server of their own against fake servers. Skipped without a display or
++# dbus-daemon.
++if enable_mail_oauth and enable_ms_graph
++  test_preset_dialog = executable(
++    'test-preset-dialog',
++    files('test-preset-dialog.c'),
++    include_directories: incs,
++    dependencies: [libgoa_backend_dep, libadwaita_dep, libsoup_dep, json_glib_dep],
++    c_args: cflags,
++    export_dynamic: true,
++    install: false,
++  )
++  xvfb_run = find_program('xvfb-run', required: false)
++  preset_dialog_env = ['GTK_A11Y=none', 'GSK_RENDERER=cairo']
++  if xvfb_run.found()
++    test('preset-dialog', xvfb_run, args: ['-a', test_preset_dialog], env: preset_dialog_env,
++         is_parallel: false, timeout: 240)
++  else
++    test('preset-dialog', test_preset_dialog, env: preset_dialog_env, is_parallel: false, timeout: 240)
++  endif
++endif
++
+ # The client of the unofficial Tuta SDK's helper, against a fake helper. It is
+ # built whether or not the provider is.
+ test_tuta_helper = executable(
+diff --git a/src/goabackend/test-account-preset.c b/src/goabackend/test-account-preset.c
+new file mode 100644
+index 0000000..8abbbb3
+--- /dev/null
++++ b/src/goabackend/test-account-preset.c
+@@ -0,0 +1,317 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * The presets of an account group's add flows, and the function that starts
++ * them, with fake providers in place of the real ones: no dialog and no
++ * display. Nothing leaves the computer.
++ */
++
++#include "config.h"
++
++#include "goaaccountgroupadd.h"
++#include "goaaccountpreset.h"
++
++#define ADDRESS "alice@example.org"
++#define ISSUER "https://auth.example.org/"
++
++static GoaDiscoveryMatrix matrix = {
++  .homeserver_url = "https://matrix.example.org",
++  .issuer = ISSUER,
++  .user_id = "@alice:example.org",
++};
++static GoaDiscoveryServer imap = { .host = "imap.example.org", .port = 993 };
++static GoaDiscoveryServer smtp = { .host = "smtp.example.org", .port = 465 };
++static GoaDiscoveryMail mail = { .imap = &imap, .smtp = &smtp, .issuer = ISSUER };
++static GoaDiscoveryDav calendar = { .url = "https://dav.example.org/cal/", .issuer = ISSUER };
++/* Another sign-in server: the mail token must not go there. */
++static GoaDiscoveryDav contacts = {
++  .url = "https://cards.example.org/card/",
++  .issuer = "https://other.example.org/",
++};
++static GoaDiscovery everything = {
++  .address = ADDRESS,
++  .matrix = &matrix,
++  .mail = &mail,
++  .calendar = &calendar,
++  .contacts = &contacts,
++  .nextcloud_url = "https://cloud.example.org/nc",
++};
++
++static const char *
++lookup (GVariant *details, const char *key)
++{
++  const char *value = NULL;
++
++  g_variant_lookup (details, key, "&s", &value);
++  return value;
++}
++
++static GVariant *
++details_of (const GoaAccountPreset *preset)
++{
++  GVariantBuilder builder;
++
++  g_variant_builder_init (&builder, G_VARIANT_TYPE ("a{ss}"));
++  goa_account_preset_add_details (preset, &builder);
++  return g_variant_ref_sink (g_variant_builder_end (&builder));
++}
++
++static GoaAccountPreset *
++preset_of (const GoaDiscovery *discovery, const char *provider_type)
++{
++  g_autoptr(GError) error = NULL;
++  GoaAccountPreset *preset = goa_account_preset_new (discovery, provider_type, ADDRESS, &error);
++
++  g_assert_no_error (error);
++  g_assert_nonnull (preset);
++  return preset;
++}
++
++static void
++test_server_values (void)
++{
++  g_autoptr(GoaAccountPreset) chat = preset_of (&everything, "matrix");
++  g_autoptr(GoaAccountPreset) post = preset_of (&everything, "mail_oauth");
++  g_autoptr(GoaAccountPreset) cloud = preset_of (&everything, "owncloud");
++  g_autoptr(GoaAccountPreset) graph = preset_of (&everything, "ms_graph");
++
++  g_assert_cmpstr (chat->server, ==, "https://matrix.example.org");
++  g_assert_cmpstr (chat->issuer, ==, ISSUER);
++  g_assert_cmpstr (chat->user_id, ==, "@alice:example.org");
++
++  g_assert_cmpstr (post->address, ==, ADDRESS);
++  g_assert_cmpstr (post->issuer, ==, ISSUER);
++  g_assert_cmpstr (post->imap_host, ==, "imap.example.org");
++  g_assert_cmpstr (post->smtp_host, ==, "smtp.example.org");
++  g_assert_cmpstr (post->caldav_uri, ==, "https://dav.example.org/cal/");
++  g_assert_null (post->carddav_uri);
++
++  g_assert_cmpstr (cloud->server, ==, "https://cloud.example.org/nc");
++  g_assert_cmpstr (graph->address, ==, ADDRESS);
++  g_assert_null (graph->server);
++}
++
++static void
++test_group_detail (void)
++{
++  g_autoptr(GoaAccountPreset) preset = preset_of (&everything, "matrix");
++  g_autoptr(GVariant) with = details_of (preset);
++  g_autoptr(GVariant) without = details_of (NULL);
++
++  g_assert_cmpstr (lookup (with, "Group"), ==, ADDRESS);
++  g_assert_cmpuint (g_variant_n_children (without), ==, 0);
++}
++
++static void
++test_provider_holds_preset_once (void)
++{
++  g_autoptr(GObject) provider = g_object_new (G_TYPE_OBJECT, NULL);
++  g_autoptr(GoaAccountPreset) taken = NULL;
++
++  g_assert_null (goa_account_preset_take (provider));
++  goa_account_preset_offer (provider, preset_of (&everything, "owncloud"));
++  taken = goa_account_preset_take (provider);
++  g_assert_nonnull (taken);
++  g_assert_null (goa_account_preset_take (provider));
++}
++
++static void
++test_issuer (void)
++{
++  g_autoptr(GoaAccountPreset) preset = preset_of (&everything, "matrix");
++  g_autoptr(GError) error = NULL;
++
++  g_assert_true (goa_account_preset_check_issuer (NULL, "https://any.example.net/", &error));
++  g_assert_true (goa_account_preset_check_issuer (preset->issuer, ISSUER, &error));
++  g_assert_false (goa_account_preset_check_issuer (preset->issuer, "https://evil.example.net/", &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++  g_clear_error (&error);
++  g_assert_false (goa_account_preset_check_issuer (preset->issuer, NULL, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++}
++
++static void
++assert_refused (const GoaDiscovery *discovery, const char *provider_type, int code)
++{
++  g_autoptr(GError) error = NULL;
++
++  g_assert_null (goa_account_preset_new (discovery, provider_type, ADDRESS, &error));
++  g_assert_error (error, G_IO_ERROR, code);
++}
++
++static void
++test_insecure_server (void)
++{
++  /* Not even on loopback: the person typed none of these. */
++  const char *bad[] = { "http://cloud.example.org", "http://127.0.0.1:8080", "cloud.example.org" };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (bad); i++)
++    {
++      GoaDiscoveryMatrix bad_matrix = matrix;
++      GoaDiscoveryMail bad_mail = mail;
++      GoaDiscoveryDav bad_calendar = calendar;
++      GoaDiscovery discovery = everything;
++
++      discovery.nextcloud_url = (char *) bad[i];
++      assert_refused (&discovery, "owncloud", G_IO_ERROR_PERMISSION_DENIED);
++
++      bad_matrix.homeserver_url = (char *) bad[i];
++      discovery.matrix = &bad_matrix;
++      assert_refused (&discovery, "matrix", G_IO_ERROR_PERMISSION_DENIED);
++
++      bad_mail.issuer = (char *) bad[i];
++      discovery.mail = &bad_mail;
++      assert_refused (&discovery, "mail_oauth", G_IO_ERROR_PERMISSION_DENIED);
++
++      discovery.mail = &mail;
++      bad_calendar.url = (char *) bad[i];
++      discovery.calendar = &bad_calendar;
++      assert_refused (&discovery, "mail_oauth", G_IO_ERROR_PERMISSION_DENIED);
++    }
++}
++
++/* The OAuth mail provider only does TLS on ports 993 and 465, with the
++ * address as the user name. An account with anything else could not connect.
++ */
++static void
++test_mail_settings (void)
++{
++  const GoaDiscoveryServer bad_imap[] = {
++    { .host = "imap.example.org", .port = 143, .starttls = TRUE },
++    { .host = "imap.example.org", .port = 993, .starttls = TRUE },
++    { .host = "imap.example.org", .port = 1993 },
++    { .host = "imap.example.org", .port = 993, .username = "alice" },
++  };
++  const GoaDiscoveryServer bad_smtp[] = {
++    { .host = "smtp.example.org", .port = 587, .starttls = TRUE },
++    { .host = "smtp.example.org", .port = 465, .starttls = TRUE },
++    { .host = "smtp.example.org", .port = 2465 },
++    { .host = "smtp.example.org", .port = 465, .username = "alice" },
++  };
++  GoaDiscoveryServer named_imap = imap;
++  GoaDiscoveryMail named_mail = mail;
++  GoaDiscovery discovery = everything;
++  g_autoptr(GoaAccountPreset) preset = NULL;
++
++  discovery.mail = &named_mail;
++  for (gsize i = 0; i < G_N_ELEMENTS (bad_imap); i++)
++    {
++      named_mail = mail;
++      named_mail.imap = (GoaDiscoveryServer *) &bad_imap[i];
++      assert_refused (&discovery, "mail_oauth", G_IO_ERROR_NOT_SUPPORTED);
++      named_mail = mail;
++      named_mail.smtp = (GoaDiscoveryServer *) &bad_smtp[i];
++      assert_refused (&discovery, "mail_oauth", G_IO_ERROR_NOT_SUPPORTED);
++    }
++
++  /* The address, however it is spelt, is what the provider uses. */
++  named_mail = mail;
++  named_imap.username = "Alice@Example.org";
++  named_mail.imap = &named_imap;
++  preset = preset_of (&discovery, "mail_oauth");
++}
++
++static void
++test_nothing_found (void)
++{
++  GoaDiscovery nothing = { .address = ADDRESS };
++
++  assert_refused (&nothing, "matrix", G_IO_ERROR_NOT_FOUND);
++  assert_refused (&nothing, "mail_oauth", G_IO_ERROR_NOT_FOUND);
++  assert_refused (&nothing, "owncloud", G_IO_ERROR_NOT_FOUND);
++  assert_refused (&everything, "icloud", G_IO_ERROR_NOT_SUPPORTED);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Fake providers: only "matrix" is built. Its sign-in is closed or fails. */
++
++static GString *started;
++
++GoaProvider *
++goa_provider_get_for_provider_type (const char *provider_type)
++{
++  if (!g_str_equal (provider_type, "matrix"))
++    return NULL;
++  return (GoaProvider *) g_object_new (G_TYPE_OBJECT, NULL);
++}
++
++void
++goa_provider_add_account (GoaProvider         *provider,
++                          GoaClient           *client,
++                          GtkWidget           *parent,
++                          GCancellable        *cancellable,
++                          GAsyncReadyCallback  callback,
++                          gpointer             user_data)
++{
++  g_autoptr(GoaAccountPreset) preset = goa_account_preset_take (G_OBJECT (provider));
++  g_autoptr(GTask) task = g_task_new (provider, cancellable, callback, user_data);
++
++  g_assert_nonnull (preset);
++  g_string_append_printf (started, "%s %s;", preset->server, preset->group);
++  g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "closed");
++}
++
++GoaObject *
++goa_provider_add_account_finish (GoaProvider *provider, GAsyncResult *result, GError **error)
++{
++  return g_task_propagate_pointer (G_TASK (result), error);
++}
++
++static void
++on_added (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  GAsyncResult **out = user_data;
++
++  *out = g_object_ref (result);
++}
++
++static void
++test_add (void)
++{
++  const GoaAccountGroupOps ops = {
++    .add = goa_account_group_add_member,
++    .add_finish = goa_account_group_add_member_finish,
++  };
++  GoaAccountGroupFlow flow = { .discovery = &everything };
++  g_autoptr(GoaAccountGroup) group = goa_account_group_new (&everything);
++  g_autoptr(GAsyncResult) result = NULL;
++  g_autoptr(GError) error = NULL;
++
++  started = g_string_new (NULL);
++  goa_account_group_confirm (group);
++  goa_account_group_add_async (group, &ops, &flow, NULL, on_added, &result);
++  while (result == NULL)
++    g_main_context_iteration (NULL, TRUE);
++
++  g_assert_false (goa_account_group_add_finish (group, result, &error));
++  g_assert_cmpstr (started->str, ==, "https://matrix.example.org " ADDRESS ";");
++  g_assert_cmpuint (goa_account_group_get_n_members (group), ==, 3);
++  for (guint i = 0; i < 3; i++)
++    {
++      const GoaAccountGroupMember *member = goa_account_group_get_member (group, i);
++      int code = g_str_equal (member->provider_type, "matrix") ? G_IO_ERROR_CANCELLED
++                                                               : G_IO_ERROR_NOT_SUPPORTED;
++
++      g_assert_null (member->account);
++      g_assert_error (member->error, G_IO_ERROR, code);
++    }
++  g_string_free (started, TRUE);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/account-preset/server-values", test_server_values);
++  g_test_add_func ("/account-preset/group-detail", test_group_detail);
++  g_test_add_func ("/account-preset/offered-once", test_provider_holds_preset_once);
++  g_test_add_func ("/account-preset/issuer", test_issuer);
++  g_test_add_func ("/account-preset/insecure-server", test_insecure_server);
++  g_test_add_func ("/account-preset/mail-settings", test_mail_settings);
++  g_test_add_func ("/account-preset/nothing-found", test_nothing_found);
++  g_test_add_func ("/account-preset/add", test_add);
++  return g_test_run ();
++}
+diff --git a/src/goabackend/test-preset-dialog.c b/src/goabackend/test-preset-dialog.c
+new file mode 100644
+index 0000000..a37b780
+--- /dev/null
++++ b/src/goabackend/test-preset-dialog.c
+@@ -0,0 +1,770 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ *
++ * Runs the add flows of the real providers with an account group's preset, and
++ * uses their dialogs as a person would. goa-daemon is a fake on a private bus
++ * that records what AddAccount is given; the Matrix, mail, Nextcloud and
++ * Microsoft servers are a fake on the loopback interface, where the presets,
++ * made by hand, may use http; and opening the web browser only records the
++ * address. Skipped (77) without a display or dbus-daemon.
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include <adwaita.h>
++#include <libsoup/soup.h>
++
++#include "goaaccountpreset.h"
++#include "goamailoauth.h"
++#include "goaoauth2provider-priv.h"
++#include "goaprovider-priv.h"
++#include "goaproviderdialog.h"
++
++#define GROUP "alice@example.org"
++
++/* GoaDialogState is not public: these are its values. */
++enum { DIALOG_IDLE, DIALOG_READY, DIALOG_BUSY, DIALOG_ERROR, DIALOG_DONE };
++
++static GoaClient *client;
++static GtkWidget *window;
++static char *base;           /* the fake server, without a trailing slash */
++static char *issuer;         /* the same, as an issuer */
++static char *browser_uri;    /* the last address the browser was given */
++static SoupSession *browser;
++
++/* What AddAccount was last given, and how often it was called. */
++static GVariant *added_details;
++static guint n_add_calls;
++
++/* What the provider answered. */
++static gboolean finished;
++static GoaObject *added;
++static GError *failure;
++
++static gboolean nextcloud_broken;
++/* The Matrix device that the sign-in page was asked for. */
++static char *device;
++
++static gboolean
++on_tick (gpointer user_data)
++{
++  return G_SOURCE_CONTINUE;
++}
++
++#define wait_until(condition)                                           \
++  G_STMT_START {                                                        \
++    gint64 deadline = g_get_monotonic_time () + 30 * G_USEC_PER_SEC;    \
++    while (!(condition))                                                \
++      {                                                                 \
++        if (g_get_monotonic_time () > deadline)                         \
++          g_error ("Timed out waiting for: %s", #condition);            \
++        g_main_context_iteration (NULL, TRUE);                          \
++      }                                                                 \
++  } G_STMT_END
++
++static void
++settle (void)
++{
++  gint64 deadline = g_get_monotonic_time () + G_USEC_PER_SEC / 2;
++
++  while (g_get_monotonic_time () < deadline)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The web browser: these take the place of GIO's. */
++
++void
++g_app_info_launch_default_for_uri_async (const char          *uri,
++                                         GAppLaunchContext   *context,
++                                         GCancellable        *cancellable,
++                                         GAsyncReadyCallback  callback,
++                                         gpointer             user_data)
++{
++  g_set_str (&browser_uri, uri);
++  if (callback != NULL)
++    {
++      g_autoptr(GTask) task = g_task_new (NULL, cancellable, callback, user_data);
++
++      g_task_return_boolean (task, TRUE);
++    }
++}
++
++gboolean
++g_app_info_launch_default_for_uri_finish (GAsyncResult  *result,
++                                          GError       **error)
++{
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++static char *
++dup_query_value (const char *uri, const char *key)
++{
++  g_autoptr(GUri) parsed = g_uri_parse (uri, G_URI_FLAGS_ENCODED, NULL);
++  g_autoptr(GHashTable) query = NULL;
++
++  g_assert_nonnull (parsed);
++  query = g_uri_parse_params (g_uri_get_query (parsed), -1, "&", G_URI_PARAMS_WWW_FORM, NULL);
++  g_assert_nonnull (query);
++  return g_strdup (g_hash_table_lookup (query, key));
++}
++
++static void
++on_redirected (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  g_autoptr(GBytes) body = soup_session_send_and_read_finish (SOUP_SESSION (source), result, NULL);
++}
++
++/* The sign-in page sends the person back to the loopback listener. */
++static void
++browser_returns (const char *answer)
++{
++  g_autofree char *scope = NULL;
++  g_autofree char *redirect = NULL;
++  g_autofree char *state = NULL;
++  g_autofree char *escaped_state = NULL;
++  g_autofree char *escaped_issuer = NULL;
++  g_autofree char *uri = NULL;
++  g_autoptr(SoupMessage) message = NULL;
++
++  wait_until (browser_uri != NULL);
++  scope = dup_query_value (browser_uri, "scope");
++  if (strstr (scope, ":device:") != NULL)
++    g_set_str (&device, strstr (scope, ":device:") + strlen (":device:"));
++  redirect = dup_query_value (browser_uri, "redirect_uri");
++  state = dup_query_value (browser_uri, "state");
++  escaped_state = g_uri_escape_string (state, NULL, FALSE);
++  escaped_issuer = g_uri_escape_string (issuer, NULL, FALSE);
++  uri = g_strdup_printf ("%s?%s&state=%s&iss=%s", redirect, answer, escaped_state, escaped_issuer);
++  message = soup_message_new (SOUP_METHOD_GET, uri);
++  soup_session_send_and_read_async (browser, message, G_PRIORITY_DEFAULT, NULL, on_redirected, NULL);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The fake server, in a thread of its own: some requests are synchronous. */
++
++static void
++answer (SoupServerMessage *message, guint status, const char *json)
++{
++  soup_server_message_set_status (message, status, NULL);
++  soup_server_message_set_response (message, "application/json", SOUP_MEMORY_COPY, json, strlen (json));
++}
++
++static void
++on_request (SoupServer        *server,
++            SoupServerMessage *message,
++            const char        *path,
++            GHashTable        *query,
++            gpointer           user_data)
++{
++  g_autofree char *json = NULL;
++
++  if (g_str_equal (path, "/_matrix/client/v1/auth_metadata")
++      || g_str_equal (path, "/.well-known/oauth-authorization-server"))
++    {
++      json = g_strdup_printf ("{\"issuer\": \"%s\","
++                              " \"authorization_endpoint\": \"%sauthorize\","
++                              " \"token_endpoint\": \"%stoken\","
++                              " \"registration_endpoint\": \"%sregister\","
++                              " \"scopes_supported\": [\"" GOA_MAIL_OAUTH_SCOPE "\"],"
++                              " \"response_types_supported\": [\"code\"],"
++                              " \"grant_types_supported\": [\"authorization_code\", \"refresh_token\"],"
++                              " \"token_endpoint_auth_methods_supported\": [\"none\"],"
++                              " \"code_challenge_methods_supported\": [\"S256\"],"
++                              " \"authorization_response_iss_parameter_supported\": true}",
++                              issuer, issuer, issuer, issuer);
++      answer (message, 200, json);
++    }
++  else if (g_str_equal (path, "/register"))
++    answer (message, 201, "{\"client_id\": \"client\"}");
++  else if (g_str_equal (path, "/token"))
++    answer (message, 200, "{\"access_token\": \"access\", \"refresh_token\": \"refresh\","
++                          " \"token_type\": \"Bearer\", \"expires_in\": 3600}");
++  else if (g_str_equal (path, "/_matrix/client/v3/account/whoami"))
++    {
++      /* Set before the redirect, which this request follows. */
++      json = g_strdup_printf ("{\"user_id\": \"@alice:example.org\", \"device_id\": \"%s\"}", device);
++      answer (message, 200, json);
++    }
++  else if (g_str_equal (path, "/nc/index.php/login/v2") && !g_atomic_int_get (&nextcloud_broken))
++    {
++      json = g_strdup_printf ("{\"login\": \"%s/nc/login\","
++                              " \"poll\": {\"endpoint\": \"%s/nc/poll\", \"token\": \"t\"}}",
++                              base, base);
++      answer (message, 200, json);
++    }
++  else if (g_str_equal (path, "/nc/poll"))
++    {
++      json = g_strdup_printf ("{\"server\": \"%s/nc\", \"loginName\": \"alice\","
++                              " \"appPassword\": \"secret\"}", base);
++      answer (message, 200, json);
++    }
++  else
++    answer (message, 500, "{}");
++}
++
++static gpointer
++serve (gpointer user_data)
++{
++  GAsyncQueue *ready = user_data;
++  g_autoptr(GMainContext) context = g_main_context_new ();
++  g_autoptr(GMainLoop) loop = g_main_loop_new (context, FALSE);
++  g_autoptr(GError) error = NULL;
++  SoupServer *server;
++  GSList *uris;
++
++  g_main_context_push_thread_default (context);
++  server = soup_server_new (NULL, NULL);
++  soup_server_add_handler (server, NULL, on_request, NULL, NULL);
++  soup_server_listen_local (server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error);
++  g_assert_no_error (error);
++  uris = soup_server_get_uris (server);
++  g_async_queue_push (ready, g_strdup_printf ("http://127.0.0.1:%d", g_uri_get_port (uris->data)));
++  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
++  g_main_loop_run (loop);
++  return NULL;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The fake goa-daemon */
++
++static GDBusObjectManagerServer *objects;
++
++static gboolean
++on_add_account (GoaManager            *manager,
++                GDBusMethodInvocation *invocation,
++                const char            *provider,
++                const char            *identity,
++                const char            *presentation_identity,
++                GVariant              *credentials,
++                GVariant              *details,
++                gpointer               user_data)
++{
++  g_autofree char *path = g_strdup_printf ("/org/gnome/OnlineAccounts/Accounts/account_%u", ++n_add_calls);
++  g_autoptr(GoaObjectSkeleton) object = goa_object_skeleton_new (path);
++  g_autoptr(GoaAccount) account = goa_account_skeleton_new ();
++
++  g_clear_pointer (&added_details, g_variant_unref);
++  added_details = g_variant_ref (details);
++  goa_account_set_provider_type (account, provider);
++  goa_account_set_identity (account, identity);
++  goa_object_skeleton_set_account (object, account);
++  g_dbus_object_manager_server_export (objects, G_DBUS_OBJECT_SKELETON (object));
++  goa_manager_complete_add_account (manager, invocation, path);
++  return TRUE;
++}
++
++static void
++on_name_acquired (GDBusConnection *connection, const char *name, gpointer user_data)
++{
++  *(gboolean *) user_data = TRUE;
++}
++
++static void
++on_client (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  g_autoptr(GError) error = NULL;
++
++  client = goa_client_new_finish (result, &error);
++  g_assert_no_error (error);
++}
++
++static void
++start_daemon (void)
++{
++  g_autoptr(GError) error = NULL;
++  GDBusConnection *bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
++  GoaObjectSkeleton *object = goa_object_skeleton_new ("/org/gnome/OnlineAccounts/Manager");
++  GoaManager *manager = goa_manager_skeleton_new ();
++  gboolean owned = FALSE;
++
++  g_assert_no_error (error);
++  g_signal_connect (manager, "handle-add-account", G_CALLBACK (on_add_account), NULL);
++  goa_object_skeleton_set_manager (object, manager);
++  objects = g_dbus_object_manager_server_new ("/org/gnome/OnlineAccounts");
++  g_dbus_object_manager_server_export (objects, G_DBUS_OBJECT_SKELETON (object));
++  g_dbus_object_manager_server_set_connection (objects, bus);
++  g_bus_own_name_on_connection (bus, "org.gnome.OnlineAccounts", G_BUS_NAME_OWNER_FLAGS_NONE,
++                                on_name_acquired, NULL, &owned, NULL);
++  wait_until (owned);
++  goa_client_new (NULL, on_client, NULL);
++  wait_until (client != NULL);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The widgets */
++
++typedef gboolean (*Match) (GtkWidget *widget, const char *text);
++
++static gboolean
++is_row (GtkWidget *widget, const char *title)
++{
++  return ADW_IS_ENTRY_ROW (widget)
++         && g_str_equal (adw_preferences_row_get_title (ADW_PREFERENCES_ROW (widget)), title);
++}
++
++static gboolean
++is_type (GtkWidget *widget, const char *type_name)
++{
++  return g_str_equal (G_OBJECT_TYPE_NAME (widget), type_name);
++}
++
++static GtkWidget *
++find_in (GtkWidget *widget, Match match, const char *text)
++{
++  if (match (widget, text))
++    return widget;
++  for (GtkWidget *child = gtk_widget_get_first_child (widget);
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      GtkWidget *found = find_in (child, match, text);
++
++      if (found != NULL)
++        return found;
++    }
++  return NULL;
++}
++
++static GtkWidget *
++find (Match match, const char *text)
++{
++  return find_in (window, match, text);
++}
++
++static GtkWidget *
++dialog (void)
++{
++  return find (is_type, "GoaProviderDialog");
++}
++
++static int
++state (void)
++{
++  int value;
++
++  g_object_get (dialog (), "state", &value, NULL);
++  return value;
++}
++
++static GtkWidget *
++sign_in_button (void)
++{
++  return adw_dialog_get_default_widget (ADW_DIALOG (dialog ()));
++}
++
++static gboolean
++can_sign_in (void)
++{
++  return dialog () != NULL && sign_in_button () != NULL
++         && gtk_widget_get_sensitive (sign_in_button ());
++}
++
++/* Matrix and mail have a button, Nextcloud and Microsoft 365 an
++ * authentication button.
++ */
++static void
++sign_in (void)
++{
++  GtkWidget *button = sign_in_button ();
++
++  g_assert_true (gtk_widget_get_sensitive (button));
++  if (is_type (button, "GoaAuthflowButton"))
++    g_signal_emit_by_name (button, "link-activated");
++  else if (ADW_IS_BUTTON_ROW (button))
++    g_signal_emit_by_name (button, "activated");
++  else
++    g_signal_emit_by_name (button, "clicked");
++}
++
++static void
++assert_field (const char *title, const char *value, gboolean editable)
++{
++  GtkWidget *row = find (is_row, title);
++
++  g_assert_nonnull (row);
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (row)), ==, value);
++  g_assert_cmpint (gtk_editable_get_editable (GTK_EDITABLE (row)), ==, editable);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++on_added (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  added = goa_provider_add_account_finish (GOA_PROVIDER (source), result, &failure);
++  finished = TRUE;
++}
++
++static GoaAccountPreset *
++new_preset (void)
++{
++  GoaAccountPreset *preset = g_new0 (GoaAccountPreset, 1);
++
++  preset->group = g_strdup (GROUP);
++  preset->address = g_strdup (GROUP);
++  return preset;
++}
++
++static GoaAccountPreset *
++matrix_preset (const char *expected_issuer)
++{
++  GoaAccountPreset *preset = new_preset ();
++
++  preset->server = g_strdup (base);
++  preset->issuer = g_strdup (expected_issuer);
++  preset->user_id = g_strdup ("@alice:example.org");
++  return preset;
++}
++
++static GoaAccountPreset *
++mail_preset (const char *mail_issuer)
++{
++  GoaAccountPreset *preset = new_preset ();
++
++  preset->issuer = g_strdup (mail_issuer);
++  preset->imap_host = g_strdup ("127.0.0.1");
++  preset->smtp_host = g_strdup ("127.0.0.1");
++  return preset;
++}
++
++static GoaAccountPreset *
++nextcloud_preset (void)
++{
++  GoaAccountPreset *preset = new_preset ();
++
++  preset->server = g_strconcat (base, "/nc", NULL);
++  return preset;
++}
++
++static void
++start (const char *provider_type, GoaAccountPreset *preset)
++{
++  g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (provider_type);
++
++  g_assert_nonnull (provider);
++  finished = FALSE;
++  g_clear_object (&added);
++  g_clear_error (&failure);
++  g_clear_pointer (&browser_uri, g_free);
++  g_clear_pointer (&added_details, g_variant_unref);
++  if (preset != NULL)
++    goa_account_preset_offer (G_OBJECT (provider), preset);
++  goa_provider_add_account (provider, client, window, NULL, on_added, NULL);
++}
++
++static void
++close_dialog (void)
++{
++  if (dialog () != NULL)
++    {
++      /* See test-tuta-dialog.c. */
++      settle ();
++      adw_dialog_close (ADW_DIALOG (dialog ()));
++    }
++  wait_until (finished);
++  wait_until (dialog () == NULL);
++}
++
++static void
++assert_added_in_group (const char *group)
++{
++  const char *value = NULL;
++
++  wait_until (finished);
++  g_assert_no_error (failure);
++  g_assert_nonnull (added);
++  g_assert_nonnull (added_details);
++  g_variant_lookup (added_details, "Group", "&s", &value);
++  g_assert_cmpstr (value, ==, group);
++  wait_until (dialog () == NULL);
++}
++
++/* The flow is over, with its reason, and nothing was made: the group can
++ * offer the member again.
++ */
++static void
++assert_failed (GQuark domain, int code)
++{
++  wait_until (finished);
++  g_assert_nonnull (failure);
++  g_assert_false (g_error_matches (failure, GOA_ERROR, GOA_ERROR_DIALOG_DISMISSED));
++  if (domain != 0)
++    g_assert_error (failure, domain, code);
++  g_assert_null (added);
++  g_assert_null (added_details);
++  wait_until (dialog () == NULL);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++test_matrix (void)
++{
++  g_autofree char *hint = NULL;
++
++  start ("matrix", matrix_preset (issuer));
++  wait_until (can_sign_in ());
++  assert_field ("_Matrix ID", base, FALSE);
++  sign_in ();
++  browser_returns ("code=abc");
++  hint = dup_query_value (browser_uri, "login_hint");
++  g_assert_cmpstr (hint, ==, "mxid:@alice:example.org");
++  assert_added_in_group (GROUP);
++}
++
++static void
++test_matrix_refused (void)
++{
++  start ("matrix", matrix_preset (issuer));
++  wait_until (can_sign_in ());
++  sign_in ();
++  browser_returns ("error=access_denied");
++  assert_failed (G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++}
++
++static void
++test_matrix_another_issuer (void)
++{
++  start ("matrix", matrix_preset ("http://127.0.0.1:1/"));
++  wait_until (can_sign_in ());
++  sign_in ();
++  assert_failed (G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++  g_assert_null (browser_uri);
++}
++
++/* The preset takes it, the dialog would not. */
++static void
++test_matrix_unusable (void)
++{
++  GoaAccountPreset *preset = matrix_preset (issuer);
++
++  g_set_str (&preset->server, "HTTPS://matrix.example.org/");
++  start ("matrix", preset);
++  assert_failed (G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++}
++
++static void
++test_mail (void)
++{
++  start ("mail_oauth", mail_preset (issuer));
++  wait_until (can_sign_in ());
++  assert_field ("_Email Address", GROUP, FALSE);
++  assert_field ("Sign-in _Service", issuer, FALSE);
++  assert_field ("_IMAP Server", "127.0.0.1", FALSE);
++  assert_field ("S_MTP Server", "127.0.0.1", FALSE);
++  assert_field ("Calendar (CalDAV)", "", FALSE);
++  assert_field ("Contacts (CardDAV)", "", FALSE);
++  sign_in ();
++  browser_returns ("code=abc");
++  assert_added_in_group (GROUP);
++}
++
++static void
++test_mail_refused (void)
++{
++  start ("mail_oauth", mail_preset (issuer));
++  wait_until (can_sign_in ());
++  sign_in ();
++  browser_returns ("error=access_denied");
++  assert_failed (0, 0);
++}
++
++/* Each passes the preset's https check and is refused by the dialog's. */
++static void
++test_mail_unusable (void)
++{
++  const char *issuers[] = {
++    "https://auth.example.org/?tenant=1", "https://auth.example.org/#a",
++    "https://user@auth.example.org/", "https://auth.example.org/a/%2e%2e/b",
++  };
++  GoaAccountPreset *preset;
++
++  for (gsize i = 0; i < G_N_ELEMENTS (issuers); i++)
++    {
++      start ("mail_oauth", mail_preset (issuers[i]));
++      assert_failed (G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++    }
++
++  preset = mail_preset (issuer);
++  preset->caldav_uri = g_strdup ("https://dav.example.org/a%2f..%2fb");
++  start ("mail_oauth", preset);
++  assert_failed (G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++
++  preset = mail_preset (issuer);
++  g_set_str (&preset->address, "alice");
++  start ("mail_oauth", preset);
++  assert_failed (G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
++}
++
++static void
++test_nextcloud (void)
++{
++  g_autofree char *server = g_strconcat (base, "/nc", NULL);
++
++  start ("owncloud", nextcloud_preset ());
++  wait_until (can_sign_in ());
++  assert_field ("_Server Address", server, FALSE);
++  sign_in ();
++  assert_added_in_group (GROUP);
++}
++
++static void
++test_nextcloud_no_answer (void)
++{
++  g_atomic_int_set (&nextcloud_broken, TRUE);
++  start ("owncloud", nextcloud_preset ());
++  assert_failed (GOA_ERROR, GOA_ERROR_NOT_SUPPORTED);
++  g_atomic_int_set (&nextcloud_broken, FALSE);
++}
++
++static const char *
++fake_token_uri (GoaOAuth2Provider *provider)
++{
++  static char *uri = NULL;
++
++  if (uri == NULL)
++    uri = g_strconcat (issuer, "token", NULL);
++  return uri;
++}
++
++static char *
++fake_identity (GoaOAuth2Provider  *provider,
++               const char         *access_token,
++               char              **out_presentation_identity,
++               GCancellable       *cancellable,
++               GError            **error)
++{
++  *out_presentation_identity = g_strdup (GROUP);
++  return g_strdup (GROUP);
++}
++
++static void
++on_responded (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  g_autoptr(GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), result, NULL);
++}
++
++/* Microsoft's sign-in, token and identity services are the only fakes: the
++ * dialog, the provider and its OAuth2 base are the real ones.
++ */
++static void
++test_microsoft (void)
++{
++  g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type ("ms_graph");
++  GoaOAuth2ProviderClass *klass = GOA_OAUTH2_PROVIDER_GET_CLASS (provider);
++  g_autoptr(GDBusConnection) bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
++  g_autofree char *redirect = NULL;
++  g_autofree char *response = NULL;
++
++  klass->get_token_uri = fake_token_uri;
++  klass->get_identity_sync = fake_identity;
++
++  start ("ms_graph", new_preset ());
++  wait_until (can_sign_in ());
++  sign_in ();
++  wait_until (browser_uri != NULL);
++  redirect = dup_query_value (browser_uri, "redirect_uri");
++  response = g_strconcat (redirect, "?code=abc", NULL);
++  /* What the browser's redirect to goa-oauth2: ends in. */
++  g_dbus_connection_call (bus, "org.gnome.OnlineAccounts.OAuth2", "/org/gnome/OnlineAccounts/OAuth2",
++                          "org.gnome.OnlineAccounts.OAuth2", "Response",
++                          g_variant_new ("(ss)", "client", response), NULL,
++                          G_DBUS_CALL_FLAGS_NONE, -1, NULL, on_responded, NULL);
++  assert_added_in_group (GROUP);
++}
++
++/* Without a preset, a dialog is as it was: the person types, and a failed
++ * sign-in leaves it open.
++ */
++static void
++test_no_preset (void)
++{
++  start ("matrix", NULL);
++  wait_until (dialog () != NULL);
++  assert_field ("_Matrix ID", "", TRUE);
++  close_dialog ();
++  g_assert_error (failure, GOA_ERROR, GOA_ERROR_DIALOG_DISMISSED);
++
++  start ("mail_oauth", NULL);
++  wait_until (dialog () != NULL);
++  assert_field ("_Email Address", "", TRUE);
++  gtk_editable_set_text (GTK_EDITABLE (find (is_row, "_Email Address")), "bob@example.org");
++  gtk_editable_set_text (GTK_EDITABLE (find (is_row, "Sign-in _Service")), issuer);
++  gtk_editable_set_text (GTK_EDITABLE (find (is_row, "_IMAP Server")), "127.0.0.1");
++  gtk_editable_set_text (GTK_EDITABLE (find (is_row, "S_MTP Server")), "127.0.0.1");
++  wait_until (can_sign_in ());
++  sign_in ();
++  browser_returns ("error=access_denied");
++  wait_until (state () != DIALOG_BUSY);
++  g_assert_cmpint (state (), ==, DIALOG_ERROR);
++  g_assert_false (finished);
++  close_dialog ();
++}
++
++int
++main (int argc, char **argv)
++{
++  GTestDBus *test_bus;
++  g_autoptr(GAsyncQueue) ready = g_async_queue_new ();
++  g_autofree char *dbus_daemon = g_find_program_in_path ("dbus-daemon");
++  g_autofree char *config_home = NULL;
++  g_autofree char *display = NULL;
++
++  g_test_init (&argc, &argv, NULL);
++  /* The toolkit's warnings differ from one system to the next. */
++  g_log_set_always_fatal (G_LOG_LEVEL_CRITICAL | G_LOG_FATAL_MASK);
++  if (dbus_daemon == NULL)
++    {
++      g_printerr ("skipped: no dbus-daemon\n");
++      return 77;
++    }
++
++  config_home = g_dir_make_tmp ("goa-preset-XXXXXX", NULL);
++  g_setenv ("XDG_CONFIG_HOME", config_home, TRUE);
++  display = g_strdup (g_getenv ("DISPLAY"));
++  test_bus = g_test_dbus_new (G_TEST_DBUS_NONE);
++  g_test_dbus_up (test_bus);
++  /* It unsets this, so that nothing starts on the person's bus. */
++  if (display != NULL)
++    g_setenv ("DISPLAY", display, TRUE);
++  if (!gtk_init_check ())
++    {
++      g_printerr ("skipped: no display\n");
++      return 77;
++    }
++  adw_init ();
++
++  g_thread_new ("server", serve, ready);
++  base = g_async_queue_pop (ready);
++  issuer = g_strconcat (base, "/", NULL);
++  browser = soup_session_new ();
++  start_daemon ();
++  /* So that a wait ends even when nothing happens. */
++  g_timeout_add (50, on_tick, NULL);
++
++  window = adw_window_new ();
++  gtk_window_set_default_size (GTK_WINDOW (window), 800, 700);
++  gtk_window_present (GTK_WINDOW (window));
++
++  g_test_add_func ("/preset-dialog/matrix", test_matrix);
++  g_test_add_func ("/preset-dialog/matrix-refused", test_matrix_refused);
++  g_test_add_func ("/preset-dialog/matrix-another-issuer", test_matrix_another_issuer);
++  g_test_add_func ("/preset-dialog/matrix-unusable", test_matrix_unusable);
++  g_test_add_func ("/preset-dialog/mail", test_mail);
++  g_test_add_func ("/preset-dialog/mail-refused", test_mail_refused);
++  g_test_add_func ("/preset-dialog/mail-unusable", test_mail_unusable);
++  g_test_add_func ("/preset-dialog/nextcloud", test_nextcloud);
++  g_test_add_func ("/preset-dialog/nextcloud-no-answer", test_nextcloud_no_answer);
++  g_test_add_func ("/preset-dialog/microsoft", test_microsoft);
++  g_test_add_func ("/preset-dialog/no-preset", test_no_preset);
++  /* The bus is not taken down: that waits for every reference to its
++   * connections. It ends with this process.
++   */
++  return g_test_run ();
++}
+-- 
+2.56.1
+

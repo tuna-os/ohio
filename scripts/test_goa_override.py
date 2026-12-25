@@ -436,6 +436,15 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn('--sysconfdir="$work/etc"', script)
         self.assertIn("\n+    is_parallel: false,\n", patch)
 
+    def test_the_preset_flows_are_tested_in_the_real_providers(self) -> None:
+        # A preset fills a provider's own dialog (#360), so its test runs the
+        # providers and not stand-ins for them.
+        patch = next(PATCHES.glob("0025-*.patch")).read_text()
+        self.assertIn("+++ b/src/goabackend/test-preset-dialog.c\n", patch)
+        self.assertIn("+    dependencies: [libgoa_backend_dep, ", patch)
+        self.assertIn("+    test('preset-dialog', xvfb_run, ", patch)
+        self.assertIn("# - 0025 ", ELEMENT.read_text())
+
     def test_discovery_names_tuta_only_when_it_is_built(self) -> None:
         # Tuta's mail domains (#399). Without the provider, discovery must
         # not name it.
@@ -460,7 +469,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group nextcloud-remove$")
+        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group account-preset preset-dialog nextcloud-remove$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
         self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true \\$')
