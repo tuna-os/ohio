@@ -17,6 +17,11 @@ class OptIn(unittest.TestCase):
         block = conf.split("\n  aurora:\n", 1)[1].split("\n(?):", 1)[0]
         self.assertIn("default: false", block)
 
+    def test_every_option_is_declared_before_the_assertions(self):
+        """An option after the (?) list joins its last item, and BuildStream loads no such project."""
+        conf = (ROOT / "project.conf").read_text()
+        self.assertLess(conf.index("\n  goa_icloud:\n"), conf.index("\n(?):\n"))
+
 
 class Updater(unittest.TestCase):
     """files/aurora/bootbin on a stand-in for Aurora's package.
