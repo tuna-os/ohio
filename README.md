@@ -83,6 +83,7 @@ opens a pull request with its newest green build every day. Its own changes:
 
 - **Tuna Desktop replaces GNOME Shell and Mutter.** `elements/tuna/meta-gnome-core-shell.bst` builds GNOME's core without them, and `elements/tuna/tuna-desktop.bst` builds Tuna Desktop from its `main` branch. [track-tuna-desktop](.github/workflows/track-tuna-desktop.yml) bumps it.
 - **The login screen is Tuna's greeter on GDM's daemon** (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.
+- **Runa Tuna, an experimental second session** (`elements/tuna/runa.bst`): the same desktop with its shell and settings drawn by [Rune](https://github.com/anomalyco/rune) instead of GTK. Pick "Runa Tuna (experimental)" at the login screen; Tuna Desktop stays the default. It needs Vulkan; without it, the GTK shell starts in its place. [What it can't do yet](https://github.com/tuna-os/tuna-desktop/blob/claude/upbeat-dirac-m6jn8d/docs/spec/runa/surfaces.md).
 - **First-boot setup is GNOME Initial Setup, hosted by Tuna.** A fresh install with no account starts it in Tuna's restricted `--initial-setup` mode.
 - **TunaOS wallpaper, fastfetch and accent, and Blueshell as the terminal.** No Bluefin art or fastfetch; Blueshell replaces Ghostty everywhere a terminal opens ([docs/branding.md](docs/branding.md)).
 - **TunaOS branding.** The mark is the Noto Emoji ear of corn 🌽 with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.

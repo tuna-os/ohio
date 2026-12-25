@@ -223,6 +223,8 @@ PINNED = {
                        "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
                          "a new wallpaper is a branding decision",
+    "tuna/runa.bst": "an experimental shell from a branch of tuna-desktop: a person moves "
+                     "it, together with the Rune and rune-adwaita commits it pins",
     "tuna/blueshell-zig.bst": "moves only with the Blueshell source tooling; no native "
                               "Blueshell build is wired into Ohio any more",
     "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "
