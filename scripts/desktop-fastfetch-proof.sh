@@ -157,8 +157,14 @@ for attempt in $(seq 1 24); do
     done
     sleep 5
 done
+STATE="$(dirname "$OUT")/desktop-proof-failure.log"
+session_state >"$STATE"
 echo "Session state on the installed system:" >&2
-session_state >&2
+cat "$STATE" >&2
 echo "fastfetch output was not visible in $OUT; last OCR transcript:" >&2
 cat "${WORK}/ocr.txt" >&2
+# A CI log is read from its end: repeat what tells a locked, blank or dead
+# screen apart.
+echo "screenshot mean brightness (0 is black): $(convert "$OUT" -format '%[fx:mean]' info:)" >&2
+grep -E 'LockedHint=|/(enabled|dpms):|SIG[A-Z]+|Active:' "$STATE" >&2 || true
 exit 1

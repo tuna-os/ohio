@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -44,7 +45,7 @@ read -r verb path
 echo "monitor $verb $path" >>"$FAKE_DIR/calls"
 [ "$verb" != screendump ] || : >"$path"
 ''',
-    "convert": 'for out; do :; done; : >"$out"\n',
+    "convert": 'for out; do :; done\n[ "$out" = info: ] && { echo 0.0012; exit; }\n: >"$out"\n',
     # The terminal shows from screendump number FAKE_SHOWN_AT on.
     # FAKE_DISPLAY=idle: off unless a key came right before the screendump;
     # FAKE_DISPLAY=off: no key brings it back.
@@ -90,6 +91,8 @@ class DesktopFastfetchProof(unittest.TestCase):
                  "u", "p", str(root / "out.png")],
                 capture_output=True, text=True, env=env, timeout=60)
             launch, calls = root / "launch", root / "calls"
+            state = root / "desktop-proof-failure.log"
+            self.state = state.read_text() if state.exists() else None
             self.launch = launch.read_text().splitlines() if launch.exists() else []
             self.calls = calls.read_text().splitlines() if calls.exists() else []
             return result
@@ -102,6 +105,7 @@ class DesktopFastfetchProof(unittest.TestCase):
                       self.launch)
         self.assertIn(f"OHIO_TERMINAL_OK terminal={APP}.desktop via=xdg-terminal-exec", r.stdout)
         self.assertNotIn("scp", self.calls)
+        self.assertIsNone(self.state)
         # Its window does not stay for the proofs that follow: the Flatpak
         # runs in a scope of its own, which stopping the unit does not reach.
         self.assertIn(f"flatpak kill {APP}", self.calls)
@@ -133,6 +137,13 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertIn("fastfetch output was not visible", r.stderr)
         self.assertIn("LockedHint=no", r.stderr)
         self.assertIn("no coredumps", r.stderr)
+        # Kept beside the screenshot, for the workflow to publish.
+        self.assertIn("no coredumps", self.state)
+        # A CI log is read from its end: what tells a locked, blank or dead
+        # screen apart comes after the journal and the transcript.
+        tail = r.stderr.split("last OCR transcript:")[1]
+        self.assertIn("LockedHint=no", tail)
+        self.assertIn("screenshot mean brightness (0 is black): 0.0012", tail)
 
     def test_preinstall_that_never_finishes_fails_and_still_takes_the_screenshot(self):
         r = self.run_proof(ready_after=10**6)
@@ -162,6 +173,42 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertIn("OHIO_TERMINAL_OK", r.stdout)
         # The failed checks close the log, where a truncated CI log shows them.
         self.assertIn("FAIL: stub check", r.stderr)
+
+
+class PublishFailedProof(unittest.TestCase):
+    """The workflow's screenshot step, run with gh and convert stubbed."""
+
+    def published(self, failed):
+        workflow = (SCRIPTS.parent / ".github/workflows/test-plain-install.yml").read_text()
+        step = workflow.split("- name: Convert and publish screenshot\n")[1].split("\n      - name:")[0]
+        script = textwrap.dedent(step.split("        run: |\n")[1])
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "output").mkdir()
+            (root / "output/desktop-fastfetch.png").write_text("png")
+            if failed:
+                (root / "output/desktop-proof-failure.log").write_text("LockedHint=yes")
+            for name, body in {
+                "gh": 'case "$*" in *PUT*) echo "$4" >>puts; cat >/dev/null ;; *) exit 1 ;; esac\n',
+                "convert": 'echo boot >"$2"\n',
+                "sudo": "exit 0\n",
+            }.items():
+                (root / name).write_text("#!/usr/bin/bash\n" + body)
+                (root / name).chmod(0o755)
+            # The boot screenshot's fixed /tmp paths move into the sandbox.
+            script = script.replace("/tmp/plain-", f"{d}/plain-")
+            env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}", REPO="o/r", RUN_ID="7",
+                       INSTALLER_CHANNEL="stable", VARIANT_SUFFIX="", GITHUB_OUTPUT=f"{d}/out")
+            subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=d, env=env,
+                           check=True, capture_output=True, timeout=60)
+            return [p.rsplit("/", 1)[1] for p in (root / "puts").read_text().split()]
+
+    def test_a_failed_proof_publishes_its_screenshot_and_session_state(self):
+        self.assertEqual(self.published(failed=True),
+                         ["final-boot.png", "desktop-fastfetch.png", "desktop-proof-failure.log"])
+
+    def test_a_passing_proof_publishes_the_boot_screenshot_only(self):
+        self.assertEqual(self.published(failed=False), ["final-boot.png"])
 
 
 if __name__ == "__main__":
