@@ -82,6 +82,12 @@
 #   goa_icloud for a test image that must not be published (docs/build.md).
 #   evolution-data-server knows the type through Ohio's patch to it.
 #   Ohio's own until it lands in the fork, as 0010.
+# - 0021 adds the logic of an account group (#360): the plan of one
+#   address's accounts from 0012's discovery, adding and removing them one at
+#   a time, and the read-only Group property of an account, which goa-daemon
+#   fills from its Group key. No dialog uses the logic yet, so only its test
+#   builds it; `just test-goa-providers` runs it. It needs 0012. Not in the
+#   fork yet: add it to tuna/3.58 before the next export.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
