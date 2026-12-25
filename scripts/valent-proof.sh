@@ -147,12 +147,22 @@ for attempt in 1 2 3; do
     fi
     # Before the diagnostics: systemd-coredump needs a moment.
     sleep 3
-    echo "GetManagedObjects attempt ${attempt} of 3 failed; recent user journal lines about Valent:"
-    journalctl --user --boot --no-pager --lines=500 2>/dev/null | grep -i valent | tail -n 20 || true
-    # The cause: a crash's backtrace, whose frames the grep above drops.
-    echo "Valent's latest coredump, if it crashed:"
-    { sudo -n coredumpctl -1 --no-pager info valent 2>/dev/null ||
-        coredumpctl -1 --no-pager info valent 2>&1; } | head -n 300 || true
+    # Unfiltered: GLib criticals, backtrace frames and dbus or Flatpak
+    # messages do not all name Valent.
+    echo "GetManagedObjects attempt ${attempt} of 3 failed; user journal tail:"
+    journalctl --user --boot --no-pager --lines=300 2>/dev/null || true
+    # The cause: a crash's backtrace, under whatever name it was dumped.
+    echo "Coredumps, and the latest one if anything crashed:"
+    { sudo -n coredumpctl --no-pager list 2>/dev/null ||
+        coredumpctl --no-pager list 2>&1; } | tail -n 20 || true
+    { sudo -n coredumpctl -1 --no-pager info 2>/dev/null ||
+        coredumpctl -1 --no-pager info 2>&1; } | head -n 300 || true
+    echo "System journal lines about coredumps, OOM kills or segfaults:"
+    { sudo -n journalctl --system --boot --no-pager 2>/dev/null ||
+        journalctl --system --boot --no-pager 2>/dev/null; } |
+        grep -iE 'coredump|dumped core|out of memory|oom[-_ ]?(kill|reap)|segfault' | tail -n 50 || true
+    echo "Installed Valent:"
+    flatpak info org.tunaos.valent 2>&1 || true
 done
 [ -n "$answered" ] || { echo "::error::Valent's device model did not answer"; exit 1; }
 [ "$answered" -eq 1 ] ||

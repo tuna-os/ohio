@@ -243,7 +243,20 @@ jobs:
             echo "::warning::Valent proof skipped: the installed system is unreachable"
             exit 0
           fi
-          bash scripts/valent-proof.sh 2223 ohiotest ohiotest
+          # The log is uploaded below: a drop that passes on retry leaves its
+          # diagnostics there (#391). pipefail keeps the proof's exit status.
+          set -o pipefail
+          bash scripts/valent-proof.sh 2223 ohiotest ohiotest 2>&1 |
+            tee "${RUNNER_TEMP:-/tmp}/valent-proof.log"
+
+      - name: Upload Valent proof log
+        if: always() && steps.valent.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-valent-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
+          path: ${{ runner.temp }}/valent-proof.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Convert and publish screenshot
         if: always()
