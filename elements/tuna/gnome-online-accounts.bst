@@ -97,6 +97,13 @@
 #   it on for its goa-daemon and dialog tests, with a fake helper. Offering
 #   the unofficial SDK is a maintainer's decision, after a security review.
 #   It needs 0003 and 0018. Ohio's own until it lands in the fork, as 0010.
+# - 0024 lets 0021's group run its members' own add flows (#360): Matrix,
+#   the OAuth mail provider and Nextcloud fill their dialog from what
+#   discovery found, the person still signs in there, and the account gets
+#   the Group key, as a Microsoft 365 one does. It builds 0021's logic into
+#   the library. No dialog runs the group yet. `just test-goa-providers`
+#   runs its test. It needs 0002, 0012, 0013 and 0021. Not in the fork yet:
+#   add it to tuna/3.58 before the next export.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
