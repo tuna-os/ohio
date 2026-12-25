@@ -47,16 +47,24 @@ echo "monitor $verb $path" >>"$FAKE_DIR/calls"
     "convert": 'for out; do :; done; : >"$out"\n',
     # The terminal shows from screendump number FAKE_SHOWN_AT on.
     # FAKE_DISPLAY=idle: off unless a key came right before the screendump;
-    # FAKE_DISPLAY=off: no key brings it back.
+    # FAKE_DISPLAY=off: no key brings it back. keyring: the login keyring's
+    # prompt covers the terminal until Enter; stuck-keyring: until Escape.
     "tesseract": r'''
 lit=1
 case "$FAKE_DISPLAY" in
     idle) tail -n 2 "$FAKE_DIR/calls" | grep -qx "monitor sendkey ctrl" || lit=0 ;;
     off) lit=0 ;;
+    keyring) key=ret ;;
+    stuck-keyring) key=esc ;;
 esac
+if [ -n "${key:-}" ] && ! grep -qx "monitor sendkey $key" "$FAKE_DIR/calls"; then
+    printf '%s\n' "Authentication required" "access to the keyring Login, but it" "is locked"
+    exit 0
+fi
 [ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
 [ "$lit" = 1 ] && echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH" || echo "Display output is not active."
 ''',
+    "identify": 'echo "Geometry: stub image state"\n',
     "loginctl": 'echo "LockedHint=no"\n',
     "coredumpctl": 'echo "no coredumps"\n',
     "sudo": '[ "$1" != -n ] || shift\nexec "$@"\n',
@@ -89,6 +97,8 @@ class DesktopFastfetchProof(unittest.TestCase):
                 ["bash", str(root / "desktop-fastfetch-proof.sh"), "22", str(root / "monitor"),
                  "u", "p", str(root / "out.png")],
                 capture_output=True, text=True, env=env, timeout=60)
+            state = root / "desktop-session-state.log"
+            self.state = state.read_text() if state.exists() else None
             launch, calls = root / "launch", root / "calls"
             self.launch = launch.read_text().splitlines() if launch.exists() else []
             self.calls = calls.read_text().splitlines() if calls.exists() else []
@@ -133,6 +143,35 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertIn("fastfetch output was not visible", r.stderr)
         self.assertIn("LockedHint=no", r.stderr)
         self.assertIn("no coredumps", r.stderr)
+
+    def typed(self):
+        return [c.split()[2] for c in self.calls
+                if c.startswith("monitor sendkey ") and c != "monitor sendkey ctrl"]
+
+    def test_unlocks_the_keyring_prompt_that_covers_the_terminal(self):
+        # Automatic login hands PAM no password, so the login keyring is locked.
+        r = self.run_proof(display="keyring")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.typed(), ["p", "ret"])
+        self.assertIn("OHIO_TERMINAL_OK", r.stdout)
+
+    def test_cancels_a_keyring_prompt_the_password_does_not_unlock(self):
+        r = self.run_proof(display="stuck-keyring")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.typed(), ["p", "ret", "esc"])
+
+    def test_failure_leaves_the_session_state_beside_the_screenshot(self):
+        r = self.run_proof(display="off")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for text in ("LockedHint=no", "no coredumps", "Display output is not active.",
+                     "stub image state"):
+            self.assertIn(text, self.state)
+        self.assertEqual(self.typed(), [])
+
+    def test_success_leaves_no_session_state(self):
+        r = self.run_proof()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(self.state)
 
     def test_preinstall_that_never_finishes_fails_and_still_takes_the_screenshot(self):
         r = self.run_proof(ready_after=10**6)
