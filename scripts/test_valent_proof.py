@@ -104,17 +104,38 @@ esac
 
 FAKE_JOURNALCTL = r'''#!/usr/bin/bash
 [ "${FAKE_JOURNAL_FAILS:-0}" != 1 ] || exit 1
-echo "host valent[1]: Valent crashed here"
-echo "host other[2]: unrelated line"
+if [[ " $* " == *" --user "* ]]; then
+    lines=; for arg; do case "$arg" in --lines=*) lines=${arg#--lines=} ;; esac; done
+    exec > >(tail -n "${lines:-+1}")
+    echo "host valent[1]: Valent crashed here"
+    echo "host other[2]: GLib-CRITICAL unrelated line"
+    for i in $(seq 1 400); do echo "host filler: $i"; done
+    echo "host dbus-daemon[3]: newest user line"
+else
+    echo "host systemd-coredump[4]: Process 1 dumped core"
+    echo "host kernel: Out of memory: Killed process 5"
+    echo "host kernel: xdp[6]: segfault at 0"
+    echo "host NetworkManager[7]: unrelated system line"
+fi
 '''
 
-# The stack frames do not name Valent, so a grep for it would drop them.
+# The stack frames do not name Valent, so a grep for it would drop them. The
+# dump may be recorded under another name, so info takes no match.
 FAKE_COREDUMPCTL = r'''#!/usr/bin/bash
-[[ " $* " == *" info valent "* ]] || exit 99
 [ "${FAKE_NO_COREDUMP:-0}" != 1 ] || { echo "No coredumps found." >&2; exit 1; }
 [ -e "$FAKE_STATE/slept" ] || { echo "No coredumps found." >&2; exit 1; }
-echo "Signal: 11 (SEGV)"
-echo "#0  0x0000 g_variant_new_string (libglib-2.0.so.0)"
+case "$*" in
+    *list*) echo "TIME PID SIG EXE /app/bin/listed-dump" ;;
+    "-1 --no-pager info")
+        echo "Signal: 11 (SEGV)"
+        echo "#0  0x0000 g_variant_new_string (libglib-2.0.so.0)" ;;
+    *) exit 99 ;;
+esac
+'''
+FAKE_FLATPAK = r'''#!/usr/bin/bash
+[ "$*" = "info org.tunaos.valent" ] || exit 99
+[ "${FAKE_FLATPAK_FAILS:-0}" != 1 ] || exit 1
+echo "Commit: 0123abcd"
 '''
 # The guest's sudo is only passwordless in some proofs.
 FAKE_SUDO = r'''#!/usr/bin/bash
@@ -138,7 +159,8 @@ class ValentProof(unittest.TestCase):
             for name, body in (("sshpass", FAKE_SSHPASS), ("sleep", FAKE_SLEEP),
                                ("coredumpctl", FAKE_COREDUMPCTL), ("sudo", FAKE_SUDO),
                                ("gsettings", FAKE_GSETTINGS), ("gdbus", FAKE_GDBUS),
-                               ("journalctl", FAKE_JOURNALCTL)):
+                               ("journalctl", FAKE_JOURNALCTL),
+                               ("flatpak", FAKE_FLATPAK)):
                 p = bindir / name
                 p.write_text(body)
                 p.chmod(0o755)
@@ -219,8 +241,8 @@ class ValentProof(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertNotIn("::error::", r.stdout)
                 self.assertIn("::warning::Valent dropped the first call", r.stdout)
-                self.assertEqual(r.stdout.count("Valent crashed here"), drops)
-                self.assertNotIn("unrelated line", r.stdout)
+                # Unfiltered: criticals and frames do not name Valent.
+                self.assertEqual(r.stdout.count("newest user line"), drops)
                 # Valent left the bus, so each retry activates it again first.
                 self.assertEqual(calls, ["activate", "model"] * (drops + 1))
 
@@ -230,10 +252,27 @@ class ValentProof(unittest.TestCase):
         self.assertIn("::error::Valent's device model did not answer", r.stdout)
         self.assertNotIn("Valent dropped the first call", r.stdout)
         self.assertEqual(calls.count("model"), 3)
-        self.assertEqual(r.stdout.count("Valent crashed here"), 3)
+        self.assertEqual(r.stdout.count("newest user line"), 3)
+
+    def test_dropped_model_call_prints_the_unfiltered_journal_tail(self):
+        r, _ = self.run_drops(1)
+        self.assertIn("host filler: 102\n", r.stdout)
+        self.assertIn("newest user line", r.stdout)
+        # Bounded: lines older than the last 300 are left out.
+        self.assertNotIn("host filler: 101\n", r.stdout)
+
+    def test_dropped_model_call_prints_system_crash_lines_and_commit(self):
+        for denied in ("0", "1"):
+            with self.subTest(sudo_denied=denied):
+                r, _ = self.run_drops(1, FAKE_SUDO_DENIED=denied)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                for line in ("dumped core", "Out of memory", "segfault at 0",
+                             "/app/bin/listed-dump", "Commit: 0123abcd"):
+                    self.assertIn(line, r.stdout)
+                self.assertNotIn("unrelated system line", r.stdout)
 
     def test_unreadable_journal_does_not_fail_the_retry(self):
-        r, _ = self.run_drops(1, FAKE_JOURNAL_FAILS="1")
+        r, _ = self.run_drops(1, FAKE_JOURNAL_FAILS="1", FAKE_FLATPAK_FAILS="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_dropped_model_call_prints_valents_backtrace(self):
@@ -314,23 +353,37 @@ class ValentProof(unittest.TestCase):
                     tempfile.TemporaryDirectory() as d:
                 bindir = pathlib.Path(d)
                 for name, body in (("sshpass", f"exit {0 if reachable else 255}"),
-                                   ("bash", 'echo "proof $*"; exit 7')):
+                                   ("bash", 'echo "proof $*"; echo "proof stderr" >&2; exit 7')):
                     p = bindir / name
                     p.write_text(f"#!/bin/sh\n{body}\n")
                     p.chmod(0o755)
                 r = subprocess.run(
-                    ["/usr/bin/bash", "-eo", "pipefail", "-c", script],
+                    # GitHub's default run: shell has no pipefail.
+                    ["/usr/bin/bash", "-e", "-c", script],
                     capture_output=True, text=True, timeout=60,
                     env=dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
-                             PLAIN_OUTCOME=outcome))
+                             PLAIN_OUTCOME=outcome, RUNNER_TEMP=d))
                 if proof_runs:
                     # The proof's own exit status fails the step.
                     self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
                     self.assertIn("proof scripts/valent-proof.sh 2223 ohiotest ohiotest", r.stdout)
+                    log = (bindir / "valent-proof.log").read_text()
+                    self.assertIn("proof scripts/valent-proof.sh", log)
+                    self.assertIn("proof stderr", log)
                 else:
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     self.assertIn("::warning::Valent proof skipped", r.stdout)
                     self.assertNotIn("proof scripts/", r.stdout)
+
+    def test_plain_install_workflow_uploads_the_valent_log(self):
+        text = PLAIN_WORKFLOW.read_text()
+        step = text.split("- name: Upload Valent proof log\n", 1)[1].split("\n      - name:", 1)[0]
+        for line in ("if: always() && steps.valent.outcome != 'skipped'",
+                     "name: plain-e2e-valent-${{ matrix.installer_channel }}"
+                     "${{ steps.variant.outputs.suffix }}",
+                     "path: ${{ runner.temp }}/valent-proof.log",
+                     "if-no-files-found: ignore", "retention-days: 14"):
+            self.assertIn(line, step)
 
 
 if __name__ == "__main__":
