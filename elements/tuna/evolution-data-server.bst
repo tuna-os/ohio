@@ -14,6 +14,9 @@
 #   URLs found in the discovery (#371). Accounts of other types have no such
 #   limit set and work as in the release. `just test-eds-oauth-origins` tests
 #   it. Carried for as long as 0001 is.
+# - 0005 maps the "icloud" provider type (#396) to the webdav collection
+#   backend, as 0001 does for "mail_oauth". Carried for as long as that
+#   provider is.
 #
 # scripts/eds-mail-oauth-test.sh builds the release with the patches and runs
 # the tests of 0002 and 0003.

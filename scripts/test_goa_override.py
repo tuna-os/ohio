@@ -174,6 +174,24 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         )
         self.assertIn("# - 0016 ", ELEMENT.read_text())
 
+    def test_the_icloud_provider_is_carried_but_off(self) -> None:
+        # One sign-in for iCloud mail, calendar and contacts (#396). It waits
+        # for a check with a real Apple Account before it ships.
+        patch = next(PATCHES.glob("0020-*.patch")).read_text()
+        for name in ("goaicloud.c", "goaicloudprovider.c", "test-icloud.c"):
+            self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
+        self.assertIn("+++ b/src/daemon/test-icloud-daemon.py\n", patch)
+        self.assertRegex(patch, r"(?m)^\+option\('icloud', type: 'boolean', value: false,")
+        self.assertRegex(
+            patch,
+            r"(?m)^\+if enable_icloud\n"
+            r"\+  libgoa_backend_sources \+= files\('goaicloud\.c', 'goaicloudprovider\.c'\)\n"
+            r"\+endif$",
+        )
+        self.assertIn("# - 0020 ", ELEMENT.read_text())
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn("'#undef GOA_ICLOUD_ENABLED' \"$work/image/config.h\"", script)
+
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
         # Published images have no OAuth mail provider; the live check of the
         # sign-in needs one (#387).
@@ -181,12 +199,16 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         settings = [line for line in variables.splitlines() if not line.lstrip().startswith("#")]
         self.assertEqual(
             "\n".join(settings).rstrip(),
+            "  goa-icloud: 'false'\n"
             "  meson-local: >-\n"
             "    -Dkerberos=true\n"
+            "    -Dicloud=%{goa-icloud}\n"
             "  (?):\n"
+            "  - goa_icloud == true:\n"
+            "      goa-icloud: 'true'\n"
             "  - goa_mail_oauth == true:\n"
             "      meson-local: >-\n"
-            "        -Dkerberos=true -Dmail_oauth=true",
+            "        -Dkerberos=true -Dmail_oauth=true -Dicloud=%{goa-icloud}",
         )
         self.assertEqual(ELEMENT.read_text().count("-Dmail_oauth"), 1)
         project = (ROOT / "project.conf").read_text()
@@ -195,25 +217,62 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"(?m)^  goa_mail_oauth:\n    type: bool\n    description: .*not for published images.*\n"
             r"    default: false$",
         )
-        # Neither CI nor a recipe sets it.
+        self.assertRegex(
+            project,
+            r"(?m)^  goa_icloud:\n    type: bool\n    description: .*not for published images.*\n"
+            r"    default: false$",
+        )
+        # Neither CI nor a recipe sets either.
         callers = [ROOT / "Justfile", ROOT / "iso.justfile"]
         callers += [path for path in (ROOT / ".github").rglob("*") if path.is_file()]
         self.assertGreater(len(callers), 2)
         for path in callers:
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
+            self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
+
+    def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
+        """Runs the lines of a test script that read the meson options."""
+        script = (ROOT / "scripts" / name).read_text()
+        reader = re.search(r"(?ms)^# The element's options\b.*?^done$", script)
+        self.assertIsNotNone(reader, name)
+        with tempfile.NamedTemporaryFile("w", suffix=".bst") as copy:
+            copy.write(element)
+            copy.flush()
+            return subprocess.run(
+                ["bash", "-c", f'set -euo pipefail; element=$1\n{reader[0]}\nprintf "%s\\n" "${{options[@]}}"',
+                 "bash", copy.name],
+                text=True, capture_output=True,
+            )
 
     def test_the_test_scripts_read_the_images_options_only(self) -> None:
-        # Not those of the goa_mail_oauth branch, or the check that the image
-        # has no OAuth mail provider would test the wrong build.
+        # With the element's variables resolved, and not those of a test build
+        # branch: or the check that the image leaves a provider out would test
+        # the wrong build.
+        element = ELEMENT.read_text()
+        off = "\n  goa-icloud: 'false'\n"
+        self.assertIn(off, element)
         for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
-            script = (ROOT / "scripts" / name).read_text()
-            command = re.search(r"(?m)^mapfile -t options < <\((sed .*)\)$", script)
-            self.assertIsNotNone(command, name)
-            result = subprocess.run(
-                ["bash", "-c", f'element=$1; {command[1]}', "bash", str(ELEMENT)],
-                text=True, capture_output=True, check=True,
-            )
-            self.assertEqual(result.stdout, "-Dkerberos=true\n", name)
+            for icloud, text in (("false", element), ("true", element.replace(off, "\n  goa-icloud: 'true'\n"))):
+                result = self.read_options(name, text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"-Dkerberos=true\n-Dicloud={icloud}\n", name)
+
+    def test_the_test_scripts_refuse_an_option_they_cannot_read(self) -> None:
+        # A skipped option would build with meson's default instead.
+        element = ELEMENT.read_text()
+        line = "\n    -Dicloud=%{goa-icloud}\n"
+        self.assertIn(line, element)
+        broken = {
+            "unknown variable": element.replace(line, "\n    -Dicloud=%{other}\n"),
+            "no default": element.replace("\n  goa-icloud: 'false'\n", "\n"),
+            "two on a line": element.replace(line, "\n    -Dicloud=true -Dman=true\n"),
+            "deeper": element.replace(line, "\n      -Dicloud=true\n"),
+        }
+        for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
+            for case, text in broken.items():
+                result = self.read_options(name, text)
+                self.assertNotEqual(result.returncode, 0, f"{name}: {case}")
+                self.assertIn("cannot read", result.stderr, f"{name}: {case}")
 
     def test_sandboxed_apps_get_credentials_by_grant_only(self) -> None:
         # The caller filter (#361). Its own tests cover what it decides; this
@@ -307,10 +366,10 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* matrix-auth mail-oauth mail-oauth-daemon tuta-helper$")
+        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
-        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true$')
+        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true$')
         # Meson calls a skipped daemon test a success; CI has the tools for it.
         self.assertIn('"result": "SKIP"', script)
         self.assertIn("--fuzz=0", script)
