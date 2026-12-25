@@ -155,6 +155,13 @@ for attempt in $(seq 1 24); do
             exit $(( BRANDING || PREINSTALL ))
         fi
     done
+    # Autologin passes no password, so the Login keyring stays locked and the
+    # first client that asks for it gets a system-modal prompt over the
+    # terminal. Escape cancels it.
+    if grep -q 'access to the keyring' "${WORK}/ocr.txt"; then
+        echo "cancelling the keyring prompt over the desktop"
+        monitor "sendkey esc"
+    fi
     sleep 5
 done
 STATE="$(dirname "$OUT")/desktop-proof-failure.log"

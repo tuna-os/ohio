@@ -717,7 +717,10 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "-c", "exec bash -xil 2>\"
         elif printf '%s\n' "$log" | grep -Eq 'ohio-bluefin-cli-migrate: could not (tap|download) '; then
             echo "  warning: not proven, network: $(printf '%s\n' "$log" | grep -Eo 'could not (tap|download) [^ ]+' | head -1)"
         else
-            fail "$cli_unit left bluefin-cli from ${tap:-no tap}, not tuna-os/tap:"
+            # The CI annotation carries only FAIL lines: put Homebrew's error
+            # and the hook's reason on this one.
+            why=$(printf '%s\n' "$log" | grep -E '^(Error|ohio-bluefin-cli-migrate): ' | head -3 | tr '\n' ' ')
+            fail "$cli_unit left bluefin-cli from ${tap:-no tap}, not tuna-os/tap: $why"
             printf '%s\n' "$log" | sed 's/^/    | /'
         fi
     fi

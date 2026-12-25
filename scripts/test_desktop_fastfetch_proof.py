@@ -56,6 +56,11 @@ case "$FAKE_DISPLAY" in
     off) lit=0 ;;
 esac
 [ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
+# FAKE_KEYRING=1: the keyring prompt covers the desktop until Escape.
+if [ "${FAKE_KEYRING:-0}" = 1 ] && ! grep -qx "monitor sendkey esc" "$FAKE_DIR/calls"; then
+    printf '%s\n' "An application wants access to the keyring \"Login\", but it" "is locked" "Cancel Unlock"
+    exit 0
+fi
 [ "$lit" = 1 ] && echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH" || echo "Display output is not active."
 ''',
     "loginctl": 'echo "LockedHint=no"\n',
@@ -69,7 +74,7 @@ esac
 
 class DesktopFastfetchProof(unittest.TestCase):
     def run_proof(self, declared="1", ready_after=0, running=APP, branding=0,
-                  display="on", shown_at=1):
+                  display="on", shown_at=1, keyring="0"):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             bindir = root / "bin"
@@ -85,7 +90,8 @@ class DesktopFastfetchProof(unittest.TestCase):
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
                        FAKE_DECLARED=declared, FAKE_READY_AFTER=str(ready_after),
-                       FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at))
+                       FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at),
+                       FAKE_KEYRING=keyring)
             result = subprocess.run(
                 ["bash", str(root / "desktop-fastfetch-proof.sh"), "22", str(root / "monitor"),
                  "u", "p", str(root / "out.png")],
@@ -130,6 +136,17 @@ class DesktopFastfetchProof(unittest.TestCase):
         r = self.run_proof(display="idle")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("fastfetch read back from the desktop (attempt 1)", r.stdout)
+
+    def test_cancels_the_keyring_prompt_that_covers_the_terminal(self):
+        r = self.run_proof(keyring="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("cancelling the keyring prompt", r.stdout)
+        self.assertEqual(self.calls.count("monitor sendkey esc"), 1)
+
+    def test_sends_no_escape_without_a_keyring_prompt(self):
+        r = self.run_proof(shown_at=3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("monitor sendkey esc", self.calls)
 
     def test_display_that_stays_off_fails_with_the_session_state(self):
         r = self.run_proof(display="off")

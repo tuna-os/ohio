@@ -428,6 +428,8 @@ class SystemProofTests(unittest.TestCase):
         output = self.prove(FAIL_STEP="install")
         self.assertIn("fails=1", output)
         self.assertIn("    | ohio-bluefin-cli-migrate: could not install", output)
+        # The CI annotation carries only FAIL lines: the reason is on it.
+        self.assertRegex(output, r"FAIL: .*: ohio-bluefin-cli-migrate: could not install ")
 
     def test_no_homebrew_skips_the_switched_machine_case(self) -> None:
         (self.prefix / "Cellar").rmdir()
