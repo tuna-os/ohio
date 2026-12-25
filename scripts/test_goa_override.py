@@ -192,6 +192,30 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertIn("'#undef GOA_ICLOUD_ENABLED' \"$work/image/config.h\"", script)
 
+    def test_the_account_group_logic_is_carried_but_not_shipped(self) -> None:
+        # The accounts of one address, added and removed together (#360). No
+        # dialog uses the module yet; the Group property is in goa-daemon.
+        patch = next(PATCHES.glob("0021-*.patch")).read_text()
+        for name in ("goaaccountgroup.c", "goaaccountgroup.h", "test-account-group.c"):
+            self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
+        self.assertIn("+test('account-group', test_account_group,", patch)
+        self.assertNotRegex(patch, r"(?m)^\+  'goaaccountgroup\.c',$")
+        self.assertNotIn("libgoa_backend_sources", patch)
+        self.assertIn('+    <property name="Group" type="s" access="read"/>\n', patch)
+        self.assertRegex(patch, r"(?m)^\+ +goa_account_set_group \(account, ")
+        self.assertIn("# - 0021 ", ELEMENT.read_text())
+
+    def test_discovery_names_icloud_only_when_it_is_built(self) -> None:
+        # Apple's mail domains (#396). Without the provider, discovery must
+        # not name it.
+        patch = next(PATCHES.glob("0022-*.patch")).read_text()
+        self.assertRegex(patch, r"(?m)^\+#ifdef GOA_ICLOUD_ENABLED\n\+  if \(is_icloud \(discovery->domain\)\)$")
+        self.assertIn('+  const char *apple[] = { "icloud.com", "me.com", "mac.com", NULL };\n', patch)
+        # The account group plans the provider that discovery names (#360).
+        self.assertIn('+  else if (g_strcmp0 (discovery->provider, "icloud") == 0)\n', patch)
+        self.assertIn('+  g_test_add_func ("/account-group/plan-icloud", test_plan_icloud);\n', patch)
+        self.assertIn("# - 0022 ", ELEMENT.read_text())
+
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
         # Published images have no OAuth mail provider; the live check of the
         # sign-in needs one (#387).
@@ -222,6 +246,12 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"(?m)^  goa_icloud:\n    type: bool\n    description: .*not for published images.*\n"
             r"    default: false$",
         )
+        # A merge can leave an option's text inside the (?): list below, where
+        # BuildStream refuses to load the project.
+        options = project.split("\noptions:\n")[1]
+        options = re.split(r"(?m)^(?=[^ #\n])", options)[0]
+        for name in ("goa_mail_oauth", "goa_icloud"):
+            self.assertIn(f"\n  {name}:\n", options)
         # Neither CI nor a recipe sets either.
         callers = [ROOT / "Justfile", ROOT / "iso.justfile"]
         callers += [path for path in (ROOT / ".github").rglob("*") if path.is_file()]
@@ -229,6 +259,14 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         for path in callers:
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
             self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
+
+    def test_the_build_options_are_declared_under_options(self) -> None:
+        # A merge once moved an option below the top-level condition, and
+        # BuildStream then refused to load the project.
+        project = (ROOT / "project.conf").read_text()
+        options = re.split(r"(?m)^(?=[^\s#])", project.split("\noptions:\n")[1])[0]
+        for name in ("goa_mail_oauth", "goa_icloud", "aurora"):
+            self.assertIn(f"\n  {name}:\n", options)
 
     def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
         """Runs the lines of a test script that read the meson options."""
@@ -366,7 +404,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper$")
+        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper account-group nextcloud-remove$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
         self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true$')
