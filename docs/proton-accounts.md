@@ -83,7 +83,13 @@ The Online Accounts entry signs in with the password, authenticator code,
 mailbox password and Proton's verification page, which the SDK documents for an
 embedded WebKit view. It must **not** export the
 `org.gnome.OnlineAccounts.Mail` interface: that describes IMAP and SMTP
-servers, and Evolution and Geary would try to use them.
+servers, and a Proton account has none. A program that reads the interface
+whatever the provider type would treat the account as IMAP and SMTP; Geary
+does so when the interface names both hosts
+([`is_valid_goa_account`](https://gitlab.gnome.org/GNOME/geary/-/blob/main/src/client/accounts/accounts-manager.vala)).
+Evolution ignores a provider type that evolution-data-server does not know, so
+Evolution, Contacts and Calendar get nothing from the new entry until
+evolution-data-server [supports it](#contacts-calendars-and-addresses).
 
 An account already in Lifafa keeps working unchanged. Moving it to Settings is
 the person's choice: signing in again there is simplest. A one-time handover of
@@ -131,7 +137,11 @@ rate, one `events` poll every 20 seconds plus jitter
   has no calendar operations
   ([tuna-os/proton-unofficial-sdk#119](https://github.com/tuna-os/proton-unofficial-sdk/issues/119)).
   GNOME's apps need a read-only evolution-data-server backend that asks the
-  service; CardDAV and CalDAV do not apply.
+  service; CardDAV and CalDAV do not apply. evolution-data-server also has to
+  map the new provider type to that backend, or it creates nothing for the
+  account, as `patches/evolution-data-server/0001` does for the OAuth mail
+  provider. Once the type is mapped, it makes mail sources from any `Mail`
+  interface, another reason not to export one.
 - "Add an account by address"
   ([#360](https://github.com/tuna-os/ohio/issues/360)) can send `proton.me`,
   `protonmail.com` and `pm.me` to this entry by name. A person's own domain is
