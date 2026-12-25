@@ -97,7 +97,12 @@
 #   it on for its goa-daemon and dialog tests, with a fake helper. Offering
 #   the unofficial SDK is a maintainer's decision, after a security review.
 #   It needs 0003 and 0018. Ohio's own until it lands in the fork, as 0010.
-# - 0024 lets 0021's group run its members' own add flows (#360): Matrix,
+# - 0024 makes 0012's library name the Tuta provider ("tuta") for Tuta's own
+#   mail domains, and only in a build that has 0023's provider (#399), and
+#   0021's account group plan that provider in place of the OAuth mail one.
+#   It needs 0012, 0021, 0022 and 0023, and goes into the fork with them.
+#   Nothing calls it yet.
+# - 0025 lets 0021's group run its members' own add flows (#360): Matrix,
 #   the OAuth mail provider and Nextcloud fill their dialog from what
 #   discovery found, the person still signs in there, and the account gets
 #   the Group key, as a Microsoft 365 one does. A flow with a preset ends
