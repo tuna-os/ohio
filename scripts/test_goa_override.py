@@ -120,6 +120,17 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertNotRegex(patch, r"(?m)^\+  'goamailoauth\.c',$")
         self.assertIn("# - 0011 ", ELEMENT.read_text())
 
+    def test_the_tuta_helper_client_is_carried_but_not_shipped(self) -> None:
+        # The session boundary for Tuta accounts (#399). Using the unofficial
+        # SDK is a maintainer's decision: nothing but the test builds it.
+        patch = next(PATCHES.glob("0018-*.patch")).read_text()
+        for name in ("goatutahelper.c", "goatutahelper.h", "test-tuta-helper.c", "test-tuta-helper.py"):
+            self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
+        self.assertIn("+test('tuta-helper', test_tuta_helper,", patch)
+        self.assertNotRegex(patch, r"(?m)^\+  'goatutahelper\.c',$")
+        self.assertNotIn("libgoa_backend_sources", patch)
+        self.assertIn("# - 0018 ", ELEMENT.read_text())
+
     def test_the_mail_oauth_provider_is_carried_but_off(self) -> None:
         # It touches sign-in, so turning it on is a decision of its own
         # (#359). evolution-data-server knows its type (#368).
@@ -166,7 +177,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
     def test_the_icloud_provider_is_carried_but_off(self) -> None:
         # One sign-in for iCloud mail, calendar and contacts (#396). It waits
         # for a check with a real Apple Account before it ships.
-        patch = next(PATCHES.glob("0018-*.patch")).read_text()
+        patch = next(PATCHES.glob("0019-*.patch")).read_text()
         for name in ("goaicloud.c", "goaicloudprovider.c", "test-icloud.c"):
             self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
         self.assertIn("+++ b/src/daemon/test-icloud-daemon.py\n", patch)
@@ -177,7 +188,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"\+  libgoa_backend_sources \+= files\('goaicloud\.c', 'goaicloudprovider\.c'\)\n"
             r"\+endif$",
         )
-        self.assertIn("# - 0018 ", ELEMENT.read_text())
+        self.assertIn("# - 0019 ", ELEMENT.read_text())
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertIn("'#undef GOA_ICLOUD_ENABLED' \"$work/image/config.h\"", script)
 
@@ -324,7 +335,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon$")
+        self.assertRegex(script, r"(?m)^meson test .* matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
         self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true$')

@@ -65,7 +65,13 @@
 #   the dialog waited for ever when it failed right after it began, and
 #   Settings used freed memory when the person closed the dialog. Fixes of
 #   0002 and 0013, so they go into the fork.
-# - 0018 adds an iCloud provider (#396): one app-specific password for mail,
+# - 0018 adds the client of tuta-helper, from the unofficial Tuta SDK
+#   (#399): it keeps one helper and the session of a Tuta account. Only its
+#   test is built, against a fake helper; `just test-goa-providers` runs it.
+#   There is no provider and no helper in the image. Offering the unofficial
+#   SDK is a maintainer's decision, after a security review. Ohio's own until
+#   it lands in the fork, as 0010.
+# - 0019 adds an iCloud provider (#396): one app-specific password for mail,
 #   calendar and contacts, behind the meson option icloud. The option is off
 #   by default and stays off here until a real Apple Account has been checked;
 #   `just test-goa-providers` turns it on for its tests, and the project option

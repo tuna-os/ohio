@@ -5,9 +5,10 @@
 # elements/tuna/gnome-online-accounts.bst, applies the patch queue as
 # BuildStream does, and runs the protocol tests of the Matrix provider and of
 # the OAuth mail sign-in and of the iCloud provider, which bring their own fake
-# servers. The OAuth mail and iCloud providers are off in the image; they are on
-# here, for their goa-daemon tests. Only the source download needs the network;
-# set GOA_TARBALL to use a local copy.
+# servers, and of the Tuta helper's client, which brings a fake helper (and
+# needs python3). The OAuth mail and iCloud providers are off in the image; they
+# are on here, for their goa-daemon tests. Only the source download needs the
+# network; set GOA_TARBALL to use a local copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
@@ -63,7 +64,7 @@ fi
 meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true
 meson compile -C "$work/build"
 # A name that matches no test fails, so none can vanish unnoticed.
-meson test -C "$work/build" --print-errorlogs matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon
+meson test -C "$work/build" --print-errorlogs matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper
 
 # Meson counts a skipped test as a success.
 if grep -q '"result": "SKIP"' "$work/build/meson-logs/testlog.json"; then
