@@ -85,7 +85,7 @@ opens a pull request with its newest green build every day. Its own changes:
 - **The login screen is Tuna's greeter on GDM's daemon** (`elements/tuna/greeter.bst`). Tuna is GDM's `FallbackSession`, and the GNOME Shell sessions are removed.
 - **First-boot setup is GNOME Initial Setup, hosted by Tuna.** A fresh install with no account starts it in Tuna's restricted `--initial-setup` mode.
 - **TunaOS wallpaper, fastfetch and accent, and Blueshell as the terminal.** No Bluefin art or fastfetch; Blueshell replaces Ghostty everywhere a terminal opens ([docs/branding.md](docs/branding.md)).
-- **TunaOS branding.** The mark is the Noto Emoji fish with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
+- **TunaOS branding.** The mark is the Noto Emoji ear of corn 🌽 with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
 - **Tuna extensions in place of GNOME Shell extensions.** There is no GNOME Shell to run Dakota's extensions in, so they stay out of the image. Their behaviour comes from Tuna Desktop instead ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)):
   - Caffeine, AppIndicator, fuzzy app search, Bazaar, Gradia and the audio device hider and renamer are built into Tuna's shell.
   - Dash to Dock, Blur my Shell and Tiling Shell are native Tuna features.

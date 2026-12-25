@@ -5,11 +5,11 @@
 # first; then Ohio's drawn marks, the wallpaper and the default terminal.
 # docs/branding.md lists each surface and its check.
 #
-# The wallpaper is TunaOS's own art: albacore's anime painting, which TunaOS
-# uses for every image with the generic fish mark and blue accent that Ohio
-# has (tuna-os/tunaOS docs/branding/anime-wallpapers.md records its source
-# and checksum; the repository is Apache-2.0). It is pinned to a tunaOS
-# commit and that checksum; a new wallpaper is a branding decision.
+# The wallpaper is TunaOS's own art: albacore's anime painting, TunaOS's
+# default, because Ohio has none of its own (tuna-os/tunaOS
+# docs/branding/anime-wallpapers.md records its source and checksum; the
+# repository is Apache-2.0). It is pinned to a tunaOS commit and that
+# checksum; a new wallpaper is a branding decision.
 kind: manual
 
 sources:
@@ -61,7 +61,7 @@ config:
     done
 
   - |
-    # tunaos.toml's: fastfetch and its lettermark, /etc/issue, the GNOME
+    # tunaos.toml's: fastfetch and its art, /etc/issue, the GNOME
     # accent, identity.env, the project logo under os-release LOGO and the
     # runtime check with its boot unit. The splash selection
     # (plymouthd.defaults) goes into the junction's theme element instead
