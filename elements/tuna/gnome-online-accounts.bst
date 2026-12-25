@@ -66,10 +66,8 @@
 #   Settings used freed memory when the person closed the dialog. Fixes of
 #   0002 and 0013, so they go into the fork.
 # - 0018 adds the client of tuta-helper, from the unofficial Tuta SDK
-#   (#399): it keeps one helper and the session of a Tuta account. Only its
-#   test is built, against a fake helper; `just test-goa-providers` runs it.
-#   There is no provider and no helper in the image. Offering the unofficial
-#   SDK is a maintainer's decision, after a security review. Ohio's own until
+#   (#399): it keeps one helper and the session of a Tuta account. Its test
+#   uses a fake helper; `just test-goa-providers` runs it. Ohio's own until
 #   it lands in the fork, as 0010.
 # - 0019 makes 0012's library name the Microsoft 365 provider ("ms_graph")
 #   for outlook.com, hotmail.com and live.com addresses, and for domains
@@ -101,6 +99,12 @@
 #     mail is offered with a password, turned off until the person chooses it.
 #   - 0024 asks whether to remove one account of a group or all, and says which
 #     servers did not confirm that the sign-in has ended.
+# - 0025 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
+#   the meson option tuta. The option is off by default and stays off here,
+#   and there is no tuta-helper in the image; `just test-goa-providers` turns
+#   it on for its goa-daemon and dialog tests, with a fake helper. Offering
+#   the unofficial SDK is a maintainer's decision, after a security review.
+#   It needs 0003 and 0018. Ohio's own until it lands in the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in

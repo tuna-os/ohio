@@ -408,22 +408,58 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn(f'run_tests "$work/image" discovery {tests}\n', script)
         self.assertIn(f" tuta-helper {tests} ", script)
 
+    def test_the_tuta_provider_is_not_in_the_image(self) -> None:
+        patch = next(PATCHES.glob("0025-*.patch")).read_text()
+        self.assertIn("+option('tuta', type: 'boolean', value: false,", patch)
+        self.assertIn('+  return g_strdup (_("Tuta (unofficial)"));\n', patch)
+        element = ELEMENT.read_text()
+        self.assertIn("# - 0025 ", element)
+        options = "\n".join(line for line in element.splitlines() if not line.startswith("#"))
+        self.assertNotIn("tuta", options)
+
+    def test_nothing_at_run_time_chooses_the_tuta_helper(self) -> None:
+        # It gets the password.
+        patch = next(PATCHES.glob("0025-*.patch")).read_text()
+        provider = patch.split("diff --git a/src/goabackend/goatutaprovider.c ")[1].split("\ndiff --git ")[0]
+        self.assertNotIn("getenv", provider)
+        self.assertNotIn("g_settings", provider)
+        self.assertEqual(
+            re.findall(r"goa_tuta_helper_new \((\w+)", provider), ["GOA_TUTA_HELPER"] * 3
+        )
+
+    def test_goa_conf_still_turns_accounts_off(self) -> None:
+        # The check for accounts without switches is in every build, the
+        # image too: it must not look at the features that goa.conf filtered.
+        patch = next(PATCHES.glob("0025-*.patch")).read_text()
+        self.assertIn(
+            "+      && (GOA_PROVIDER_GET_CLASS (self)->get_provider_features (self)"
+            " & ~GOA_PROVIDER_FEATURE_BRANDED) != 0)\n",
+            patch,
+        )
+        # The daemon test of it writes goa.conf, so the test build has a
+        # sysconfdir of its own, and nothing else runs meanwhile.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn('--sysconfdir="$work/etc"', script)
+        self.assertIn("\n+    is_parallel: false,\n", patch)
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertIn(
             'run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \\\n'
-            "    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \\\n    nextcloud-remove\n", script)
+            "    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \\\n    nextcloud-remove tuta-daemon tuta-dialog\n", script)
         self.assertNotIn("icloud-daemon", script.split('run_tests "$work/image"')[1].split("\n")[0])
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
-        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true$')
+        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true \\$')
+        self.assertIn("'#undef GOA_TUTA_ENABLED' \"$work/image/config.h\"", script)
+        self.assertIn('-Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"\n', script)
         # Meson calls a skipped daemon test a success; CI has the tools for it.
         self.assertIn('"result": "SKIP"', script)
         self.assertIn("--fuzz=0", script)
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         self.assertIn("run: scripts/goa-provider-test.sh\n", workflow)
         job = workflow.split("\n  goa-providers:\n")[1]
-        for package in ("dbus-daemon", "glib-networking", "gnome-keyring", "libglib2.0-bin", "openssl", "xvfb"):
+        for package in ("dbus-daemon", "glib-networking", "gnome-keyring", "libglib2.0-bin", "openssl", "xauth", "xvfb"):
             self.assertRegex(job, rf"\s{re.escape(package)}\s")
         self.assertIn(
             "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"

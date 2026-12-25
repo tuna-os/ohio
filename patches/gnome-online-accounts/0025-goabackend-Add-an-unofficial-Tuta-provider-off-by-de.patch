@@ -1,0 +1,1826 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hive-lite <hive-lite@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 06:16:27 +0000
+Subject: [PATCH] goabackend: Add an unofficial Tuta provider, off by default
+
+The next part of tuna-os/ohio#399, on top of GoaTutaHelper: a "Tuta
+(unofficial)" provider behind the meson option tuta, default false.
+
+The dialog asks for the address and password, then the authenticator
+code when Tuta asks for one. It says that security keys do not work, and
+shows that an update is needed. It gives goa-daemon the session only,
+and closes at Tuta a session or waiting sign-in that no account takes.
+
+goa-daemon keeps the session in the keyring, has one helper per account,
+checks the session on EnsureCredentials and revokes it when the account
+is removed. If that fails, the account and its credentials are kept: for
+this provider only, goa-daemon returns the error of remove_account().
+
+An account of this provider has no feature to switch off, so
+EnsureCredentials no longer takes such an account for a disabled one. It
+asks the provider class which features it has, not what goa.conf leaves
+of them: an account that goa.conf turns off stays disabled. Every other
+provider has a feature.
+
+The dialog drops the code field and its text when the address is no
+longer the one that the code was asked for.
+
+The dialog has a test of its own, tuta-dialog: test-tuta-dialog.c drives
+it on an X server of its own (xvfb-run), with goa-daemon and the fake
+helper behind it.
+
+The goa-daemon test writes the goa.conf of its build, so a build for it
+needs a sysconfdir of its own; otherwise those cases are skipped.
+
+The helper's path is fixed at build time (tuta_helper, by default in
+libexecdir). The goa-daemon and dialog tests are registered only when it
+is the fake helper.
+
+Offering the unofficial SDK is a maintainer's decision, after a security
+review.
+
+https://github.com/tuna-os/tuta-unofficial-sdk#the-helper-protocol
+
+Upstream-Status: Inappropriate [an unofficial client of one vendor's service]
+Exit: drop it if Tuta offers standard protocols, or GOA carries a Tuta provider.
+
+Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ meson.build                        |   9 +
+ meson_options.txt                  |   2 +
+ po/POTFILES.in                     |   1 +
+ src/daemon/goadaemon.c             |  10 +
+ src/daemon/meson.build             |  35 ++
+ src/daemon/test-tuta-daemon.py     | 408 ++++++++++++++++++++++
+ src/daemon/test-tuta-dialog.c      | 423 +++++++++++++++++++++++
+ src/goabackend/goaprovider.c       |  12 +-
+ src/goabackend/goatutaprovider.c   | 677 +++++++++++++++++++++++++++++++++++++
+ src/goabackend/goatutaprovider.h   |  22 ++
+ src/goabackend/meson.build         |   8 +-
+ src/goabackend/test-tuta-helper.py |   8 +-
+ 12 files changed, 1611 insertions(+), 4 deletions(-)
+ create mode 100644 src/daemon/test-tuta-daemon.py
+ create mode 100644 src/daemon/test-tuta-dialog.c
+ create mode 100644 src/goabackend/goatutaprovider.c
+ create mode 100644 src/goabackend/goatutaprovider.h
+
+diff --git a/meson.build b/meson.build
+index e47b553..421926c 100644
+--- a/meson.build
++++ b/meson.build
+@@ -227,6 +227,14 @@ config_h.set('GOA_ICLOUD_ENABLED', enable_icloud)
+ # Accounts by address (TunaOS addition). It adds accounts of the others.
+ config_h.set_quoted('GOA_ADDRESS_GROUP_NAME', 'address_group')
+ 
++# Tuta, through the unofficial SDK's helper (TunaOS addition)
++config_h.set_quoted('GOA_TUTA_NAME', 'tuta')
++enable_tuta = get_option('tuta')
++config_h.set('GOA_TUTA_ENABLED', enable_tuta)
++# Fixed at build time: the helper gets the password.
++tuta_helper = get_option('tuta_helper')
++config_h.set_quoted('GOA_TUTA_HELPER', tuta_helper != '' ? tuta_helper : goa_libexecdir / 'tuta-helper')
++
+ # Microsoft Graph API account
+ config_h.set_quoted('GOA_MS_GRAPH_NAME', 'ms_graph')
+ 
+@@ -306,6 +314,7 @@ summary({
+     'Matrix': enable_matrix,
+     'Mail (OAuth)': enable_mail_oauth,
+     'iCloud': enable_icloud,
++    'Tuta (unofficial)': enable_tuta,
+   },
+   bool_yn: true,
+   section: 'Providers',
+diff --git a/meson_options.txt b/meson_options.txt
+index e057a32..678f297 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -32,3 +32,5 @@ option('introspection', type: 'boolean', value: true, description: 'Enable GObje
+ option('man', type: 'boolean', value: true, description: 'enable man pages')
+ option('template_file', type: 'string', value: '', description: 'Path to the template file')
+ option('vapi', type: 'boolean', value: true, description: 'build Vala binding')
++option('tuta', type: 'boolean', value: false, description: 'Enable the unofficial Tuta provider (TunaOS)')
++option('tuta_helper', type: 'string', value: '', description: 'Path of tuta-helper, by default in libexecdir (TunaOS)')
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index 9651173..07e1d5b 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -10,6 +10,7 @@ src/goabackend/goafedoraprovider.c
+ src/goabackend/goagoogleprovider.c
+ src/goabackend/goaicloud.c
+ src/goabackend/goaicloudprovider.c
++src/goabackend/goatutaprovider.c
+ src/goabackend/goaimapauthlogin.c
+ src/goabackend/goaimapsmtpprovider.c
+ src/goabackend/goakerberosprovider.c
+diff --git a/src/daemon/goadaemon.c b/src/daemon/goadaemon.c
+index ae051ce..c8a193e 100644
+--- a/src/daemon/goadaemon.c
++++ b/src/daemon/goadaemon.c
+@@ -1469,6 +1469,16 @@ remove_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data
+   if (!goa_provider_remove_account_finish (provider, res, &error))
+     {
+       log_remove_error (error);
++#ifdef GOA_TUTA_ENABLED
++      /* A Tuta session that was not closed would stay open with its
++       * credentials gone: keep the account, so removing it can be retried.
++       */
++      if (g_str_equal (goa_provider_get_provider_type (provider), GOA_TUTA_NAME))
++        {
++          g_dbus_method_invocation_take_error (invocation, error);
++          goto out;
++        }
++#endif
+       g_error_free (error);
+     }
+ 
+diff --git a/src/daemon/meson.build b/src/daemon/meson.build
+index edbcc18..77abd54 100644
+--- a/src/daemon/meson.build
++++ b/src/daemon/meson.build
+@@ -71,6 +71,41 @@ if enable_matrix and enable_owncloud and python3.found()
+   )
+ endif
+ 
++# Only against the fake helper: it must not reach Tuta.
++if enable_tuta and python3.found() and get_option('tuta_helper').endswith('test-tuta-helper.py')
++  test(
++    'tuta-daemon',
++    python3,
++    # The second path is GOA_CONF_FILENAME, as src/goabackend builds it.
++    args: [files('test-tuta-daemon.py'), goa_daemon, join_paths(get_option('sysconfdir'), 'goa.conf')],
++    # It writes that file, which the other tests' goa-daemons read too.
++    is_parallel: false,
++    timeout: 120,
++  )
++
++  # The provider's dialog, on an X server of its own: skipped without xvfb-run.
++  test_tuta_dialog = executable(
++    'test-tuta-dialog',
++    files('test-tuta-dialog.c'),
++    include_directories: common_incs,
++    dependencies: [libgoa_backend_dep, libadwaita_dep],
++    c_args: [
++      '-DGOA_API_IS_SUBJECT_TO_CHANGE',
++      '-DGOA_BACKEND_API_IS_SUBJECT_TO_CHANGE',
++      '-DGOA_BACKEND_COMPILATION',
++    ],
++    install: false,
++  )
++  test(
++    'tuta-dialog',
++    python3,
++    args: [files('test-tuta-daemon.py'), goa_daemon, join_paths(get_option('sysconfdir'), 'goa.conf'),
++           test_tuta_dialog],
++    is_parallel: false,
++    timeout: 240,
++  )
++endif
++
+ # The dialogs of goaaddressprovider.c, on a display and a network of their
+ # own. Skipped likewise, and without Xvfb and openssl.
+ if enable_matrix and enable_owncloud and enable_imap_smtp and enable_google and python3.found()
+diff --git a/src/daemon/test-tuta-daemon.py b/src/daemon/test-tuta-daemon.py
+new file mode 100644
+index 0000000..081e4bb
+--- /dev/null
++++ b/src/daemon/test-tuta-daemon.py
+@@ -0,0 +1,408 @@
++#!/usr/bin/env python3
++"""A Tuta account in goa-daemon, against a fake tuta-helper.
++
++Runs goa-daemon from the build tree on a private session bus with a private
++home directory and keyring, and adds accounts with Manager.AddAccount as the
++dialog does after a sign-in. The build must have the fake helper,
++test-tuta-helper.py, as its tuta_helper. The sign-in protocol is covered by
++test-tuta-helper.c.
++
++With TEST_DIALOG, the program built from test-tuta-dialog.c, it tests the
++provider's dialog instead: that program drives it under xvfb-run, with this
++daemon behind it, and the requests of the dialog's helpers are checked here.
++
++The goa.conf cases write GOA_CONF, the path goa-daemon was built to read.
++They are skipped unless the build's sysconfdir is a directory of its own.
++
++Usage: test-tuta-daemon.py GOA_DAEMON GOA_CONF [TEST_DIALOG]
++Exits with 77 (skipped) when dbus-run-session, gdbus or gnome-keyring-daemon
++is not installed, or, for the dialog, xvfb-run.
++"""
++
++import ctypes
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import unittest
++
++TOOLS = ("dbus-run-session", "gdbus", "gnome-keyring-daemon")
++BUS_NAME = "org.gnome.OnlineAccounts"
++MANAGER = "/org/gnome/OnlineAccounts/Manager"
++NOT_AUTHORIZED = "org.gnome.OnlineAccounts.Error.NotAuthorized"
++
++
++def gdbus(path, method, *args):
++    return subprocess.run(
++        ["gdbus", "call", "--session", "--timeout", "25", "--dest", BUS_NAME,
++         "--object-path", path, "--method", method, *args],
++        capture_output=True, text=True)
++
++
++def call(path, method, *args):
++    result = gdbus(path, method, *args)
++    if result.returncode != 0:
++        raise AssertionError(f"{method} failed: {result.stderr}")
++    return result.stdout
++
++
++def config_path():
++    return os.path.join(os.environ["XDG_CONFIG_HOME"], "goa-1.0", "accounts.conf")
++
++
++def read_config():
++    if not os.path.exists(config_path()):
++        return ""
++    with open(config_path()) as f:
++        return f.read()
++
++
++def keyring_secret(account):
++    """The text the keyring holds for the account, or None."""
++    glib = ctypes.CDLL("libglib-2.0.so.0")
++    secret = ctypes.CDLL("libsecret-1.so.0")
++    glib.g_hash_table_new.restype = ctypes.c_void_p
++    glib.g_hash_table_new.argtypes = [ctypes.c_void_p] * 2
++    glib.g_hash_table_insert.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
++    secret.secret_password_lookupv_sync.restype = ctypes.c_char_p
++    secret.secret_password_lookupv_sync.argtypes = [ctypes.c_void_p] * 4
++    name = b"goa-identity"
++    value = f"tuta:gen0:{account.rsplit('/', 1)[1]}".encode()
++    table = glib.g_hash_table_new(ctypes.cast(glib.g_str_hash, ctypes.c_void_p),
++                                  ctypes.cast(glib.g_str_equal, ctypes.c_void_p))
++    glib.g_hash_table_insert(table, name, value)
++    found = secret.secret_password_lookupv_sync(None, table, None, None)
++    return None if found is None else found.decode()
++
++
++class TutaTestCase(unittest.TestCase):
++    """goa-daemon on the private bus."""
++
++    def setUp(self):
++        self.log = tempfile.TemporaryFile("w+")
++        self.addCleanup(self.log.close)
++        self.requests_path = os.path.join(os.environ["HOME"], self.id())
++        self.start_daemon()
++        self.addCleanup(self.stop_daemon)
++
++    def tearDown(self):
++        # In every test: the session is in the keyring and nowhere else, and
++        # the daemon has no password to give the helper.
++        self.log.seek(0)
++        self.assertNotIn("token-", self.log.read())
++        self.assertNotIn("token-", read_config())
++        for _, request in self.requests():
++            self.assertNotIn("password", request)
++            self.assertNotEqual(request["op"], "login")
++
++    def start_daemon(self):
++        # GOA_TUTA_HELPER and friends must not change which helper runs.
++        env = dict(os.environ, G_MESSAGES_DEBUG="all", FAKE_TUTA_LOG=self.requests_path,
++                   GOA_TUTA_HELPER="/bin/false", TUTA_HELPER="/bin/false")
++        self.daemon = subprocess.Popen([DAEMON, "--replace"], env=env,
++                                       stdout=self.log, stderr=subprocess.STDOUT)
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20", BUS_NAME], check=True)
++
++    def stop_daemon(self):
++        self.daemon.terminate()
++        self.daemon.wait()
++
++    def requests(self):
++        """What the fake helpers had, as (pid, request)."""
++        if not os.path.exists(self.requests_path):
++            return []
++        with open(self.requests_path) as f:
++            return [(line["pid"], line["request"]) for line in map(json.loads, f)]
++
++    def write_goa_conf(self, text):
++        if not os.path.isabs(GOA_CONF) or GOA_CONF.startswith("/etc/"):
++            self.skipTest("the build reads the system's goa.conf")
++        os.makedirs(os.path.dirname(GOA_CONF), exist_ok=True)
++        with open(GOA_CONF, "w") as f:
++            f.write(text)
++        self.addCleanup(lambda: os.path.exists(GOA_CONF) and os.unlink(GOA_CONF))
++
++    def add_mail_account(self, user):
++        """An IMAP account whose server refuses every connection."""
++        address = f"{user}@mail.example"
++        details = {"EmailAddress": address, "Name": user, "Enabled": "true",
++                   "ImapHost": "127.0.0.1:1", "ImapUserName": user,
++                   "ImapUseSsl": "false", "ImapUseTls": "false",
++                   "SmtpHost": "127.0.0.1:1", "SmtpUseAuth": "false",
++                   "SmtpUseSsl": "false", "SmtpUseTls": "false"}
++        pairs = ", ".join(f"'{key}': '{value}'" for key, value in details.items())
++        out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "imap_smtp", address, address,
++                   "{'imap-password': <'secret'>}", f"{{{pairs}}}")
++        return re.search(r"'(/[^']+)'", out).group(1)
++
++    def set_fake(self, flag, on=True):
++        path = f"{self.requests_path}.{flag}"
++        if on:
++            open(path, "w").close()
++        else:
++            os.unlink(path)
++
++    def add_account(self, user, token="token-1"):
++        """What the dialog sends once it has signed in."""
++        address = f"{user}@tuta.example"
++        session = json.dumps({"login": address, "access_token": token})
++        out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "tuta", address, address,
++                   f"{{'session': <'{session}'>}}", "@a{ss} {}")
++        return re.search(r"'(/[^']+)'", out).group(1)
++
++    def account_property(self, account, name):
++        out = call(account, "org.freedesktop.DBus.Properties.Get", f"{BUS_NAME}.Account", name)
++        return re.fullmatch(r"\(<'?([^'>]*)'?>,\)\n", out).group(1)
++
++    def ensure_credentials(self, account):
++        return gdbus(account, f"{BUS_NAME}.Account.EnsureCredentials")
++
++    def assert_session_works(self, account):
++        result = self.ensure_credentials(account)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.account_property(account, "AttentionNeeded"), "false")
++
++    def exists(self, account):
++        objects = call("/org/gnome/OnlineAccounts",
++                       "org.freedesktop.DBus.ObjectManager.GetManagedObjects")
++        return f"'{account}'" in objects
++
++
++
++class TutaDaemonTest(TutaTestCase):
++    def test_the_keyring_has_only_the_session(self):
++        account = self.add_account("ada")
++        self.assertEqual(self.account_property(account, "ProviderType"), "tuta")
++        self.assertEqual(self.account_property(account, "ProviderName"), "Tuta (unofficial)")
++        secret = keyring_secret(account)
++        self.assertRegex(secret, r"^\{'session': <.*token-1.*>\}$")
++        self.assertNotIn("password", secret)
++        # There is nothing for an app to ask for.
++        for interface in ("PasswordBased.GetPassword", "OAuth2Based.GetAccessToken"):
++            self.assertNotEqual(gdbus(account, f"{BUS_NAME}.{interface}").returncode, 0)
++
++    def test_one_helper_and_the_session_after_a_restart(self):
++        account = self.add_account("bob")
++        self.assert_session_works(account)
++        self.assert_session_works(account)
++        self.stop_daemon()
++        self.start_daemon()
++        self.assert_session_works(account)
++
++        requests = self.requests()
++        self.assertEqual({request["op"] for _, request in requests}, {"list_labels"})
++        self.assertEqual({request["session"]["access_token"] for _, request in requests},
++                         {"token-1"})
++        # One helper before the restart and one after it.
++        self.assertEqual(len({pid for pid, _ in requests}), 2)
++
++    def test_a_session_that_ended_needs_attention(self):
++        account = self.add_account("cleo")
++        self.assert_session_works(account)
++        self.set_fake("ended")
++        self.assertIn(NOT_AUTHORIZED, self.ensure_credentials(account).stderr)
++        self.assertEqual(self.account_property(account, "AttentionNeeded"), "true")
++        # There is nothing left to close, so the account can go.
++        call(account, f"{BUS_NAME}.Account.Remove")
++        self.assertFalse(self.exists(account))
++
++    def test_remove_closes_the_session(self):
++        account = self.add_account("dan")
++        call(account, f"{BUS_NAME}.Account.Remove")
++        self.assertEqual([(r["op"], r["session"]["access_token"]) for _, r in self.requests()
++                          if r["op"] == "revoke"], [("revoke", "token-1")])
++        self.assertFalse(self.exists(account))
++        self.assertNotIn(account.rsplit("/", 1)[1], read_config())
++        self.assertIsNone(keyring_secret(account))
++
++    def test_a_refused_revoke_keeps_the_account(self):
++        account = self.add_account("eve")
++        self.set_fake("refuse")
++        for _ in range(2):
++            result = gdbus(account, f"{BUS_NAME}.Account.Remove")
++            self.assertNotEqual(result.returncode, 0, result.stdout)
++            self.assertIn("revoke_failed", result.stderr)
++            self.assertNotIn("token-", result.stderr)
++        self.assertTrue(self.exists(account))
++        self.assertIn(account.rsplit("/", 1)[1], read_config())
++        self.assertIn("token-1", keyring_secret(account))
++        self.assert_session_works(account)
++
++        self.set_fake("refuse", False)
++        call(account, f"{BUS_NAME}.Account.Remove")
++        self.assertFalse(self.exists(account))
++        self.assertIsNone(keyring_secret(account))
++
++    def test_an_account_that_goa_conf_turns_off_is_not_checked(self):
++        # The check for accounts without switches must not take an account
++        # that the administrator turned off for one of them.
++        for section in ("imap_smtp", "all"):
++            with self.subTest(section=section):
++                self.write_goa_conf(f"[{section}]\nmail=false\n")
++                account = self.add_mail_account(f"fay-{section}")
++                result = self.ensure_credentials(account)
++                self.assertNotEqual(result.returncode, 0, result.stdout)
++                self.assertIn("Account is disabled", result.stderr)
++                self.assertEqual(self.account_property(account, "AttentionNeeded"), "false")
++
++    def test_goa_conf_has_no_switch_for_a_tuta_account(self):
++        self.write_goa_conf("[all]\nmail=false\ncalendar=false\ncontacts=false\n")
++        account = self.add_account("gil")
++        self.assert_session_works(account)
++        self.assertIn("list_labels", [request["op"] for _, request in self.requests()])
++
++
++class TutaDialogTest(TutaTestCase):
++    def run_dialog(self, scenario):
++        """Runs a scenario of test-tuta-dialog.c and returns what its helpers
++        were asked, as (op, request)."""
++        log = f"{self.requests_path}-dialog"
++        env = dict(os.environ, FAKE_TUTA_LOG=log, GDK_BACKEND="x11",
++                   GSK_RENDERER="cairo", GTK_A11Y="none", LANGUAGE="C", LC_ALL="C.UTF-8")
++        # Debian's xvfb-run makes an 8-bit screen unless told otherwise.
++        result = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x1024x24",
++                                 DIALOG, scenario],
++                                env=env, capture_output=True, text=True, timeout=60)
++        output = result.stdout + result.stderr
++        self.assertEqual(result.returncode, 0, output)
++        for secret in ("token-", "right password", "wrong password"):
++            self.assertNotIn(secret, output)
++        if not os.path.exists(log):
++            return []
++        with open(log) as f:
++            return [(r["op"], r) for r in (json.loads(line)["request"] for line in f)]
++
++    def accounts(self):
++        """The paths of the accounts there are."""
++        objects = call("/org/gnome/OnlineAccounts",
++                       "org.freedesktop.DBus.ObjectManager.GetManagedObjects")
++        return sorted(set(re.findall(r"'(/org/gnome/OnlineAccounts/Accounts/[^']+)'", objects)))
++
++    def setUp(self):
++        super().setUp()
++        # The tests share a home, and the dialog looks at all accounts.
++        self.addCleanup(lambda: [gdbus(a, f"{BUS_NAME}.Account.Remove") for a in self.accounts()])
++
++    def assert_one_account_with(self, token):
++        [account] = self.accounts()
++        secret = keyring_secret(account)
++        self.assertIn(token, secret)
++        self.assertNotIn("password", secret)
++
++    def ops(self, requests):
++        return [op for op, _ in requests]
++
++    def test_the_code_is_asked_for_and_the_session_kept(self):
++        requests = self.run_dialog("second-factor")
++        # The session belongs to the account now: nothing closes it.
++        self.assertEqual(self.ops(requests), ["login"] * 3)
++        self.assertEqual({r["email"] for _, r in requests}, {"2fa@tuta.example"})
++        self.assertEqual([r.get("totp") for _, r in requests], [None, "000000", "123456"])
++        self.assert_one_account_with("token-1")
++
++    def test_another_address_drops_the_code_and_its_sign_in(self):
++        requests = self.run_dialog("another-address")
++        self.assertEqual(sorted(self.ops(requests)), ["cancel_sign_in", "login", "login"])
++        for op, request in requests:
++            if op == "cancel_sign_in":
++                self.assertEqual(request["pending_session"]["login"], "2fa@tuta.example")
++            elif request["email"] == "ada@tuta.example":
++                self.assertNotIn("totp", request)
++                self.assertNotIn("pending_session", request)
++        self.assert_one_account_with("token-1")
++
++    def test_closing_at_the_code_cancels_the_sign_in(self):
++        requests = self.run_dialog("close-at-the-code")
++        self.assertEqual(self.ops(requests), ["login", "cancel_sign_in"])
++        self.assertEqual(self.accounts(), [])
++
++    def test_closing_while_signing_in_closes_the_new_session(self):
++        requests = self.run_dialog("close-while-signing-in")
++        self.assertEqual(self.ops(requests), ["login", "revoke"])
++        self.assertEqual(requests[1][1]["session"]["access_token"], "token-1")
++        self.assertEqual(self.accounts(), [])
++
++    def test_the_dialog_says_why_a_sign_in_failed(self):
++        requests = self.run_dialog("errors")
++        self.assertEqual(self.ops(requests), ["login"] * 3)
++        self.assertEqual(self.accounts(), [])
++
++    def test_an_account_that_exists_gets_no_password(self):
++        account = self.add_account("ada")
++        self.assertEqual(self.run_dialog("duplicate"), [])
++        self.assertEqual(self.accounts(), [account])
++
++    def test_a_session_that_no_account_takes_is_closed(self):
++        directory = os.path.dirname(config_path())
++        os.makedirs(directory, exist_ok=True)
++        mode = os.stat(directory).st_mode
++        os.chmod(directory, 0o500)
++        self.addCleanup(os.chmod, directory, mode)
++        requests = self.run_dialog("not-added")
++        self.assertEqual(self.ops(requests), ["login", "revoke"])
++        self.assertEqual(self.accounts(), [])
++
++    def test_signing_in_again_closes_the_old_session(self):
++        account = self.add_account("hal", "token-old")
++        requests = self.run_dialog("again")
++        self.assertEqual(self.ops(requests), ["login", "revoke"])
++        self.assertEqual(requests[0][1]["email"], "hal@tuta.example")
++        self.assertEqual(requests[1][1]["session"]["access_token"], "token-old")
++        self.assertEqual(self.accounts(), [account])
++        self.assert_one_account_with("token-1")
++
++    def test_signing_in_again_closed_at_the_code_keeps_the_old_session(self):
++        self.add_account("2fa-again", "token-old")
++        requests = self.run_dialog("again-close-at-the-code")
++        self.assertEqual(self.ops(requests), ["login", "cancel_sign_in"])
++        self.assert_one_account_with("token-old")
++
++    def test_signing_in_again_closed_early_closes_only_the_new_session(self):
++        self.add_account("slow-again", "token-old")
++        requests = self.run_dialog("again-close-while-signing-in")
++        self.assertEqual(self.ops(requests), ["login", "revoke"])
++        self.assertEqual(requests[1][1]["session"]["access_token"], "token-1")
++        self.assert_one_account_with("token-old")
++
++
++def run_in_private_session():
++    tools = TOOLS + (("xvfb-run",) if DIALOG else ())
++    missing = [tool for tool in tools if shutil.which(tool) is None]
++    if missing:
++        print("SKIP: not installed: " + ", ".join(missing))
++        return 77
++    with tempfile.TemporaryDirectory(prefix="goa-test-") as home:
++        env = dict(os.environ, GOA_TEST_PRIVATE_SESSION="1", HOME=home)
++        for name in ("CONFIG", "DATA", "CACHE", "STATE"):
++            env[f"XDG_{name}_HOME"] = os.path.join(home, name.lower())
++            os.mkdir(env[f"XDG_{name}_HOME"])
++        env["XDG_RUNTIME_DIR"] = os.path.join(home, "runtime")
++        os.mkdir(env["XDG_RUNTIME_DIR"], 0o700)
++        for name in ("DISPLAY", "WAYLAND_DISPLAY"):
++            env.pop(name, None)
++        args = [DAEMON, GOA_CONF] + ([DIALOG] if DIALOG else [])
++        return subprocess.run(["dbus-run-session", "--", sys.executable, __file__, *args],
++                              env=env).returncode
++
++
++if __name__ == "__main__":
++    DAEMON = os.path.abspath(sys.argv.pop(1))
++    GOA_CONF = sys.argv.pop(1)
++    DIALOG = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 else None
++    if "GOA_TEST_PRIVATE_SESSION" not in os.environ:
++        sys.exit(run_in_private_session())
++    keyring = subprocess.Popen(
++        ["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"],
++        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
++    keyring.stdin.write(b"test")
++    keyring.stdin.close()
++    try:
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20",
++                        "org.freedesktop.secrets"], check=True)
++        unittest.main(defaultTest="TutaDialogTest" if DIALOG else "TutaDaemonTest", verbosity=2)
++    finally:
++        keyring.terminate()
++        keyring.wait()
+diff --git a/src/daemon/test-tuta-dialog.c b/src/daemon/test-tuta-dialog.c
+new file mode 100644
+index 0000000..fb3e2d7
+--- /dev/null
++++ b/src/daemon/test-tuta-dialog.c
+@@ -0,0 +1,423 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * Drives the dialog of the Tuta provider as a person would, against the
++ * goa-daemon and the fake helper that test-tuta-daemon.py runs. It goes
++ * through the public API of the providers and looks the dialog's widgets up
++ * by their titles. test-tuta-daemon.py checks what the helper was asked.
++ *
++ * Usage: test-tuta-dialog SCENARIO
++ * It needs a display, and the helper's log in $FAKE_TUTA_LOG.
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include <adwaita.h>
++#include <goabackend/goabackend.h>
++
++#define ADDRESS_ROW "Tuta _Address"
++#define PASSWORD_ROW "_Password"
++#define CODE_ROW "Authenticator _Code"
++#define SECURITY_KEYS "Security keys do not work yet. A second factor has to be " \
++                      "a code from an authenticator app."
++
++/* GoaDialogState is not public: these are its values. */
++enum { DIALOG_IDLE, DIALOG_READY, DIALOG_BUSY, DIALOG_ERROR, DIALOG_DONE };
++
++static GoaClient *client;
++static GoaProvider *provider;
++/* The dialog's parent, as the Settings window is. */
++static GtkWidget *window;
++
++/* What the provider answered. */
++static gboolean finished;
++static GoaObject *added;
++static GError *failure;
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Waiting */
++
++static gboolean
++on_tick (gpointer user_data)
++{
++  return G_SOURCE_CONTINUE;
++}
++
++#define wait_until(condition)                                           \
++  G_STMT_START {                                                        \
++    gint64 deadline = g_get_monotonic_time () + 20 * G_USEC_PER_SEC;    \
++    while (!(condition))                                                \
++      {                                                                 \
++        if (g_get_monotonic_time () > deadline)                         \
++          g_error ("Timed out waiting for: %s", #condition);            \
++        g_main_context_iteration (NULL, TRUE);                          \
++      }                                                                 \
++  } G_STMT_END
++
++/* Long enough for a helper to be started and asked something. */
++static void
++settle (void)
++{
++  gint64 deadline = g_get_monotonic_time () + G_USEC_PER_SEC;
++
++  while (g_get_monotonic_time () < deadline)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static gboolean
++asked (const char *op)
++{
++  g_autofree char *log = NULL;
++  g_autofree char *needle = g_strdup_printf ("\"op\": \"%s\"", op);
++
++  return g_file_get_contents (g_getenv ("FAKE_TUTA_LOG"), &log, NULL, NULL)
++         && strstr (log, needle) != NULL;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The widgets */
++
++typedef gboolean (*Match) (GtkWidget *widget, const char *text);
++
++static gboolean
++is_row (GtkWidget *widget, const char *title)
++{
++  return ADW_IS_ENTRY_ROW (widget)
++         && g_str_equal (adw_preferences_row_get_title (ADW_PREFERENCES_ROW (widget)), title);
++}
++
++static gboolean
++is_label (GtkWidget *widget, const char *text)
++{
++  return GTK_IS_LABEL (widget) && g_str_equal (gtk_label_get_label (GTK_LABEL (widget)), text);
++}
++
++static gboolean
++is_dialog (GtkWidget *widget, const char *unused)
++{
++  return ADW_IS_DIALOG (widget);
++}
++
++static gboolean
++is_banner (GtkWidget *widget, const char *unused)
++{
++  return ADW_IS_BANNER (widget);
++}
++
++static GtkWidget *
++find_in (GtkWidget *widget, Match match, const char *text)
++{
++  if (match (widget, text))
++    return widget;
++  for (GtkWidget *child = gtk_widget_get_first_child (widget);
++       child != NULL;
++       child = gtk_widget_get_next_sibling (child))
++    {
++      GtkWidget *found = find_in (child, match, text);
++
++      if (found != NULL)
++        return found;
++    }
++  return NULL;
++}
++
++static GtkWidget *
++find (Match match, const char *text)
++{
++  GListModel *windows = gtk_window_get_toplevels ();
++
++  for (guint i = 0; i < g_list_model_get_n_items (windows); i++)
++    {
++      g_autoptr(GtkWidget) window = g_list_model_get_item (windows, i);
++      GtkWidget *found = find_in (window, match, text);
++
++      if (found != NULL)
++        return found;
++    }
++  return NULL;
++}
++
++static GtkWidget *
++row (const char *title)
++{
++  GtkWidget *found = find (is_row, title);
++
++  g_assert_nonnull (found);
++  return found;
++}
++
++static void
++type (const char *title, const char *text)
++{
++  gtk_editable_set_text (GTK_EDITABLE (row (title)), text);
++}
++
++static int
++state (void)
++{
++  int value;
++
++  g_object_get (find (is_dialog, NULL), "state", &value, NULL);
++  return value;
++}
++
++static GtkWidget *
++sign_in_button (void)
++{
++  return adw_dialog_get_default_widget (ADW_DIALOG (find (is_dialog, NULL)));
++}
++
++static gboolean
++code_shown (void)
++{
++  GtkWidget *group = gtk_widget_get_ancestor (row (CODE_ROW), ADW_TYPE_PREFERENCES_GROUP);
++
++  return gtk_widget_get_visible (group);
++}
++
++static void
++sign_in (void)
++{
++  g_assert_true (gtk_widget_get_sensitive (sign_in_button ()));
++  /* Not gtk_widget_activate(): a button then waits before it is clicked. */
++  g_signal_emit_by_name (sign_in_button (), "clicked");
++}
++
++/* Signs in and waits for the dialog to show the error. */
++static void
++sign_in_fails (const char *message)
++{
++  GtkWidget *banner;
++
++  sign_in ();
++  wait_until (state () != DIALOG_BUSY);
++  g_assert_cmpint (state (), ==, DIALOG_ERROR);
++  banner = find (is_banner, NULL);
++  g_assert_true (adw_banner_get_revealed (ADW_BANNER (banner)));
++  g_assert_cmpstr (adw_banner_get_title (ADW_BANNER (banner)), ==, message);
++}
++
++static void
++sign_in_asks_for_the_code (void)
++{
++  sign_in ();
++  wait_until (state () != DIALOG_BUSY);
++  g_assert_cmpint (state (), ==, DIALOG_IDLE);
++  g_assert_true (code_shown ());
++  g_assert_false (gtk_widget_get_sensitive (sign_in_button ()));
++}
++
++static void
++close_dialog (void)
++{
++  /* As a person would, only once the dialog is on the screen. Without a
++   * closing animation, libadwaita emits "closed" from within the close, and
++   * upstream's goa_provider_task_run_in_dialog() then closes the dialog again
++   * from there, which trips an assertion.
++   */
++  settle ();
++  adw_dialog_close (ADW_DIALOG (find (is_dialog, NULL)));
++  wait_until (finished);
++  g_assert_error (failure, GOA_ERROR, GOA_ERROR_DIALOG_DISMISSED);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++on_added (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  added = goa_provider_add_account_finish (provider, result, &failure);
++  finished = TRUE;
++}
++
++static void
++on_refreshed (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  goa_provider_refresh_account_finish (provider, result, &failure);
++  finished = TRUE;
++}
++
++static void
++open_add (void)
++{
++  goa_provider_add_account (provider, client, window, NULL, on_added, NULL);
++  wait_until (find (is_dialog, NULL) != NULL);
++
++  g_assert_nonnull (find (is_label, SECURITY_KEYS));
++  g_assert_false (code_shown ());
++  g_assert_false (gtk_widget_get_sensitive (sign_in_button ()));
++}
++
++/* Signing in again to the one account there is. */
++static void
++open_again (void)
++{
++  GList *accounts = goa_client_get_accounts (client);
++
++  g_assert_cmpuint (g_list_length (accounts), ==, 1);
++  goa_provider_refresh_account (provider, client, accounts->data, window, NULL, on_refreshed, NULL);
++  g_list_free_full (accounts, g_object_unref);
++  wait_until (find (is_dialog, NULL) != NULL);
++
++  /* The address is the account's: it is not asked for. */
++  g_assert_null (find (is_row, ADDRESS_ROW));
++}
++
++static void
++fill (const char *address, const char *password)
++{
++  type (ADDRESS_ROW, address);
++  type (PASSWORD_ROW, password);
++}
++
++static void
++assert_added (const char *address)
++{
++  wait_until (finished);
++  g_assert_no_error (failure);
++  g_assert_cmpstr (goa_account_get_identity (goa_object_peek_account (added)), ==, address);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++run (const char *scenario)
++{
++  if (g_str_equal (scenario, "second-factor"))
++    {
++      open_add ();
++      fill (" 2fa@tuta.example ", "right password");
++      sign_in_asks_for_the_code ();
++      type (CODE_ROW, "000000");
++      sign_in_fails ("Enter the code from the authenticator app");
++      type (CODE_ROW, " 123456 ");
++      sign_in ();
++      assert_added ("2fa@tuta.example");
++      settle ();
++    }
++  else if (g_str_equal (scenario, "another-address"))
++    {
++      open_add ();
++      fill ("2fa@tuta.example", "right password");
++      sign_in_asks_for_the_code ();
++      type (CODE_ROW, "123");
++      /* The code was asked for the other account. */
++      type (ADDRESS_ROW, "ada@tuta.example");
++      g_assert_false (code_shown ());
++      g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (row (CODE_ROW))), ==, "");
++      sign_in ();
++      assert_added ("ada@tuta.example");
++      wait_until (asked ("cancel_sign_in"));
++      settle ();
++    }
++  else if (g_str_equal (scenario, "close-at-the-code"))
++    {
++      open_add ();
++      fill ("2fa@tuta.example", "right password");
++      sign_in_asks_for_the_code ();
++      close_dialog ();
++      wait_until (asked ("cancel_sign_in"));
++    }
++  else if (g_str_equal (scenario, "close-while-signing-in"))
++    {
++      open_add ();
++      fill ("slow@tuta.example", "right password");
++      sign_in ();
++      wait_until (asked ("login"));
++      g_assert_cmpint (state (), ==, DIALOG_BUSY);
++      close_dialog ();
++      wait_until (asked ("revoke"));
++    }
++  else if (g_str_equal (scenario, "errors"))
++    {
++      open_add ();
++      fill ("ada@tuta.example", "wrong password");
++      sign_in_fails ("Tuta refused the address or password");
++      fill ("old@tuta.example", "right password");
++      sign_in_fails ("Tuta no longer accepts this version. Update the system");
++      fill ("key@tuta.example", "right password");
++      sign_in_fails ("Security keys do not work yet. Use an account with an authenticator app");
++      close_dialog ();
++      settle ();
++    }
++  else if (g_str_equal (scenario, "duplicate"))
++    {
++      open_add ();
++      fill ("ada@tuta.example", "right password");
++      sign_in ();
++      wait_until (finished);
++      g_assert_error (failure, GOA_ERROR, GOA_ERROR_ACCOUNT_EXISTS);
++      settle ();
++    }
++  else if (g_str_equal (scenario, "not-added"))
++    {
++      open_add ();
++      fill ("ada@tuta.example", "right password");
++      sign_in ();
++      wait_until (finished);
++      g_assert_nonnull (failure);
++      g_assert_null (added);
++      wait_until (asked ("revoke"));
++    }
++  else if (g_str_equal (scenario, "again"))
++    {
++      open_again ();
++      type (PASSWORD_ROW, "right password");
++      sign_in ();
++      wait_until (finished);
++      g_assert_no_error (failure);
++      wait_until (asked ("revoke"));
++    }
++  else if (g_str_equal (scenario, "again-close-at-the-code"))
++    {
++      open_again ();
++      type (PASSWORD_ROW, "right password");
++      sign_in_asks_for_the_code ();
++      close_dialog ();
++      wait_until (asked ("cancel_sign_in"));
++      settle ();
++    }
++  else if (g_str_equal (scenario, "again-close-while-signing-in"))
++    {
++      open_again ();
++      type (PASSWORD_ROW, "right password");
++      sign_in ();
++      wait_until (asked ("login"));
++      close_dialog ();
++      wait_until (asked ("revoke"));
++      settle ();
++    }
++  else
++    {
++      g_error ("No scenario %s", scenario);
++    }
++}
++
++int
++main (int argc, char **argv)
++{
++  g_autoptr(GError) error = NULL;
++
++  g_assert_cmpint (argc, ==, 2);
++  adw_init ();
++
++  client = goa_client_new_sync (NULL, &error);
++  g_assert_no_error (error);
++  provider = goa_provider_get_for_provider_type ("tuta");
++  g_assert_nonnull (provider);
++  /* So that a wait ends even when nothing happens. */
++  g_timeout_add (50, on_tick, NULL);
++
++  window = adw_window_new ();
++  gtk_window_present (GTK_WINDOW (window));
++
++  run (argv[1]);
++  return 0;
++}
+diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
+index ebfd704..bbe66ab 100644
+--- a/src/goabackend/goaprovider.c
++++ b/src/goabackend/goaprovider.c
+@@ -35,6 +35,9 @@
+ #ifdef GOA_ICLOUD_ENABLED
+ #include "goaicloudprovider.h"
+ #endif
++#ifdef GOA_TUTA_ENABLED
++#include "goatutaprovider.h"
++#endif
+ #ifdef GOA_MAIL_OAUTH_ENABLED
+ #include "goamailoauthprovider.h"
+ #endif
+@@ -1161,7 +1164,11 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
+         }
+     }
+ 
+-  if (disabled)
++  /* A provider without any feature has nothing to switch off (Tuta). Ask the
++   * class: @features has already lost what goa.conf turns off.
++   */
++  if (disabled
++      && (GOA_PROVIDER_GET_CLASS (self)->get_provider_features (self) & ~GOA_PROVIDER_FEATURE_BRANDED) != 0)
+     {
+       g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED, _("Account is disabled"));
+       goto out;
+@@ -1307,6 +1314,9 @@ static struct
+   { GOA_ICLOUD_NAME, goa_icloud_provider_get_type },
+ #endif
+   { GOA_ADDRESS_GROUP_NAME, goa_address_provider_get_type },
++#ifdef GOA_TUTA_ENABLED
++  { GOA_TUTA_NAME, goa_tuta_provider_get_type },
++#endif
+ #ifdef GOA_MAIL_OAUTH_ENABLED
+   { GOA_MAIL_OAUTH_NAME, goa_mail_oauth_provider_get_type },
+ #endif
+diff --git a/src/goabackend/goatutaprovider.c b/src/goabackend/goatutaprovider.c
+new file mode 100644
+index 0000000..010f162
+--- /dev/null
++++ b/src/goabackend/goatutaprovider.c
+@@ -0,0 +1,677 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * A Tuta account, through the unofficial Tuta SDK's helper (goatutahelper.c).
++ *
++ * - The dialog signs in, with its own helper, and gives goa-daemon only the
++ *   session. The password is not stored.
++ * - The session is only in the keyring. goa-daemon keeps one helper per
++ *   account, which checks the session on EnsureCredentials.
++ * - Removing the account closes the session at Tuta. If that fails, goa-daemon
++ *   keeps the account, so that removing it can be tried again.
++ *
++ * The account has no interface yet: nothing can use it but goa-daemon.
++ *
++ * TunaOS addition (tuna-os/ohio#399); not in upstream GOA.
++ */
++
++#include "config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "goaprovider.h"
++#include "goaprovider-priv.h"
++#include "goaproviderdialog.h"
++#include "goautils.h"
++#include "goatutahelper.h"
++
++#include "goatutaprovider.h"
++
++/* How long goa-daemon waits for each reply of the helper. Account.Remove
++ * waits for the helper, and its caller gives up after the 25 seconds of a
++ * D-Bus call.
++ */
++#define DAEMON_TIMEOUT_MS (10 * 1000)
++
++struct _GoaTutaProvider
++{
++  GoaProvider parent_instance;
++};
++
++G_DEFINE_TYPE_WITH_CODE (GoaTutaProvider, goa_tuta_provider, GOA_TYPE_PROVIDER,
++                         goa_provider_ensure_extension_points_registered ();
++                         g_io_extension_point_implement (GOA_PROVIDER_EXTENSION_POINT_NAME,
++                                                         g_define_type_id,
++                                                         GOA_TUTA_NAME,
++                                                         0));
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static const char *
++get_provider_type (GoaProvider *provider)
++{
++  return GOA_TUTA_NAME;
++}
++
++static char *
++get_provider_name (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_strdup (_("Tuta (unofficial)"));
++}
++
++static GoaProviderGroup
++get_provider_group (GoaProvider *provider)
++{
++  return GOA_PROVIDER_GROUP_BRANDED;
++}
++
++static GoaProviderFeatures
++get_provider_features (GoaProvider *provider)
++{
++  return GOA_PROVIDER_FEATURE_BRANDED;
++}
++
++static GIcon *
++get_provider_icon (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_themed_icon_new_with_default_fallbacks ("mail-unread-symbolic");
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* goa-daemon's side */
++
++/* The helper of one account. It is never freed, since another thread may be
++ * using it; account ids are not used twice.
++ */
++static GoaTutaHelper *
++get_account_helper (GoaObject *object)
++{
++  static GMutex lock;
++  static GHashTable *helpers;
++  GoaAccount *account = goa_object_peek_account (object);
++  const char *id = goa_account_get_id (account);
++  GoaTutaHelper *helper;
++
++  g_mutex_lock (&lock);
++  if (helpers == NULL)
++    helpers = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++  helper = g_hash_table_lookup (helpers, id);
++  if (helper == NULL)
++    {
++      helper = goa_tuta_helper_new (GOA_TUTA_HELPER, goa_account_get_identity (account));
++      goa_tuta_helper_set_timeout (helper, DAEMON_TIMEOUT_MS);
++      g_hash_table_insert (helpers, g_strdup (id), helper);
++    }
++  g_mutex_unlock (&lock);
++  return helper;
++}
++
++/* The session in the keyring, or NULL. */
++static char *
++lookup_session (GoaProvider   *provider,
++                GoaObject     *object,
++                GCancellable  *cancellable,
++                GError       **error)
++{
++  char *session = NULL;
++
++  goa_utils_get_credentials (provider, object, "session", NULL, &session, cancellable, error);
++  return session;
++}
++
++static gboolean
++ensure_credentials_sync (GoaProvider   *provider,
++                         GoaObject     *object,
++                         int           *out_expires_in,
++                         GCancellable  *cancellable,
++                         GError       **error)
++{
++  g_autofree char *session = NULL;
++  g_autoptr(JsonObject) result = NULL;
++  g_autoptr(GError) local_error = NULL;
++  GoaTutaHelper *helper;
++
++  session = lookup_session (provider, object, cancellable, &local_error);
++  if (session == NULL)
++    {
++      g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED, local_error->message);
++      return FALSE;
++    }
++
++  helper = get_account_helper (object);
++  /* The keyring has the newest session: signing in again changes it. */
++  if (goa_tuta_helper_restore_session (helper, session, &local_error))
++    result = goa_tuta_helper_call (helper, "list_labels", NULL, cancellable, &local_error);
++
++  if (result == NULL)
++    {
++      int code = g_error_matches (local_error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED)
++                 ? GOA_ERROR_NOT_AUTHORIZED : GOA_ERROR_FAILED;
++
++      g_set_error_literal (error, GOA_ERROR, code, local_error->message);
++      return FALSE;
++    }
++
++  if (out_expires_in != NULL)
++    *out_expires_in = 0;
++
++  return TRUE;
++}
++
++static void
++remove_account_thread (GTask        *task,
++                       gpointer      source,
++                       gpointer      task_data,
++                       GCancellable *cancellable)
++{
++  g_autofree char *session = NULL;
++  g_autoptr(GError) error = NULL;
++  GoaTutaHelper *helper;
++
++  /* Without a session there is nothing to close. */
++  session = lookup_session (source, task_data, cancellable, &error);
++  if (session == NULL)
++    {
++      g_warning ("No Tuta session to close: %s", error->message);
++      g_task_return_boolean (task, TRUE);
++      return;
++    }
++
++  helper = get_account_helper (task_data);
++  if (!goa_tuta_helper_restore_session (helper, session, &error))
++    {
++      g_warning ("No Tuta session to close: %s", error->message);
++      g_task_return_boolean (task, TRUE);
++      return;
++    }
++
++  if (goa_tuta_helper_revoke (helper, cancellable, &error))
++    g_task_return_boolean (task, TRUE);
++  else
++    g_task_return_new_error (task, GOA_ERROR, GOA_ERROR_FAILED,
++                             _("Could not sign out at Tuta, so the account was not removed: %s"),
++                             error->message);
++}
++
++static void
++remove_account (GoaProvider         *provider,
++                GoaObject           *object,
++                GCancellable        *cancellable,
++                GAsyncReadyCallback  callback,
++                gpointer             user_data)
++{
++  g_autoptr(GTask) task = g_task_new (provider, cancellable, callback, user_data);
++
++  g_task_set_source_tag (task, remove_account);
++  g_task_set_task_data (task, g_object_ref (object), g_object_unref);
++  g_task_run_in_thread (task, remove_account_thread);
++}
++
++static gboolean
++remove_account_finish (GoaProvider   *provider,
++                       GAsyncResult  *result,
++                       GError       **error)
++{
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The dialog */
++
++typedef struct
++{
++  GoaProviderDialog *dialog;
++  GoaClient *client;
++  GoaObject *object;            /* set when the account asks again */
++
++  GoaTutaHelper *helper;        /* this sign-in's, or NULL */
++  char *helper_email;
++  gboolean stored;              /* its session now belongs to the account */
++
++  GtkWidget *address;           /* a new account only */
++  GtkWidget *password;
++  GtkWidget *code_group;        /* shown once Tuta asks for a code */
++  GtkWidget *code;
++} AccountData;
++
++typedef struct
++{
++  GoaTutaHelper *helper;        /* the AccountData's */
++  char *password;
++  char *code;                   /* or NULL */
++} SignIn;
++
++static void
++close_thread (GTask        *task,
++              gpointer      source,
++              gpointer      task_data,
++              GCancellable *cancellable)
++{
++  g_autoptr(GError) error = NULL;
++
++  if (!goa_tuta_helper_revoke (task_data, NULL, &error))
++    g_warning ("Could not close a Tuta session: %s", error->message);
++  g_task_return_boolean (task, TRUE);
++}
++
++/* Closes at Tuta what the helper signed in to, or is signing in to, and
++ * frees it. Takes @helper.
++ */
++static void
++close_helper (GoaTutaHelper *helper)
++{
++  g_autoptr(GTask) task = g_task_new (NULL, NULL, NULL, NULL);
++
++  g_task_set_task_data (task, helper, (GDestroyNotify) goa_tuta_helper_free);
++  g_task_run_in_thread (task, close_thread);
++}
++
++/* Runs once no sign-in is under way: its task holds a reference. */
++static void
++account_data_free (gpointer user_data)
++{
++  AccountData *data = user_data;
++
++  if (data->stored)
++    g_clear_pointer (&data->helper, goa_tuta_helper_free);
++  else if (data->helper != NULL)
++    close_helper (g_steal_pointer (&data->helper));
++  g_free (data->helper_email);
++  g_clear_object (&data->dialog);
++  g_clear_object (&data->client);
++  g_clear_object (&data->object);
++  g_free (data);
++}
++
++static void
++sign_in_free (gpointer user_data)
++{
++  SignIn *sign_in = user_data;
++
++  g_free (sign_in->password);
++  g_free (sign_in->code);
++  g_free (sign_in);
++}
++
++static char *
++dup_address (AccountData *data)
++{
++  if (data->object != NULL)
++    return g_strdup (goa_account_get_identity (goa_object_peek_account (data->object)));
++  return g_strstrip (g_strdup (gtk_editable_get_text (GTK_EDITABLE (data->address))));
++}
++
++static void
++on_entry_changed (GtkEditable *editable,
++                  AccountData *data)
++{
++  g_autofree char *address = dup_address (data);
++  const char *at = strchr (address, '@');
++  gboolean ready = at != NULL && at != address && at[1] != '\0'
++                   && gtk_editable_get_text (GTK_EDITABLE (data->password))[0] != '\0';
++
++  if (gtk_widget_get_visible (data->code_group))
++    {
++      /* The code was asked for another account: this one may want none. */
++      if (g_strcmp0 (data->helper_email, address) != 0)
++        {
++          gtk_widget_set_visible (data->code_group, FALSE);
++          gtk_editable_set_text (GTK_EDITABLE (data->code), "");
++        }
++      else
++        {
++          ready = ready && gtk_editable_get_text (GTK_EDITABLE (data->code))[0] != '\0';
++        }
++    }
++
++  goa_provider_dialog_set_state (data->dialog, ready ? GOA_DIALOG_READY : GOA_DIALOG_IDLE);
++}
++
++static void
++create_account_details_ui (AccountData *data)
++{
++  GoaProviderDialog *dialog = data->dialog;
++  GtkWidget *group;
++
++  goa_provider_dialog_add_page (dialog, _("Tuta (unofficial)"),
++                                _("Not made or supported by Tuta"));
++
++  group = goa_provider_dialog_add_group (dialog, NULL);
++  if (data->object == NULL)
++    {
++      data->address = goa_provider_dialog_add_entry (dialog, group, _("Tuta _Address"));
++      g_signal_connect (data->address, "changed", G_CALLBACK (on_entry_changed), data);
++    }
++  data->password = goa_provider_dialog_add_password_entry (dialog, group, _("_Password"));
++  goa_provider_dialog_add_description (dialog, data->password,
++                                       _("Security keys do not work yet. A second factor has to be "
++                                         "a code from an authenticator app."));
++  g_signal_connect (data->password, "changed", G_CALLBACK (on_entry_changed), data);
++
++  data->code_group = goa_provider_dialog_add_group (dialog, NULL);
++  data->code = goa_provider_dialog_add_entry (dialog, data->code_group, _("Authenticator _Code"));
++  g_signal_connect (data->code, "changed", G_CALLBACK (on_entry_changed), data);
++  gtk_widget_set_visible (data->code_group, FALSE);
++
++  /* The dialog's button starts out clickable, and setting the state it is
++   * already in does nothing: go through the other one to disable it.
++   */
++  goa_provider_dialog_set_state (dialog, GOA_DIALOG_READY);
++  goa_provider_dialog_set_state (dialog, GOA_DIALOG_IDLE);
++}
++
++static void
++sign_in_thread (GTask        *task,
++                gpointer      source,
++                gpointer      task_data,
++                GCancellable *cancellable)
++{
++  SignIn *sign_in = task_data;
++  GError *error = NULL;
++
++  if (goa_tuta_helper_sign_in (sign_in->helper, sign_in->password, sign_in->code,
++                               cancellable, &error))
++    g_task_return_boolean (task, TRUE);
++  else
++    g_task_return_error (task, error);
++}
++
++/* A sign-in is not cancelled when the dialog closes: the session it may have
++ * opened could then not be closed. Its callback keeps @task, and with it the
++ * helper, until it has ended.
++ */
++static void
++start_sign_in (GTask               *task,
++               const char          *address,
++               GAsyncReadyCallback  callback)
++{
++  AccountData *data = g_task_get_task_data (task);
++  g_autoptr(GTask) sign_in_task = g_task_new (NULL, NULL, callback, g_object_ref (task));
++  SignIn *sign_in = g_new0 (SignIn, 1);
++
++  if (data->helper != NULL && g_strcmp0 (data->helper_email, address) != 0)
++    close_helper (g_steal_pointer (&data->helper));
++  if (data->helper == NULL)
++    {
++      data->helper = goa_tuta_helper_new (GOA_TUTA_HELPER, address);
++      g_set_str (&data->helper_email, address);
++    }
++
++  sign_in->helper = data->helper;
++  sign_in->password = g_strdup (gtk_editable_get_text (GTK_EDITABLE (data->password)));
++  if (gtk_widget_get_visible (data->code_group))
++    sign_in->code = g_strstrip (g_strdup (gtk_editable_get_text (GTK_EDITABLE (data->code))));
++
++  g_task_set_task_data (sign_in_task, sign_in, sign_in_free);
++  g_task_run_in_thread (sign_in_task, sign_in_thread);
++}
++
++/* The session of a sign-in that succeeded, as the account's credentials, or
++ * NULL if the sign-in failed or the dialog was closed meanwhile.
++ */
++static GVariant *
++finish_sign_in (AccountData  *data,
++                GAsyncResult *result)
++{
++  g_autoptr(GError) error = NULL;
++  g_autofree char *session = NULL;
++  GVariantBuilder builder;
++  gboolean signed_in = g_task_propagate_boolean (G_TASK (result), &error);
++
++  if (goa_provider_dialog_get_state (data->dialog) == GOA_DIALOG_DONE)
++    return NULL;
++
++  if (!signed_in)
++    {
++      if (g_error_matches (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED)
++          && !gtk_widget_get_visible (data->code_group))
++        {
++          gtk_widget_set_visible (data->code_group, TRUE);
++          goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_IDLE);
++          gtk_widget_grab_focus (data->code);
++        }
++      else
++        {
++          goa_provider_dialog_report_error (data->dialog, error);
++        }
++      return NULL;
++    }
++
++  session = goa_tuta_helper_dup_session (data->helper);
++  g_variant_builder_init (&builder, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&builder, "{sv}", "session", g_variant_new_string (session));
++  return g_variant_builder_end (&builder);
++}
++
++static void
++add_account_credentials_cb (GoaManager   *manager,
++                            GAsyncResult *res,
++                            gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *object_path = NULL;
++  g_autoptr(GError) error = NULL;
++  GDBusObject *object;
++
++  if (goa_manager_call_add_account_finish (manager, &object_path, res, &error))
++    data->stored = TRUE;
++
++  if (goa_provider_dialog_get_state (data->dialog) == GOA_DIALOG_DONE)
++    return;
++
++  if (!data->stored)
++    {
++      goa_provider_task_return_error (task, g_steal_pointer (&error));
++      return;
++    }
++
++  object = g_dbus_object_manager_get_object (goa_client_get_object_manager (data->client), object_path);
++  goa_provider_task_return_account (task, GOA_OBJECT (object));
++}
++
++static void
++add_account_sign_in_cb (GObject      *source,
++                        GAsyncResult *result,
++                        gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  AccountData *data = g_task_get_task_data (task);
++  GVariant *credentials = finish_sign_in (data, result);
++
++  if (credentials == NULL)
++    return;
++
++  /* Not cancellable: goa-daemon may add the account all the same, and its
++   * session must then stay open.
++   */
++  goa_manager_call_add_account (goa_client_get_manager (data->client),
++                                GOA_TUTA_NAME,
++                                data->helper_email,
++                                data->helper_email,
++                                credentials,
++                                g_variant_new_array (G_VARIANT_TYPE ("{ss}"), NULL, 0),
++                                NULL,
++                                (GAsyncReadyCallback) add_account_credentials_cb,
++                                g_object_ref (task));
++}
++
++static void
++add_account_action_cb (GoaProviderDialog *dialog,
++                       GParamSpec        *pspec,
++                       GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *address = NULL;
++  GError *error = NULL;
++
++  if (goa_provider_dialog_get_state (dialog) != GOA_DIALOG_BUSY)
++    return;
++
++  address = dup_address (data);
++  if (!goa_utils_check_duplicate (data->client, address, address, GOA_TUTA_NAME, NULL, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  start_sign_in (task, address, add_account_sign_in_cb);
++}
++
++static void
++add_account (GoaProvider         *provider,
++             GoaClient           *client,
++             GtkWidget           *parent,
++             GCancellable        *cancellable,
++             GAsyncReadyCallback  callback,
++             gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
++  data->client = g_object_ref (client);
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, add_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Signing in again, after the session ended */
++
++static void
++refresh_account_ensure_cb (GoaAccount   *account,
++                           GAsyncResult *result,
++                           gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  AccountData *data = g_task_get_task_data (task);
++  GError *error = NULL;
++  gboolean valid = goa_account_call_ensure_credentials_finish (account, NULL, result, &error);
++
++  if (goa_provider_dialog_get_state (data->dialog) == GOA_DIALOG_DONE)
++    g_clear_error (&error);
++  else if (!valid)
++    goa_provider_task_return_error (task, error);
++  else
++    g_task_return_boolean (task, TRUE);
++}
++
++static void
++refresh_account_sign_in_cb (GObject      *source,
++                            GAsyncResult *result,
++                            gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GoaProvider *provider = g_task_get_source_object (task);
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *old_session = NULL;
++  GError *error = NULL;
++  GVariant *credentials = finish_sign_in (data, result);
++
++  if (credentials == NULL)
++    return;
++
++  old_session = lookup_session (provider, data->object, NULL, NULL);
++  if (!goa_utils_store_credentials_for_object_sync (provider, data->object, credentials, NULL, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++  data->stored = TRUE;
++
++  /* Close the session that the new one replaces, if it is still open. */
++  if (old_session != NULL)
++    {
++      GoaTutaHelper *old = goa_tuta_helper_new (GOA_TUTA_HELPER, data->helper_email);
++
++      if (goa_tuta_helper_restore_session (old, old_session, NULL))
++        close_helper (old);
++      else
++        goa_tuta_helper_free (old);
++    }
++
++  goa_account_call_ensure_credentials (goa_object_peek_account (data->object), NULL,
++                                       (GAsyncReadyCallback) refresh_account_ensure_cb,
++                                       g_steal_pointer (&task));
++}
++
++static void
++refresh_account_action_cb (GoaProviderDialog *dialog,
++                           GParamSpec        *pspec,
++                           GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *address = NULL;
++
++  if (goa_provider_dialog_get_state (dialog) != GOA_DIALOG_BUSY)
++    return;
++
++  address = dup_address (data);
++  start_sign_in (task, address, refresh_account_sign_in_cb);
++}
++
++static void
++refresh_account (GoaProvider         *provider,
++                 GoaClient           *client,
++                 GoaObject           *object,
++                 GtkWidget           *parent,
++                 GCancellable        *cancellable,
++                 GAsyncReadyCallback  callback,
++                 gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
++  data->client = g_object_ref (client);
++  data->object = g_object_ref (object);
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, refresh_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (refresh_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++goa_tuta_provider_init (GoaTutaProvider *self)
++{
++}
++
++static void
++goa_tuta_provider_class_init (GoaTutaProviderClass *klass)
++{
++  GoaProviderClass *provider_class = GOA_PROVIDER_CLASS (klass);
++
++  provider_class->get_provider_type       = get_provider_type;
++  provider_class->get_provider_name       = get_provider_name;
++  provider_class->get_provider_group      = get_provider_group;
++  provider_class->get_provider_features   = get_provider_features;
++  provider_class->get_provider_icon       = get_provider_icon;
++  provider_class->add_account             = add_account;
++  provider_class->refresh_account         = refresh_account;
++  provider_class->remove_account          = remove_account;
++  provider_class->remove_account_finish   = remove_account_finish;
++  provider_class->ensure_credentials_sync = ensure_credentials_sync;
++}
+diff --git a/src/goabackend/goatutaprovider.h b/src/goabackend/goatutaprovider.h
+new file mode 100644
+index 0000000..5f64851
+--- /dev/null
++++ b/src/goabackend/goatutaprovider.h
+@@ -0,0 +1,22 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#ifndef __GOA_TUTA_PROVIDER_H__
++#define __GOA_TUTA_PROVIDER_H__
++
++#include <glib-object.h>
++
++#include "goaprovider.h"
++
++G_BEGIN_DECLS
++
++#define GOA_TYPE_TUTA_PROVIDER (goa_tuta_provider_get_type ())
++G_DECLARE_FINAL_TYPE (GoaTutaProvider, goa_tuta_provider, GOA, TUTA_PROVIDER, GoaProvider)
++
++G_END_DECLS
++
++#endif /* __GOA_TUTA_PROVIDER_H__ */
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index 949c643..9170ddf 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -111,6 +111,10 @@ if enable_icloud
+   libgoa_backend_sources += files('goaicloud.c', 'goaicloudprovider.c')
+ endif
+ 
++if enable_tuta
++  libgoa_backend_sources += files('goatutahelper.c', 'goatutaprovider.c')
++endif
++
+ libgoa_backend = shared_library(
+   goa_backend_api_name,
+   libgoa_backend_sources,
+@@ -177,8 +181,8 @@ test_discovery = executable(
+ )
+ test('discovery', test_discovery, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
+-# The client of the unofficial Tuta SDK's helper, against a fake helper. No
+-# provider uses it yet, so only its test builds it.
++# The client of the unofficial Tuta SDK's helper, against a fake helper. It is
++# built whether or not the provider is.
+ test_tuta_helper = executable(
+   'test-tuta-helper',
+   files('test-tuta-helper.c', 'goatutahelper.c'),
+diff --git a/src/goabackend/test-tuta-helper.py b/src/goabackend/test-tuta-helper.py
+index a3f94e9..56f9fdb 100755
+--- a/src/goabackend/test-tuta-helper.py
++++ b/src/goabackend/test-tuta-helper.py
+@@ -43,6 +43,9 @@ def answer(request):
+             if request["totp"] != "123456":
+                 return {"error": {"code": "second_factor_failed",
+                                   "pending_session": pending}}
++        # "slow" accounts give a test the time to act while they sign in.
++        if user.startswith("slow"):
++            time.sleep(3)
+         sign_ins += 1
+         return {"result": {"session": {"login": request["email"],
+                                        "access_token": f"token-{sign_ins}"}}}
+@@ -54,8 +57,11 @@ def answer(request):
+     if not session.get("access_token", "").startswith("token"):
+         return {"error": {"code": "session_invalid"}}
+     user = session["login"].split("@")[0]
++    # A test makes these files to change the answers of a running helper.
++    if os.path.exists(os.environ["FAKE_TUTA_LOG"] + ".ended"):
++        return {"error": {"code": "session_revoked"}}
+     if op == "revoke":
+-        if user.endswith("stuck"):
++        if user.endswith("stuck") or os.path.exists(os.environ["FAKE_TUTA_LOG"] + ".refuse"):
+             return {"error": {"code": "revoke_failed"}}
+         if user == "gone":
+             return {"error": {"code": "session_revoked"}}

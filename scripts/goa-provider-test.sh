@@ -6,18 +6,19 @@
 # BuildStream does, and runs the protocol tests of the Matrix provider, of the
 # OAuth mail sign-in and of the iCloud provider, which bring their own fake
 # servers, of discovery from an address, which also brings a fake DNS resolver
-# (and needs glib-networking), of the Tuta helper's client, which brings a
-# fake helper (and needs python3), and of the accounts that are added by one
-# address. The OAuth mail and iCloud providers are off in the image, so there
-# are two builds: the image's, which runs what depends on them, and one that
-# has both and runs all tests. Only the source download needs the network; set
-# GOA_TARBALL to use a local copy.
+# (and needs glib-networking), of the Tuta helper's client and provider, which
+# bring a fake helper (and need python3), and of the accounts that are added by
+# one address. The OAuth mail, iCloud and Tuta providers are off in the image,
+# so there are two builds: the image's, which runs what depends on them, and
+# one that has all three and runs all tests. Only the source download needs the
+# network; set GOA_TARBALL to use a local copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
 # librest, libsecret, libsoup 3 and libxml2. The goa-daemon and dialog tests
 # also need dbus-run-session, gdbus, gnome-keyring-daemon, glib-networking,
-# openssl and Xvfb; without them they are skipped, which is an error in CI.
+# openssl, Xvfb and xvfb-run; without them they are skipped, which is an error
+# in CI.
 #
 # GOA_TEST_SHOTS=<directory> saves pictures of the dialogs there.
 #
@@ -79,7 +80,7 @@ run_tests() {
     fi
 }
 
-# What the image gets: no OAuth mail provider and no iCloud provider.
+# What the image gets: no OAuth mail, iCloud or Tuta provider.
 meson setup "$work/image" "$work/src" --prefix=/usr "${options[@]}"
 if ! grep -qxF '#undef GOA_MAIL_OAUTH_ENABLED' "$work/image/config.h"; then
     echo "the element's options turn the OAuth mail provider on" >&2
@@ -89,11 +90,19 @@ if ! grep -qxF '#undef GOA_ICLOUD_ENABLED' "$work/image/config.h"; then
     echo "the element's options turn the iCloud provider on" >&2
     exit 1
 fi
+if ! grep -qxF '#undef GOA_TUTA_ENABLED' "$work/image/config.h"; then
+    echo "the element's options turn the Tuta provider on" >&2
+    exit 1
+fi
 meson compile -C "$work/image"
 run_tests "$work/image" discovery address-plan account-group-daemon address-dialog
 
-meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true
+# The Tuta helper is the fake one: the tests must not reach Tuta. Their goa.conf
+# cases write to the build's sysconfdir, so it has one of its own.
+meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true \
+    --sysconfdir="$work/etc" \
+    -Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"
 meson compile -C "$work/build"
 run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \
     mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \
-    nextcloud-remove
+    nextcloud-remove tuta-daemon tuta-dialog
