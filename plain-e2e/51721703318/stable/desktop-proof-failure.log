@@ -1,0 +1,200 @@
+    | Id=1
+    | Name=ohiotest
+    | Type=wayland
+    | Class=user
+    | State=active
+    | IdleHint=no
+    | LockedHint=no
+    | Id=2
+    | Name=ohiotest
+    | Type=unspecified
+    | Class=manager
+    | State=active
+    | IdleHint=no
+    | LockedHint=no
+    | Id=c11
+    | Name=ohiotest
+    | Type=tty
+    | Class=user
+    | State=active
+    | IdleHint=no
+    | LockedHint=no
+    | /sys/class/drm/card0-Virtual-1/enabled:enabled
+    | /sys/class/drm/card0-Virtual-1/dpms:On
+    | ● ohio-e2e-fastfetch.service - [systemd-run] /usr/bin/xdg-terminal-exec bash -c "fastfetch; echo OHIO-E2E-FASTFETCH; exec bash --norc --noprofile"
+    |      Loaded: loaded (/run/user/1000/systemd/transient/ohio-e2e-fastfetch.service; transient)
+    |   Transient: yes
+    |      Active: active (running) since Fri 2026-12-25 04:37:17 UTC; 6min ago
+    |  Invocation: 441baf26bf284f84b77a0ec5ceb2d36c
+    |    Main PID: 4584 (bwrap)
+    |       Tasks: 0 (limit: 9243)
+    |      Memory: 182.7M (peak: 186.6M)
+    |         CPU: 236ms
+    |      CGroup: /user.slice/user-1000.slice/user@1000.service/app.slice/ohio-e2e-fastfetch.service
+    |              ‣ 4584 bwrap --args 77 -- blueshell -e bash -c "fastfetch; echo OHIO-E2E-FASTFETCH; exec bash --norc --noprofile"
+    | 
+    | Dec 25 04:37:17 ohio-plain-test systemd[1370]: Started ohio-e2e-fastfetch.service - [systemd-run] /usr/bin/xdg-terminal-exec bash -c "fastfetch; echo OHIO-E2E-FASTFETCH; exec bash --norc --noprofile".
+    | TIME                        PID UID GID SIG     COREFILE EXE                                      SIZE
+    | Fri 2026-12-25 04:35:51 UTC 543 964 964 SIGABRT present  /usr/libexec/gnome-remote-desktop-daemon 1.1M
+    | [  136.876476] ohio-plain-test flatpak[1217]: Installing 79/81…
+    | [  136.898183] ohio-plain-test flatpak[1217]: Installing 79/81…                        0%  0 bytes/s
+    | [  136.963583] ohio-plain-test flatpak[1217]: libostree pull from 'flathub' for runtime/org.gtk.Gtk3theme.adw-gtk3/x86_64/3.22 complete
+    |                                               security: GPG: summary+commit 
+    |                                               security: SIGN: disabled http: TLS
+    |                                               delta: parts: 1 loose: 3
+    |                                               transfer: secs: 0 size: 94.9 kB
+    | [  136.965528] ohio-plain-test flatpak[1217]: Installing 79/81… ████████████████████ 100%
+    | [  136.997929] ohio-plain-test flatpak[1217]: system: Pulled runtime/org.gtk.Gtk3theme.adw-gtk3/x86_64/3.22 from flathub
+    | [  137.022272] ohio-plain-test flatpak[1217]: system: Installed runtime/org.gtk.Gtk3theme.adw-gtk3/x86_64/3.22 from flathub
+    | [  137.022543] ohio-plain-test flatpak[1217]: Installing 80/81…
+    | [  137.022973] ohio-plain-test flatpak[1217]: Installing 80/81…                        0%  0 bytes/s
+    | [  137.134821] ohio-plain-test flatpak[1217]: libostree pull from 'flathub' for runtime/org.mozilla.firefox.Locale/x86_64/stable complete
+    |                                               security: GPG: summary+commit 
+    |                                               security: SIGN: disabled http: TLS
+    |                                               non-delta: meta: 5 content: 3
+    |                                               transfer: secs: 0 size: 874.7 kB
+    | [  137.136410] ohio-plain-test flatpak[1217]: Installing 80/81… ████████████████████ 100%
+    | [  137.160065] ohio-plain-test flatpak[1217]: system: Pulled runtime/org.mozilla.firefox.Locale/x86_64/stable from flathub
+    | [  137.177128] ohio-plain-test flatpak[1217]: system: Installed runtime/org.mozilla.firefox.Locale/x86_64/stable from flathub
+    | [  137.177408] ohio-plain-test flatpak[1217]: Installing 81/81…
+    | [  137.212381] ohio-plain-test flatpak[1217]: Installing 81/81…                        0%  0 bytes/s
+    | [  137.703876] ohio-plain-test flatpak[1217]: Installing 81/81… ██▌                   13%
+    | [  137.845786] ohio-plain-test flatpak[1217]: Installing 81/81… █████▌                28%
+    | [  138.240366] ohio-plain-test flatpak[1217]: Installing 81/81… ██████████▌           53%  68.4 MB/s
+    | [  138.553971] ohio-plain-test flatpak[1217]: Installing 81/81… █████████████████▏    86%  114.9 MB/s
+    | [  138.712732] ohio-plain-test flatpak[1217]: Installing 81/81… ████████████████████ 100%  131.3 MB/s
+    | [  140.405717] ohio-plain-test flatpak[1217]: libostree pull from 'flathub' for app/org.mozilla.firefox/x86_64/stable complete
+    |                                               security: GPG: summary+commit 
+    |                                               security: SIGN: disabled http: TLS
+    |                                               delta: parts: 2 loose: 15
+    |                                               transfer: secs: 3 size: 131.3 MB
+    | [  140.407360] ohio-plain-test flatpak[1217]: Installing 81/81… ████████████████████ 100%  43.8 MB/s
+    | [  140.456579] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  141.591208] ohio-plain-test flatpak[1217]: system: Pulled app/org.mozilla.firefox/x86_64/stable from flathub
+    | [  141.686218] ohio-plain-test flatpak[1217]: system: Installed app/org.mozilla.firefox/x86_64/stable from flathub
+    | [  141.805867] ohio-plain-test flatpak[1217]: Installation complete.
+    | [  141.815610] ohio-plain-test systemd[1]: Finished flatpak-preinstall.service - Preinstall Flatpaks.
+    | [  141.816521] ohio-plain-test systemd[1]: Startup finished in 1.157s (kernel) + 2.784s (initrd) + 2min 17.874s (userspace) = 2min 21.816s.
+    | [  141.815414] ohio-plain-test audit[1]: SERVICE_START pid=1 uid=0 auid=4294967295 ses=4294967295 subj=kernel msg='unit=flatpak-preinstall comm="systemd" exe="/usr/lib/systemd/systemd" hostname=? addr=? terminal=? res=success'
+    | [  141.819549] ohio-plain-test /usr/libexec/gdm-wayland-session[1787]: tuna-shell-gtk: search providers: org.gnome.Settings.desktop, org.gnome.Nautilus.desktop, io.github.kolunmi.Bazaar.desktop, org.gnome.Calculator.desktop, org.tunaos.compass.desktop
+    | [  141.856880] ohio-plain-test /usr/libexec/gdm-wayland-session[1787]: tuna-shell-gtk: search providers: org.gnome.Settings.desktop, org.gnome.Nautilus.desktop, io.github.kolunmi.Bazaar.desktop, org.gnome.Calculator.desktop, org.tunaos.compass.desktop
+    | [  145.462363] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  147.302645] ohio-plain-test /usr/libexec/gdm-wayland-session[1787]: tuna-shell-gtk: updates: Summary { apps: 0, runtimes: 0, image: None }
+    | [  150.466239] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  155.470853] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  160.475346] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  165.480280] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  170.485598] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  175.489375] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  180.501066] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  185.505672] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  190.511164] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  193.567646] ohio-plain-test /usr/libexec/gdm-wayland-session[1787]: tuna-shell-gtk: search providers: org.gnome.Settings.desktop, org.gnome.Nautilus.desktop, io.github.kolunmi.Bazaar.desktop, org.gnome.Calculator.desktop, org.tunaos.compass.desktop
+    | [  193.764891] ohio-plain-test brew-preinstall[2392]: Using projectbluefin/tap
+    | [  193.764891] ohio-plain-test brew-preinstall[2392]: Installing chairlift
+    | [  193.764891] ohio-plain-test brew-preinstall[2392]: `brew bundle` complete! 2 Brewfile dependencies now installed.
+    | [  193.768159] ohio-plain-test brew-preinstall[2392]: brew-preinstall: bundling /usr/share/ublue-os/homebrew/preinstall.d/system-cli.Brewfile
+    | [  195.514485] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  200.517211] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  205.520065] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  210.561429] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  215.567275] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  220.570164] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  225.575566] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  230.587350] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  235.590418] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  240.596083] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  245.603366] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  250.608114] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  255.610738] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  260.612755] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  265.617339] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  270.619142] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  275.623909] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  280.627212] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  285.630162] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  286.811910] ohio-plain-test /usr/libexec/gdm-wayland-session[1553]: libinput error: event1  - AT Translated Set 2 keyboard: client bug: event processing lagging behind by 64ms, your system is too slow
+    | [  290.632446] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  295.634909] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  300.636940] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  301.132087] ohio-plain-test kernel: ruby (5222) used greatest stack depth: 10472 bytes left
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing fzf
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing glow
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing htop
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing rclone
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing restic
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing smartmontools
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing squashfs
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing starship
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing tcpdump
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing tmux
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: Installing ykman
+    | [  301.160807] ohio-plain-test brew-preinstall[2392]: `brew bundle` complete! 11 Brewfile dependencies now installed.
+    | [  301.244068] ohio-plain-test brew-preinstall[2392]: brew-preinstall: complete
+    | [  301.244944] ohio-plain-test systemd[1370]: Finished brew-preinstall.service - Preinstall OS-managed Homebrew packages.
+    | [  305.638927] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  310.642278] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  315.644575] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  320.646634] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  325.649133] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  330.651074] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  335.653129] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  340.654959] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  345.657355] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  350.673893] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  355.678820] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  360.681069] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  364.713489] ohio-plain-test systemd[1370]: Starting systemd-tmpfiles-clean.service - Cleanup of User's Temporary Files and Directories...
+    | [  364.738943] ohio-plain-test systemd[1370]: Finished systemd-tmpfiles-clean.service - Cleanup of User's Temporary Files and Directories.
+    | [  365.687707] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  370.689407] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  375.690941] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  380.693639] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  385.696097] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  390.698196] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  395.710943] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  400.712351] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  405.714257] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  410.716405] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  415.719119] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  420.216783] ohio-plain-test systemd[1]: Unmounting boot.mount - EFI System Partition Automount...
+    | [  420.233374] ohio-plain-test systemd[1]: boot.mount: Deactivated successfully.
+    | [  420.233778] ohio-plain-test systemd[1]: Unmounted boot.mount - EFI System Partition Automount.
+    | [  420.721333] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  425.723456] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  430.725536] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  435.727653] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  440.730110] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  445.731939] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  450.733953] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  455.736047] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  460.738174] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  465.740654] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  470.744263] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  475.748071] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  480.749984] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  485.753249] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  490.757278] ohio-plain-test tailscaled[1064]: netmap: suggested exit node: no preferred DERP, try again later
+    | [  493.185415] ohio-plain-test audit[10046]: USER_AUTH pid=10046 uid=0 auid=4294967295 ses=4294967295 subj=kernel msg='op=PAM:authentication grantors=pam_unix acct="ohiotest" exe="/usr/libexec/sshd-session" hostname=10.0.2.2 addr=10.0.2.2 terminal=ssh res=success'
+    | [  493.307415] ohio-plain-test audit[10046]: USER_ACCT pid=10046 uid=0 auid=4294967295 ses=4294967295 subj=kernel msg='op=PAM:accounting grantors=pam_unix,pam_localuser acct="ohiotest" exe="/usr/libexec/sshd-session" hostname=10.0.2.2 addr=10.0.2.2 terminal=ssh res=success'
+    | [  493.308299] ohio-plain-test sshd-session[10046]: Accepted password for ohiotest from 10.0.2.2 port 50574 ssh2
+    | [  493.308414] ohio-plain-test audit[10046]: CRED_ACQ pid=10046 uid=0 auid=4294967295 ses=4294967295 subj=kernel msg='op=PAM:setcred grantors=pam_unix acct="ohiotest" exe="/usr/libexec/sshd-session" hostname=10.0.2.2 addr=10.0.2.2 terminal=ssh res=success'
+    | [  493.320050] ohio-plain-test systemd-logind[585]: New session 'c11' of user 'ohiotest' with class 'user' and type 'tty'.
+    | [  493.326228] ohio-plain-test systemd[1]: Started session-c11.scope - Session c11 of User ohiotest.
+    | [  493.327810] ohio-plain-test sshd-session[10046]: pam_unix(sshd:session): session opened for user ohiotest(uid=1000) by (uid=0)
+    | [  493.326414] ohio-plain-test audit[10046]: SYSCALL arch=c000003e syscall=1 success=yes exit=4 a0=8 a1=7ffcbbc60210 a2=4 a3=0 items=0 ppid=1214 pid=10046 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=13 comm="sshd-session" exe="/usr/libexec/sshd-session" subj=kernel key=(null)
+    | [  493.326414] ohio-plain-test audit: PROCTITLE proctitle=737368642D73657373696F6E3A206F68696F74657374205B706F7374617574685D
+    | [  493.327414] ohio-plain-test audit[10046]: USER_START pid=10046 uid=0 auid=1000 ses=13 subj=kernel msg='op=PAM:session_open grantors=pam_systemd_home,pam_keyinit,pam_limits,pam_systemd,pam_mkhomedir,pam_unix,pam_loginuid acct="ohiotest" exe="/usr/libexec/sshd-session" hostname=10.0.2.2 addr=10.0.2.2 terminal=ssh res=success'
+    | [  493.329414] ohio-plain-test audit[10051]: CRED_ACQ pid=10051 uid=0 auid=1000 ses=13 subj=kernel msg='op=PAM:setcred grantors=pam_unix acct="ohiotest" exe="/usr/libexec/sshd-session" hostname=10.0.2.2 addr=10.0.2.2 terminal=ssh res=success'
+    | [  493.367415] ohio-plain-test audit[10062]: USER_ACCT pid=10062 uid=1000 auid=1000 ses=13 subj=kernel msg='op=PAM:accounting grantors=pam_unix,pam_localuser acct="ohiotest" exe="/usr/bin/sudo" hostname=? addr=? terminal=? res=success'
+    | [  493.367414] ohio-plain-test audit[10062]: CRED_REFR pid=10062 uid=1000 auid=1000 ses=13 subj=kernel msg='op=PAM:setcred grantors=pam_rootok acct="root" exe="/usr/bin/sudo" hostname=? addr=? terminal=? res=success'
+    | [  493.375449] ohio-plain-test sudo[10062]: pam_unix(sudo:session): session opened for user root(uid=0) by ohiotest(uid=1000)
+    | [  493.374414] ohio-plain-test audit[10062]: USER_START pid=10062 uid=1000 auid=1000 ses=13 subj=kernel msg='op=PAM:session_open grantors=pam_systemd_home,pam_keyinit,pam_limits,pam_systemd,pam_mkhomedir,pam_unix acct="root" exe="/usr/bin/sudo" hostname=? addr=? terminal=? res=success'
+    | [  493.375576] ohio-plain-test sudo[10062]: ohiotest :  PWD=/home/ohiotest ; USER=root ; COMMAND=/usr/bin/coredumpctl --no-pager list
+    | [  493.382734] ohio-plain-test sudo[10062]: pam_unix(sudo:session): session closed for user root
+    | [  493.381414] ohio-plain-test audit[10062]: USER_END pid=10062 uid=1000 auid=1000 ses=13 subj=kernel msg='op=PAM:session_close grantors=pam_systemd_home,pam_keyinit,pam_limits,pam_systemd,pam_mkhomedir,pam_unix acct="root" exe="/usr/bin/sudo" hostname=? addr=? terminal=? res=success'
+    | [  493.390415] ohio-plain-test audit[10052]: USER_ACCT pid=10052 uid=1000 auid=1000 ses=13 subj=kernel msg='op=PAM:accounting grantors=pam_unix,pam_localuser acct="ohiotest" exe="/usr/bin/sudo" hostname=? addr=? terminal=? res=success'
+    | [  493.390414] ohio-plain-test audit[10052]: CRED_REFR pid=10052 uid=1000 auid=1000 ses=13 subj=kernel msg='op=PAM:setcred grantors=pam_rootok acct="root" exe="/usr/bin/sudo" hostname=? addr=? terminal=? res=success'
+    | [  493.397676] ohio-plain-test sudo[10052]: pam_unix(sudo:session): session opened for user root(uid=0) by ohiotest(uid=1000)
+    | [  493.396414] ohio-plain-test audit[10052]: USER_START pid=10052 uid=1000 auid=1000 ses=13 subj=kernel msg='op=PAM:session_open grantors=pam_systemd_home,pam_keyinit,pam_limits,pam_systemd,pam_mkhomedir,pam_unix acct="root" exe="/usr/bin/sudo" hostname=? addr=? terminal=? res=success'
+    | [  493.397783] ohio-plain-test sudo[10052]: ohiotest :  PWD=/home/ohiotest ; USER=root ; COMMAND=/usr/bin/journalctl -b --no-pager -o short-monotonic -n 150
