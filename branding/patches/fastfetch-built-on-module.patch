@@ -1,7 +1,7 @@
 Accept "built on" on its own fastfetch line in the branding check
 
-The rendered fastfetch config prints "part of TunaOS" in the os line and the
-base in a separate "built on" module. The check still required both on one
+The rendered fastfetch config prints the project attribution in the os line and
+the base in a separate "built on" module. The check still required both on one
 line, so every image failed with failed=fastfetch.
 
 Upstream-Status: Pending
