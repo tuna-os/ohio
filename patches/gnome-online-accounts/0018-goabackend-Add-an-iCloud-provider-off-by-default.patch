@@ -1,0 +1,1451 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Fri, 25 Dec 2026 00:00:00 +0000
+Subject: [PATCH] goabackend: Add an iCloud provider, off by default
+
+Today an iCloud user adds a mail account and a WebDAV account, and finds
+the servers. This provider asks once for an iCloud Mail address and an
+app-specific password, and exposes Mail, Calendar and Contacts. The meson
+option icloud builds it and is false by default.
+
+- The servers are fixed. Mail is as Apple publishes it
+  (https://support.apple.com/en-us/102525): imap.mail.me.com with TLS,
+  smtp.mail.me.com with STARTTLS; the IMAP user name is the name part of
+  the address. Apple publishes no CalDAV or CardDAV names;
+  caldav.icloud.com and contacts.icloud.com are the ones in common use.
+- The password is only in the keyring, and GetPassword returns it for
+  every id. Apple has no way to revoke it from here, so removing the
+  account only deletes it.
+- EnsureCredentials asks the CalDAV server who is signed in. A 401 is
+  NotAuthorized, so a revoked password marks the account as needing
+  attention; GOA's IMAP LOGIN reports a refusal as a general failure,
+  which would not. Redirects are not followed. The tests can name their
+  own server with GOA_ICLOUD_TEST_CHECK_URI, which is honoured only for
+  http on 127.0.0.1.
+- The dialog takes @icloud.com, @me.com and @mac.com addresses, links to
+  Apple's page for making an app-specific password
+  (https://support.apple.com/en-us/121539) and says not to use the normal
+  one.
+
+evolution-data-server needs to know the provider type, as for mail_oauth.
+
+Upstream-Status: Inappropriate [TunaOS provider; upstream keeps providers to core GNOME apps]
+Exit: drop it when GNOME Online Accounts has an iCloud provider.
+
+Assisted-by: Claude Code
+---
+ meson.build                        |   6 +
+ meson_options.txt                  |   2 +
+ po/POTFILES.in                     |   2 +
+ src/daemon/meson.build             |   9 +
+ src/daemon/test-icloud-daemon.py   | 226 ++++++++++++++
+ src/goabackend/goaicloud.c         | 139 +++++++++
+ src/goabackend/goaicloud.h         |  36 +++
+ src/goabackend/goaicloudprovider.c | 614 +++++++++++++++++++++++++++++++++++++
+ src/goabackend/goaicloudprovider.h |  26 ++
+ src/goabackend/goaprovider.c       |   6 +
+ src/goabackend/meson.build         |  16 +
+ src/goabackend/test-icloud.c       | 196 ++++++++++++
+ 12 files changed, 1278 insertions(+)
+
+diff --git a/meson.build b/meson.build
+index 316f9b6..18869e8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -219,6 +219,11 @@ config_h.set_quoted('GOA_MAIL_OAUTH_NAME', 'mail_oauth')
+ enable_mail_oauth = get_option('mail_oauth')
+ config_h.set('GOA_MAIL_OAUTH_ENABLED', enable_mail_oauth)
+ 
++# iCloud
++config_h.set_quoted('GOA_ICLOUD_NAME', 'icloud')
++enable_icloud = get_option('icloud')
++config_h.set('GOA_ICLOUD_ENABLED', enable_icloud)
++
+ # Microsoft Graph API account
+ config_h.set_quoted('GOA_MS_GRAPH_NAME', 'ms_graph')
+ 
+@@ -297,6 +302,7 @@ summary({
+     'Microsoft 365': enable_ms_graph,
+     'Matrix': enable_matrix,
+     'Mail (OAuth)': enable_mail_oauth,
++    'iCloud': enable_icloud,
+   },
+   bool_yn: true,
+   section: 'Providers',
+diff --git a/meson_options.txt b/meson_options.txt
+index c91cc3a..e057a32 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -21,6 +21,8 @@ option('matrix', type: 'boolean', value: true, description: 'Enable Matrix provi
+ 
+ option('mail_oauth', type: 'boolean', value: false, description: 'Enable OAuth mail provider (TunaOS)')
+ 
++option('icloud', type: 'boolean', value: false, description: 'Enable iCloud provider (TunaOS)')
++
+ option('ms_graph', type: 'boolean', value: true, description: 'Enable Microsoft 365 provider')
+ option('ms_graph_client_id', type: 'string', value: 'b155a604-3c31-4079-93b0-6bb6aa9d5464', description: 'Microsoft 365 client id')
+ 
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index 4b043db..9651173 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -8,6 +8,8 @@ src/goabackend/goaewsclient.c
+ src/goabackend/goaexchangeprovider.c
+ src/goabackend/goafedoraprovider.c
+ src/goabackend/goagoogleprovider.c
++src/goabackend/goaicloud.c
++src/goabackend/goaicloudprovider.c
+ src/goabackend/goaimapauthlogin.c
+ src/goabackend/goaimapsmtpprovider.c
+ src/goabackend/goakerberosprovider.c
+diff --git a/src/daemon/meson.build b/src/daemon/meson.build
+index 70e6055..9b9dea6 100644
+--- a/src/daemon/meson.build
++++ b/src/daemon/meson.build
+@@ -52,6 +52,15 @@ if enable_mail_oauth and python3.found()
+   )
+ endif
+ 
++if enable_icloud and python3.found()
++  test(
++    'icloud-daemon',
++    python3,
++    args: [files('test-icloud-daemon.py'), goa_daemon],
++    timeout: 120,
++  )
++endif
++
+ # The caller filter on a private bus, with a fake /proc. It needs dbus-daemon.
+ test_caller_filter = executable(
+   'test-caller-filter',
+diff --git a/src/daemon/test-icloud-daemon.py b/src/daemon/test-icloud-daemon.py
+new file mode 100755
+index 0000000..191ed57
+--- /dev/null
++++ b/src/daemon/test-icloud-daemon.py
+@@ -0,0 +1,226 @@
++#!/usr/bin/env python3
++"""An iCloud account in goa-daemon, against a fake CalDAV server.
++
++Runs goa-daemon from the build tree on a private session bus with a private
++home directory and keyring, and adds accounts with Manager.AddAccount as the
++dialog does. The password check goes to the fake server
++(GOA_ICLOUD_TEST_CHECK_URI); the dialog needs GTK and has no test here.
++
++Usage: test-icloud-daemon.py GOA_DAEMON
++Exits with 77 (skipped) when dbus-run-session, gdbus or gnome-keyring-daemon
++is not installed.
++"""
++
++import base64
++import http.server
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++
++TOOLS = ("dbus-run-session", "gdbus", "gnome-keyring-daemon")
++BUS_NAME = "org.gnome.OnlineAccounts"
++MANAGER = "/org/gnome/OnlineAccounts/Manager"
++ADDRESS = "johnappleseed@icloud.com"
++PASSWORD = "s3cr-etap-pspe-cifi"
++NOT_AUTHORIZED = "org.gnome.OnlineAccounts.Error.NotAuthorized"
++
++
++class FakeServer(http.server.ThreadingHTTPServer):
++    """caldav.icloud.com as far as the password check needs it."""
++
++    daemon_threads = True
++    block_on_close = False
++
++    def __init__(self):
++        self.password = PASSWORD    # None once Apple has revoked it
++        self.requests = []
++        super().__init__(("127.0.0.1", 0), Handler)
++
++
++class Handler(http.server.BaseHTTPRequestHandler):
++    def do_PROPFIND(self):
++        self.rfile.read(int(self.headers.get("Content-Length", 0)))
++        self.server.requests.append(self.path)
++        expected = "Basic " + base64.b64encode(f"{ADDRESS}:{self.server.password}".encode()).decode()
++        self.send_response(207 if self.headers.get("Authorization") == expected else 401)
++        self.send_header("Content-Length", "0")
++        self.end_headers()
++
++    def log_message(self, *args):
++        pass
++
++
++def gdbus(path, method, *args):
++    return subprocess.run(
++        ["gdbus", "call", "--session", "--timeout", "25", "--dest", BUS_NAME,
++         "--object-path", path, "--method", method, *args],
++        capture_output=True, text=True)
++
++
++def call(path, method, *args):
++    result = gdbus(path, method, *args)
++    if result.returncode != 0:
++        raise AssertionError(f"{method} failed: {result.stderr}")
++    return result.stdout
++
++
++def config_path():
++    return os.path.join(os.environ["XDG_CONFIG_HOME"], "goa-1.0", "accounts.conf")
++
++
++def read_config():
++    with open(config_path()) as f:
++        return f.read()
++
++
++class ICloudDaemonTest(unittest.TestCase):
++    def setUp(self):
++        self.log = tempfile.TemporaryFile("w+")
++        self.addCleanup(self.log.close)
++        self.server = FakeServer()
++        threading.Thread(target=self.server.serve_forever, daemon=True).start()
++        self.addCleanup(self.server.server_close)
++        self.addCleanup(self.server.shutdown)
++        self.start_daemon()
++        self.addCleanup(self.stop_daemon)
++
++    def tearDown(self):
++        # In every test: the password is in the keyring and nowhere else.
++        self.log.seek(0)
++        self.assertNotIn("s3cr", self.log.read())
++        self.assertNotIn("s3cr", read_config())
++
++    def start_daemon(self):
++        env = dict(os.environ, G_MESSAGES_DEBUG="all", GIO_USE_PROXY_RESOLVER="dummy",
++                   GOA_ICLOUD_TEST_CHECK_URI=f"http://127.0.0.1:{self.server.server_port}/")
++        self.daemon = subprocess.Popen([DAEMON, "--replace"], env=env,
++                                       stdout=self.log, stderr=subprocess.STDOUT)
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20", BUS_NAME], check=True)
++
++    def stop_daemon(self):
++        self.daemon.terminate()
++        self.daemon.wait()
++
++    def add_account(self, **details):
++        """What the dialog sends once the password has been checked."""
++        details = {"MailEnabled": "true", "CalendarEnabled": "true", "ContactsEnabled": "true"} | details
++        out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "icloud", ADDRESS, ADDRESS,
++                   f"{{'password': <'{PASSWORD}'>}}", str(details))
++        account = re.search(r"'(/[^']+)'", out).group(1)
++        self.addCleanup(gdbus, account, f"{BUS_NAME}.Account.Remove")
++        return account
++
++    def properties(self, account, interface):
++        out = call(account, "org.freedesktop.DBus.Properties.GetAll", f"{BUS_NAME}.{interface}")
++        return dict(re.findall(r"'(\w+)': <'?([^'>]*)'?>", out))
++
++    def has_interface(self, account, interface):
++        name = {"Mail": "EmailAddress"}.get(interface, "Uri")
++        return gdbus(account, "org.freedesktop.DBus.Properties.Get",
++                     f"{BUS_NAME}.{interface}", name).returncode == 0
++
++    def wait_until(self, condition):
++        deadline = time.monotonic() + 10
++        while not condition() and time.monotonic() < deadline:
++            time.sleep(0.05)
++        self.assertTrue(condition())
++
++    def ensure_credentials(self, account):
++        return gdbus(account, f"{BUS_NAME}.Account.EnsureCredentials")
++
++    def attention_needed(self, account):
++        return self.properties(account, "Account")["AttentionNeeded"]
++
++    def test_one_sign_in_gives_mail_calendar_and_contacts(self):
++        account = self.add_account()
++        mail = self.properties(account, "Mail")
++        expected = {
++            "EmailAddress": ADDRESS, "Name": ADDRESS,
++            "ImapSupported": "true", "ImapHost": "imap.mail.me.com", "ImapUserName": "johnappleseed",
++            "ImapUseSsl": "true", "ImapUseTls": "false", "ImapAcceptSslErrors": "false",
++            "SmtpSupported": "true", "SmtpHost": "smtp.mail.me.com", "SmtpUserName": ADDRESS,
++            "SmtpUseSsl": "false", "SmtpUseTls": "true", "SmtpAcceptSslErrors": "false",
++            "SmtpUseAuth": "true", "SmtpAuthPlain": "true", "SmtpAuthXoauth2": "false",
++        }
++        self.assertEqual({key: mail.get(key) for key in expected}, expected)
++        self.assertEqual(self.properties(account, "Calendar"),
++                         {"Uri": "https://caldav.icloud.com/", "AcceptSslErrors": "false"})
++        self.assertEqual(self.properties(account, "Contacts"),
++                         {"Uri": "https://contacts.icloud.com/", "AcceptSslErrors": "false"})
++        self.assertEqual(self.properties(account, "Account")["ProviderType"], "icloud")
++
++        for password_id in ("imap-password", "smtp-password", ""):
++            with self.subTest(password_id=password_id):
++                out = call(account, f"{BUS_NAME}.PasswordBased.GetPassword", password_id)
++                self.assertEqual(out, f"('{PASSWORD}',)\n")
++
++    def test_switches(self):
++        account = self.add_account()
++        for feature in ("Mail", "Calendar", "Contacts"):
++            for disabled in (True, False):
++                with self.subTest(feature=feature, disabled=disabled):
++                    call(account, "org.freedesktop.DBus.Properties.Set", f"{BUS_NAME}.Account",
++                         f"{feature}Disabled", f"<{str(disabled).lower()}>")
++                    self.wait_until(lambda: self.has_interface(account, feature) != disabled)
++                    self.assertIn(f"{feature}Enabled={str(not disabled).lower()}\n", read_config())
++
++    def test_a_revoked_password_needs_attention(self):
++        account = self.add_account()
++        result = self.ensure_credentials(account)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.attention_needed(account), "false")
++
++        self.server.password = None
++        self.assertIn(NOT_AUTHORIZED, self.ensure_credentials(account).stderr)
++        self.assertEqual(self.attention_needed(account), "true")
++
++    def test_an_unreachable_server_does_not(self):
++        account = self.add_account()
++        self.server.shutdown()
++        self.server.server_close()
++        result = self.ensure_credentials(account)
++        self.assertNotEqual(result.returncode, 0)
++        self.assertNotIn(NOT_AUTHORIZED, result.stderr)
++        self.assertEqual(self.attention_needed(account), "false")
++
++
++def run_in_private_session():
++    missing = [tool for tool in TOOLS if shutil.which(tool) is None]
++    if missing:
++        print("SKIP: not installed: " + ", ".join(missing))
++        return 77
++    with tempfile.TemporaryDirectory(prefix="goa-test-") as home:
++        env = dict(os.environ, GOA_TEST_PRIVATE_SESSION="1", HOME=home)
++        for name in ("CONFIG", "DATA", "CACHE", "STATE"):
++            env[f"XDG_{name}_HOME"] = os.path.join(home, name.lower())
++            os.mkdir(env[f"XDG_{name}_HOME"])
++        env["XDG_RUNTIME_DIR"] = os.path.join(home, "runtime")
++        os.mkdir(env["XDG_RUNTIME_DIR"], 0o700)
++        for name in ("DISPLAY", "WAYLAND_DISPLAY"):
++            env.pop(name, None)
++        return subprocess.run(["dbus-run-session", "--", sys.executable, __file__, DAEMON],
++                              env=env).returncode
++
++
++if __name__ == "__main__":
++    DAEMON = os.path.abspath(sys.argv.pop(1))
++    if "GOA_TEST_PRIVATE_SESSION" not in os.environ:
++        sys.exit(run_in_private_session())
++    keyring = subprocess.Popen(
++        ["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"],
++        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
++    keyring.stdin.write(b"test")
++    keyring.stdin.close()
++    try:
++        subprocess.run(["gdbus", "wait", "--session", "--timeout", "20",
++                        "org.freedesktop.secrets"], check=True)
++        unittest.main(verbosity=2)
++    finally:
++        keyring.terminate()
++        keyring.wait()
+diff --git a/src/goabackend/goaicloud.c b/src/goabackend/goaicloud.c
+new file mode 100644
+index 0000000..618e965
+--- /dev/null
++++ b/src/goabackend/goaicloud.c
+@@ -0,0 +1,139 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * An iCloud account's addresses and the check of its app-specific password.
++ * No GTK here, so that the tests can use it on its own.
++ *
++ * TunaOS addition (tuna-os/ohio#396); not in upstream GOA.
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include <glib/gi18n-lib.h>
++#include <goa/goa.h>
++#include <libsoup/soup.h>
++
++#include "goaicloud.h"
++
++#define CHECK_TIMEOUT_SECONDS 20
++
++/* The domains of iCloud Mail addresses. */
++static const char * const domains[] = { "icloud.com", "me.com", "mac.com" };
++
++gboolean
++goa_icloud_address_is_valid (const char *address)
++{
++  const char *at;
++
++  if (address == NULL)
++    return FALSE;
++
++  at = strchr (address, '@');
++  if (at == NULL || at == address)
++    return FALSE;
++
++  /* A colon would end the user name in HTTP Basic authentication. */
++  for (const char *p = address; p < at; p++)
++    if (!g_ascii_isgraph (*p) || *p == ':')
++      return FALSE;
++
++  for (size_t i = 0; i < G_N_ELEMENTS (domains); i++)
++    if (g_ascii_strcasecmp (at + 1, domains[i]) == 0)
++      return TRUE;
++
++  return FALSE;
++}
++
++/* "This is usually the name part of your iCloud Mail email address". */
++char *
++goa_icloud_dup_imap_user_name (const char *address)
++{
++  const char *at = strchr (address, '@');
++
++  return at != NULL ? g_strndup (address, at - address) : g_strdup (address);
++}
++
++/* The address the password is checked against: Apple's, unless a test names a
++ * server of its own on the loopback interface. Nothing else is accepted.
++ */
++char *
++goa_icloud_dup_check_uri (const char *test_uri)
++{
++  g_autoptr(GUri) uri = test_uri != NULL ? g_uri_parse (test_uri, SOUP_HTTP_URI_FLAGS, NULL) : NULL;
++
++  if (uri != NULL
++      && g_str_equal (g_uri_get_scheme (uri), "http")
++      && g_uri_get_userinfo (uri) == NULL
++      && g_strcmp0 (g_uri_get_host (uri), "127.0.0.1") == 0)
++    return g_strdup (test_uri);
++
++  return g_strdup (GOA_ICLOUD_CALDAV_URI);
++}
++
++/* Asks the CalDAV server who is signed in. A 401 is GOA_ERROR_NOT_AUTHORIZED,
++ * which makes the account ask for a new password; every other failure leaves
++ * it alone. Blocks.
++ */
++gboolean
++goa_icloud_check_sync (const char    *uri,
++                       const char    *address,
++                       const char    *password,
++                       GCancellable  *cancellable,
++                       GError       **error)
++{
++  static const char body[] =
++    "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
++    "<propfind xmlns=\"DAV:\"><prop><current-user-principal/></prop></propfind>";
++  g_autoptr(SoupSession) session = NULL;
++  g_autoptr(SoupMessage) msg = NULL;
++  g_autoptr(GBytes) request = NULL;
++  g_autoptr(GBytes) response = NULL;
++  g_autofree char *pair = NULL;
++  g_autofree char *encoded = NULL;
++  g_autofree char *authorization = NULL;
++  guint status;
++
++  msg = soup_message_new ("PROPFIND", uri);
++  if (msg == NULL)
++    {
++      g_set_error (error, GOA_ERROR, GOA_ERROR_FAILED, _("Invalid URI: %s"), uri);
++      return FALSE;
++    }
++
++  /* The password stays with this server. */
++  soup_message_add_flags (msg, SOUP_MESSAGE_NO_REDIRECT);
++  pair = g_strdup_printf ("%s:%s", address, password);
++  encoded = g_base64_encode ((const guchar *) pair, strlen (pair));
++  authorization = g_strconcat ("Basic ", encoded, NULL);
++  soup_message_headers_replace (soup_message_get_request_headers (msg), "Authorization", authorization);
++  soup_message_headers_replace (soup_message_get_request_headers (msg), "Depth", "0");
++  request = g_bytes_new_static (body, sizeof body - 1);
++  soup_message_set_request_body_from_bytes (msg, "application/xml; charset=utf-8", request);
++
++  session = soup_session_new ();
++  soup_session_set_timeout (session, CHECK_TIMEOUT_SECONDS);
++  soup_session_set_user_agent (session, "gnome-online-accounts/" PACKAGE_VERSION " ");
++  response = soup_session_send_and_read (session, msg, cancellable, error);
++  if (response == NULL)
++    return FALSE;
++
++  status = soup_message_get_status (msg);
++  if (status == SOUP_STATUS_MULTI_STATUS)
++    return TRUE;
++
++  if (status == SOUP_STATUS_UNAUTHORIZED)
++    g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED,
++                         _("Apple refused the password. Use an app-specific password; "
++                           "changing your Apple Account password revokes the old ones."));
++  else
++    g_set_error (error, GOA_ERROR, GOA_ERROR_FAILED, _("iCloud answered with HTTP status %u"), status);
++
++  return FALSE;
++}
+diff --git a/src/goabackend/goaicloud.h b/src/goabackend/goaicloud.h
+new file mode 100644
+index 0000000..e53292e
+--- /dev/null
++++ b/src/goabackend/goaicloud.h
+@@ -0,0 +1,36 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#ifndef __GOA_ICLOUD_H__
++#define __GOA_ICLOUD_H__
++
++#include <gio/gio.h>
++
++G_BEGIN_DECLS
++
++/* https://support.apple.com/en-us/102525 */
++#define GOA_ICLOUD_IMAP_HOST   "imap.mail.me.com"    /* 993, TLS */
++#define GOA_ICLOUD_SMTP_HOST   "smtp.mail.me.com"    /* 587, STARTTLS */
++/* Apple publishes no names for these two; they are the ones in common use. */
++#define GOA_ICLOUD_CALDAV_URI  "https://caldav.icloud.com/"
++#define GOA_ICLOUD_CARDDAV_URI "https://contacts.icloud.com/"
++
++/* Where a person makes an app-specific password. */
++#define GOA_ICLOUD_APP_PASSWORD_URI "https://support.apple.com/en-us/121539"
++
++gboolean  goa_icloud_address_is_valid   (const char    *address);
++char     *goa_icloud_dup_imap_user_name (const char    *address);
++char     *goa_icloud_dup_check_uri      (const char    *test_uri);
++gboolean  goa_icloud_check_sync         (const char    *uri,
++                                         const char    *address,
++                                         const char    *password,
++                                         GCancellable  *cancellable,
++                                         GError       **error);
++
++G_END_DECLS
++
++#endif /* __GOA_ICLOUD_H__ */
+diff --git a/src/goabackend/goaicloudprovider.c b/src/goabackend/goaicloudprovider.c
+new file mode 100644
+index 0000000..5f74479
+--- /dev/null
++++ b/src/goabackend/goaicloudprovider.c
+@@ -0,0 +1,614 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/*
++ * An iCloud account: mail, calendar and contacts with one app-specific
++ * password. The person types the address and that password; the servers are
++ * fixed. The password is only in the keyring. Apple has no way for another
++ * program to revoke it, so removing the account only deletes it here.
++ *
++ * TunaOS addition (tuna-os/ohio#396); not in upstream GOA.
++ */
++
++#include "config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "goaicloud.h"
++#include "goaobjectskeletonutils.h"
++#include "goaprovider.h"
++#include "goaproviderdialog.h"
++#include "goautils.h"
++
++#include "goaicloudprovider.h"
++
++struct _GoaICloudProvider
++{
++  GoaProvider parent_instance;
++};
++
++G_DEFINE_TYPE_WITH_CODE (GoaICloudProvider, goa_icloud_provider, GOA_TYPE_PROVIDER,
++                         goa_provider_ensure_extension_points_registered ();
++                         g_io_extension_point_implement (GOA_PROVIDER_EXTENSION_POINT_NAME,
++                                                         g_define_type_id,
++                                                         GOA_ICLOUD_NAME,
++                                                         0));
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static const char *
++get_provider_type (GoaProvider *provider)
++{
++  return GOA_ICLOUD_NAME;
++}
++
++static char *
++get_provider_name (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_strdup (_("iCloud"));
++}
++
++static GoaProviderGroup
++get_provider_group (GoaProvider *provider)
++{
++  return GOA_PROVIDER_GROUP_BRANDED;
++}
++
++static GoaProviderFeatures
++get_provider_features (GoaProvider *provider)
++{
++  return GOA_PROVIDER_FEATURE_BRANDED |
++         GOA_PROVIDER_FEATURE_MAIL |
++         GOA_PROVIDER_FEATURE_CALENDAR |
++         GOA_PROVIDER_FEATURE_CONTACTS;
++}
++
++static GIcon *
++get_provider_icon (GoaProvider *provider,
++                   GoaObject   *object)
++{
++  return g_themed_icon_new_with_default_fallbacks ("mail-unread-symbolic");
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static gboolean
++check_password_sync (const char    *address,
++                     const char    *password,
++                     GCancellable  *cancellable,
++                     GError       **error)
++{
++  g_autofree char *uri = goa_icloud_dup_check_uri (g_getenv ("GOA_ICLOUD_TEST_CHECK_URI"));
++
++  return goa_icloud_check_sync (uri, address, password, cancellable, error);
++}
++
++static gboolean
++ensure_credentials_sync (GoaProvider   *provider,
++                         GoaObject     *object,
++                         int           *out_expires_in,
++                         GCancellable  *cancellable,
++                         GError       **error)
++{
++  g_autofree char *address = NULL;
++  g_autofree char *password = NULL;
++  g_autoptr(GError) local_error = NULL;
++
++  if (!goa_utils_get_credentials (provider, object, "password", &address, &password, cancellable, &local_error))
++    {
++      g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED, local_error->message);
++      return FALSE;
++    }
++
++  if (!check_password_sync (address, password, cancellable, error))
++    return FALSE;
++
++  if (out_expires_in != NULL)
++    *out_expires_in = 0;
++
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++/* Mail apps ask for "imap-password" and "smtp-password", calendar and
++ * contacts for any other id. There is one password for all of them.
++ */
++static gboolean
++on_handle_get_password (GoaPasswordBased      *interface,
++                        GDBusMethodInvocation *invocation,
++                        const char            *id,
++                        gpointer               user_data)
++{
++  GoaObject *object = GOA_OBJECT (g_dbus_interface_get_object (G_DBUS_INTERFACE (interface)));
++  g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (GOA_ICLOUD_NAME);
++  g_autofree char *password = NULL;
++  GError *error = NULL;
++
++  if (!goa_utils_get_credentials (provider, object, "password", NULL, &password, NULL, &error))
++    g_dbus_method_invocation_take_error (invocation, error);
++  else
++    goa_password_based_complete_get_password (interface, invocation, password);
++
++  return TRUE;
++}
++
++static gboolean
++feature_is_enabled (GKeyFile            *goa_conf,
++                    GKeyFile            *key_file,
++                    const char          *group,
++                    GoaProviderFeatures  feature,
++                    const char          *key)
++{
++  return goa_util_provider_feature_is_enabled (goa_conf, GOA_ICLOUD_NAME, feature)
++         && g_key_file_get_boolean (key_file, group, key, NULL);
++}
++
++static gboolean
++build_object (GoaProvider         *provider,
++              GoaObjectSkeleton   *object,
++              GKeyFile            *key_file,
++              const char          *group,
++              GDBusConnection     *connection,
++              gboolean             just_added,
++              GError             **error)
++{
++  g_autoptr(GoaAccount) account = NULL;
++  g_autoptr(GoaPasswordBased) password_based = NULL;
++  g_autoptr(GoaMail) mail = NULL;
++  g_autoptr(GKeyFile) goa_conf = NULL;
++  gboolean mail_enabled;
++  gboolean calendar_enabled;
++  gboolean contacts_enabled;
++
++  if (!GOA_PROVIDER_CLASS (goa_icloud_provider_parent_class)->build_object (provider, object, key_file, group,
++                                                                            connection, just_added, error))
++    return FALSE;
++
++  account = goa_object_get_account (GOA_OBJECT (object));
++
++  password_based = goa_object_get_password_based (GOA_OBJECT (object));
++  if (password_based == NULL)
++    {
++      password_based = goa_password_based_skeleton_new ();
++      g_dbus_interface_skeleton_set_flags (G_DBUS_INTERFACE_SKELETON (password_based),
++                                           G_DBUS_INTERFACE_SKELETON_FLAGS_HANDLE_METHOD_INVOCATIONS_IN_THREAD);
++      g_signal_connect (password_based, "handle-get-password",
++                        G_CALLBACK (on_handle_get_password), NULL);
++      goa_object_skeleton_set_password_based (object, password_based);
++    }
++
++  goa_conf = goa_util_open_goa_conf ();
++  mail_enabled = feature_is_enabled (goa_conf, key_file, group, GOA_PROVIDER_FEATURE_MAIL, "MailEnabled");
++  calendar_enabled = feature_is_enabled (goa_conf, key_file, group,
++                                         GOA_PROVIDER_FEATURE_CALENDAR, "CalendarEnabled");
++  contacts_enabled = feature_is_enabled (goa_conf, key_file, group,
++                                         GOA_PROVIDER_FEATURE_CONTACTS, "ContactsEnabled");
++
++  mail = goa_object_get_mail (GOA_OBJECT (object));
++  if (mail_enabled && mail == NULL)
++    {
++      const char *address = goa_account_get_identity (account);
++      g_autofree char *imap_user_name = goa_icloud_dup_imap_user_name (address);
++
++      mail = goa_mail_skeleton_new ();
++      g_object_set (mail,
++                    "name",                   goa_account_get_presentation_identity (account),
++                    "email-address",          address,
++                    "imap-supported",         TRUE,
++                    "imap-host",              GOA_ICLOUD_IMAP_HOST,
++                    "imap-user-name",         imap_user_name,
++                    "imap-use-ssl",           TRUE,
++                    "imap-use-tls",           FALSE,
++                    "imap-accept-ssl-errors", FALSE,
++                    "smtp-supported",         TRUE,
++                    "smtp-host",              GOA_ICLOUD_SMTP_HOST,
++                    "smtp-user-name",         address,
++                    "smtp-use-auth",          TRUE,
++                    "smtp-auth-plain",        TRUE,
++                    "smtp-use-ssl",           FALSE,
++                    "smtp-use-tls",           TRUE,
++                    "smtp-accept-ssl-errors", FALSE,
++                    NULL);
++      goa_object_skeleton_set_mail (object, mail);
++    }
++  else if (!mail_enabled && mail != NULL)
++    goa_object_skeleton_set_mail (object, NULL);
++
++  goa_object_skeleton_attach_calendar (object, GOA_ICLOUD_CALDAV_URI, calendar_enabled, FALSE);
++  goa_object_skeleton_attach_contacts (object, GOA_ICLOUD_CARDDAV_URI, contacts_enabled, FALSE);
++
++  if (just_added)
++    {
++      goa_account_set_mail_disabled (account, !mail_enabled);
++      goa_account_set_calendar_disabled (account, !calendar_enabled);
++      goa_account_set_contacts_disabled (account, !contacts_enabled);
++      g_signal_connect (account, "notify::mail-disabled",
++                        G_CALLBACK (goa_util_account_notify_property_cb),
++                        (gpointer) "MailEnabled");
++      g_signal_connect (account, "notify::calendar-disabled",
++                        G_CALLBACK (goa_util_account_notify_property_cb),
++                        (gpointer) "CalendarEnabled");
++      g_signal_connect (account, "notify::contacts-disabled",
++                        G_CALLBACK (goa_util_account_notify_property_cb),
++                        (gpointer) "ContactsEnabled");
++    }
++
++  return TRUE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++typedef struct
++{
++  GoaProviderDialog *dialog;
++  GoaClient *client;
++  GoaObject *object;            /* set when the account asks again */
++  GCancellable *cancellable;
++
++  GtkWidget *address;           /* a new account only */
++  GtkWidget *password;
++} AccountData;
++
++typedef struct
++{
++  char *address;
++  char *password;
++} SignIn;
++
++static void
++account_data_free (gpointer user_data)
++{
++  AccountData *data = user_data;
++
++  g_cancellable_cancel (data->cancellable);
++  g_clear_object (&data->cancellable);
++  g_clear_object (&data->dialog);
++  g_clear_object (&data->client);
++  g_clear_object (&data->object);
++  g_free (data);
++}
++
++static void
++sign_in_free (gpointer user_data)
++{
++  SignIn *sign_in = user_data;
++
++  g_free (sign_in->address);
++  g_free (sign_in->password);
++  g_free (sign_in);
++}
++
++static char *
++dup_entry_text (GtkWidget *entry)
++{
++  return g_strstrip (g_strdup (gtk_editable_get_text (GTK_EDITABLE (entry))));
++}
++
++static SignIn *
++sign_in_new_from_entries (AccountData *data)
++{
++  SignIn *sign_in = g_new0 (SignIn, 1);
++
++  if (data->object != NULL)
++    sign_in->address = g_strdup (goa_account_get_identity (goa_object_peek_account (data->object)));
++  else
++    sign_in->address = dup_entry_text (data->address);
++  sign_in->password = dup_entry_text (data->password);
++  return sign_in;
++}
++
++static void
++on_entry_changed (GtkEditable *editable,
++                  AccountData *data)
++{
++  SignIn *sign_in = sign_in_new_from_entries (data);
++  gboolean ready = goa_icloud_address_is_valid (sign_in->address) && sign_in->password[0] != '\0';
++
++  goa_provider_dialog_set_state (data->dialog, ready ? GOA_DIALOG_READY : GOA_DIALOG_IDLE);
++  sign_in_free (sign_in);
++}
++
++static void
++create_account_details_ui (AccountData *data)
++{
++  GoaProviderDialog *dialog = data->dialog;
++  GtkWidget *group;
++  GtkWidget *link;
++
++  goa_provider_dialog_add_page (dialog, _("iCloud"), _("Mail, calendar and contacts"));
++
++  group = goa_provider_dialog_add_group (dialog, NULL);
++  if (data->object == NULL)
++    {
++      data->address = goa_provider_dialog_add_entry (dialog, group, _("iCloud _Email"));
++      goa_provider_dialog_add_description (dialog, data->address,
++                                           _("An address ending in @icloud.com, @me.com or @mac.com"));
++      g_signal_connect (data->address, "changed", G_CALLBACK (on_entry_changed), data);
++    }
++
++  group = goa_provider_dialog_add_group (dialog, NULL);
++  data->password = goa_provider_dialog_add_password_entry (dialog, group, _("App-Specific _Password"));
++  goa_provider_dialog_add_description (dialog, data->password,
++                                       _("Do not use your normal Apple Account password. "
++                                         "Make an app-specific password for this computer."));
++  g_signal_connect (data->password, "changed", G_CALLBACK (on_entry_changed), data);
++
++  link = gtk_link_button_new_with_label (GOA_ICLOUD_APP_PASSWORD_URI,
++                                         _("How to make an app-specific password"));
++  adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), link);
++
++  /* The dialog's button starts out clickable, and setting the state it is
++   * already in does nothing: go through the other one to disable it.
++   */
++  goa_provider_dialog_set_state (dialog, GOA_DIALOG_READY);
++  goa_provider_dialog_set_state (dialog, GOA_DIALOG_IDLE);
++}
++
++static void
++check_thread (GTask        *task,
++              gpointer      source,
++              gpointer      task_data,
++              GCancellable *cancellable)
++{
++  SignIn *sign_in = task_data;
++  GError *error = NULL;
++
++  if (check_password_sync (sign_in->address, sign_in->password, cancellable, &error))
++    g_task_return_boolean (task, TRUE);
++  else
++    g_task_return_error (task, error);
++}
++
++/* Takes @sign_in. */
++static void
++start_check (GTask               *task,
++             SignIn              *sign_in,
++             GAsyncReadyCallback  callback)
++{
++  AccountData *data = g_task_get_task_data (task);
++  g_autoptr(GTask) check = g_task_new (NULL, data->cancellable, callback, g_object_ref (task));
++
++  g_task_set_task_data (check, sign_in, sign_in_free);
++  g_task_run_in_thread (check, check_thread);
++}
++
++static GVariant *
++build_credentials (const SignIn *sign_in)
++{
++  GVariantBuilder builder;
++
++  g_variant_builder_init (&builder, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&builder, "{sv}", "password", g_variant_new_string (sign_in->password));
++  return g_variant_builder_end (&builder);
++}
++
++static void
++add_account_credentials_cb (GoaManager   *manager,
++                            GAsyncResult *res,
++                            gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  AccountData *data = g_task_get_task_data (task);
++  g_autofree char *object_path = NULL;
++  GDBusObject *object;
++  GError *error = NULL;
++
++  if (!goa_manager_call_add_account_finish (manager, &object_path, res, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  object = g_dbus_object_manager_get_object (goa_client_get_object_manager (data->client), object_path);
++  goa_provider_task_return_account (task, GOA_OBJECT (object));
++}
++
++static void
++add_account_check_cb (GObject      *source,
++                      GAsyncResult *result,
++                      gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in = g_task_get_task_data (G_TASK (result));
++  g_autoptr(GError) error = NULL;
++  GVariantBuilder details;
++
++  if (!g_task_propagate_boolean (G_TASK (result), &error))
++    {
++      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++        goa_provider_dialog_report_error (data->dialog, error);
++      return;
++    }
++
++  g_variant_builder_init (&details, G_VARIANT_TYPE ("a{ss}"));
++  g_variant_builder_add (&details, "{ss}", "MailEnabled", "true");
++  g_variant_builder_add (&details, "{ss}", "CalendarEnabled", "true");
++  g_variant_builder_add (&details, "{ss}", "ContactsEnabled", "true");
++
++  goa_manager_call_add_account (goa_client_get_manager (data->client),
++                                GOA_ICLOUD_NAME,
++                                sign_in->address,
++                                sign_in->address,
++                                build_credentials (sign_in),
++                                g_variant_builder_end (&details),
++                                data->cancellable,
++                                (GAsyncReadyCallback) add_account_credentials_cb,
++                                g_object_ref (task));
++}
++
++static void
++add_account_action_cb (GoaProviderDialog *dialog,
++                       GParamSpec        *pspec,
++                       GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in;
++  GError *error = NULL;
++
++  if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_DONE)
++    g_cancellable_cancel (data->cancellable);
++  if (goa_provider_dialog_get_state (dialog) != GOA_DIALOG_BUSY)
++    return;
++
++  sign_in = sign_in_new_from_entries (data);
++  if (!goa_utils_check_duplicate (data->client, sign_in->address, sign_in->address, GOA_ICLOUD_NAME,
++                                  (GoaPeekInterfaceFunc) goa_object_peek_password_based, &error))
++    {
++      sign_in_free (sign_in);
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  start_check (task, sign_in, add_account_check_cb);
++}
++
++static void
++add_account (GoaProvider         *provider,
++             GoaClient           *client,
++             GtkWidget           *parent,
++             GCancellable        *cancellable,
++             GAsyncReadyCallback  callback,
++             gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
++  data->client = g_object_ref (client);
++  data->cancellable = g_cancellable_new ();
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, add_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* Asking again, after Apple revoked the password: a new one for the same
++ * address.
++ */
++
++static void
++refresh_account_ensure_cb (GoaAccount   *account,
++                           GAsyncResult *result,
++                           gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GError *error = NULL;
++
++  if (!goa_account_call_ensure_credentials_finish (account, NULL, result, &error))
++    {
++      goa_provider_task_return_error (task, error);
++      return;
++    }
++
++  g_task_return_boolean (task, TRUE);
++}
++
++static void
++refresh_account_check_cb (GObject      *source,
++                          GAsyncResult *result,
++                          gpointer      user_data)
++{
++  g_autoptr(GTask) task = G_TASK (user_data);
++  GoaProvider *provider = g_task_get_source_object (task);
++  AccountData *data = g_task_get_task_data (task);
++  SignIn *sign_in = g_task_get_task_data (G_TASK (result));
++  g_autoptr(GError) error = NULL;
++
++  if (!g_task_propagate_boolean (G_TASK (result), &error))
++    {
++      if (goa_provider_dialog_get_state (data->dialog) != GOA_DIALOG_DONE)
++        goa_provider_dialog_report_error (data->dialog, error);
++      return;
++    }
++
++  if (!goa_utils_store_credentials_for_object_sync (provider, data->object, build_credentials (sign_in),
++                                                    data->cancellable, &error))
++    {
++      goa_provider_task_return_error (task, g_steal_pointer (&error));
++      return;
++    }
++
++  goa_account_call_ensure_credentials (goa_object_peek_account (data->object), data->cancellable,
++                                       (GAsyncReadyCallback) refresh_account_ensure_cb,
++                                       g_steal_pointer (&task));
++}
++
++static void
++refresh_account_action_cb (GoaProviderDialog *dialog,
++                           GParamSpec        *pspec,
++                           GTask             *task)
++{
++  AccountData *data = g_task_get_task_data (task);
++
++  if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_DONE)
++    g_cancellable_cancel (data->cancellable);
++  if (goa_provider_dialog_get_state (dialog) != GOA_DIALOG_BUSY)
++    return;
++
++  start_check (task, sign_in_new_from_entries (data), refresh_account_check_cb);
++}
++
++static void
++refresh_account (GoaProvider         *provider,
++                 GoaClient           *client,
++                 GoaObject           *object,
++                 GtkWidget           *parent,
++                 GCancellable        *cancellable,
++                 GAsyncReadyCallback  callback,
++                 gpointer             user_data)
++{
++  g_autoptr(GTask) task = NULL;
++  AccountData *data = g_new0 (AccountData, 1);
++
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
++  data->client = g_object_ref (client);
++  data->object = g_object_ref (object);
++  data->cancellable = g_cancellable_new ();
++
++  task = g_task_new (provider, cancellable, callback, user_data);
++  g_task_set_check_cancellable (task, FALSE);
++  g_task_set_source_tag (task, refresh_account);
++  g_task_set_task_data (task, data, account_data_free);
++
++  create_account_details_ui (data);
++  g_signal_connect_object (data->dialog, "notify::state",
++                           G_CALLBACK (refresh_account_action_cb), task, G_CONNECT_DEFAULT);
++  goa_provider_task_run_in_dialog (task, data->dialog);
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
++static void
++goa_icloud_provider_init (GoaICloudProvider *self)
++{
++}
++
++static void
++goa_icloud_provider_class_init (GoaICloudProviderClass *klass)
++{
++  GoaProviderClass *provider_class = GOA_PROVIDER_CLASS (klass);
++
++  provider_class->get_provider_type       = get_provider_type;
++  provider_class->get_provider_name       = get_provider_name;
++  provider_class->get_provider_group      = get_provider_group;
++  provider_class->get_provider_features   = get_provider_features;
++  provider_class->get_provider_icon       = get_provider_icon;
++  provider_class->add_account             = add_account;
++  provider_class->refresh_account         = refresh_account;
++  provider_class->build_object            = build_object;
++  provider_class->ensure_credentials_sync = ensure_credentials_sync;
++}
+diff --git a/src/goabackend/goaicloudprovider.h b/src/goabackend/goaicloudprovider.h
+new file mode 100644
+index 0000000..af484a1
+--- /dev/null
++++ b/src/goabackend/goaicloudprovider.h
+@@ -0,0 +1,26 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#if !defined (__GOA_BACKEND_INSIDE_GOA_BACKEND_H__) && !defined (GOA_BACKEND_COMPILATION)
++#error "Only <goabackend/goabackend.h> can be included directly."
++#endif
++
++#ifndef __GOA_ICLOUD_PROVIDER_H__
++#define __GOA_ICLOUD_PROVIDER_H__
++
++#include <glib-object.h>
++
++#include "goaprovider-priv.h"
++
++G_BEGIN_DECLS
++
++#define GOA_TYPE_ICLOUD_PROVIDER (goa_icloud_provider_get_type ())
++G_DECLARE_FINAL_TYPE (GoaICloudProvider, goa_icloud_provider, GOA, ICLOUD_PROVIDER, GoaProvider);
++
++G_END_DECLS
++
++#endif /* __GOA_ICLOUD_PROVIDER_H__ */
+diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
+index 979fdc3..8756033 100644
+--- a/src/goabackend/goaprovider.c
++++ b/src/goabackend/goaprovider.c
+@@ -31,6 +31,9 @@
+ #include "goamsgraphprovider.h"
+ #include "goamatrixprovider.h"
+ 
++#ifdef GOA_ICLOUD_ENABLED
++#include "goaicloudprovider.h"
++#endif
+ #ifdef GOA_MAIL_OAUTH_ENABLED
+ #include "goamailoauthprovider.h"
+ #endif
+@@ -1207,6 +1210,9 @@ static struct
+ #ifdef GOA_MATRIX_ENABLED
+   { GOA_MATRIX_NAME, goa_matrix_provider_get_type },
+ #endif
++#ifdef GOA_ICLOUD_ENABLED
++  { GOA_ICLOUD_NAME, goa_icloud_provider_get_type },
++#endif
+ #ifdef GOA_MAIL_OAUTH_ENABLED
+   { GOA_MAIL_OAUTH_NAME, goa_mail_oauth_provider_get_type },
+ #endif
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index a1ae466..a602765 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -104,6 +104,10 @@ if enable_mail_oauth
+   libgoa_backend_sources += files('goamailoauth.c', 'goamailoauthprovider.c')
+ endif
+ 
++if enable_icloud
++  libgoa_backend_sources += files('goaicloud.c', 'goaicloudprovider.c')
++endif
++
+ libgoa_backend = shared_library(
+   goa_backend_api_name,
+   libgoa_backend_sources,
+@@ -147,6 +151,18 @@ test_mail_oauth = executable(
+ )
+ test('mail-oauth', test_mail_oauth, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
++# The iCloud provider's addresses and password check, against a fake CalDAV
++# server. Built whether or not the provider is.
++test_icloud = executable(
++  'test-icloud',
++  files('test-icloud.c', 'goaicloud.c'),
++  include_directories: incs,
++  dependencies: [libgoa_dep, gio_dep, libsoup_dep],
++  c_args: cflags,
++  install: false,
++)
++test('icloud', test_icloud, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
++
+ # Discovery from one address, against a fake resolver and fake https servers.
+ test_discovery = executable(
+   'test-discovery',
+diff --git a/src/goabackend/test-icloud.c b/src/goabackend/test-icloud.c
+new file mode 100644
+index 0000000..4ec7eee
+--- /dev/null
++++ b/src/goabackend/test-icloud.c
+@@ -0,0 +1,196 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++/* goaicloud.c: which addresses are iCloud's, and what a fake CalDAV server's
++ * answers to the password check mean.
++ */
++
++#include "config.h"
++
++#include <goa/goa.h>
++#include <libsoup/soup.h>
++
++#include "goaicloud.h"
++
++#define ADDRESS "johnappleseed@icloud.com"
++#define PASSWORD "abcd-efgh-ijkl-mnop"
++
++static void
++test_addresses (void)
++{
++  const char *good[] = { ADDRESS, "a@me.com", "a@mac.com", "A.b+c@ICloud.COM" };
++  const char *bad[] = { "", "a", "a@", "@icloud.com", "a@example.org", "a@icloud.com.example.org",
++                        "a@xicloud.com", "a@b@icloud.com", "a b@icloud.com", "a:b@icloud.com",
++                        "a\r\n@icloud.com" };
++  g_autofree char *user = NULL;
++
++  for (size_t i = 0; i < G_N_ELEMENTS (good); i++)
++    g_assert_true (goa_icloud_address_is_valid (good[i]));
++  for (size_t i = 0; i < G_N_ELEMENTS (bad); i++)
++    g_assert_false (goa_icloud_address_is_valid (bad[i]));
++  g_assert_false (goa_icloud_address_is_valid (NULL));
++
++  /* Apple: IMAP takes the name part, SMTP the whole address. */
++  user = goa_icloud_dup_imap_user_name (ADDRESS);
++  g_assert_cmpstr (user, ==, "johnappleseed");
++}
++
++typedef struct
++{
++  guint status;
++  guint requests;
++  char *method;
++  char *authorization;
++  char *depth;
++  char *uri;
++  GMainLoop *loop;
++  gboolean ok;
++  GError *error;
++} Check;
++
++static void
++server_cb (SoupServer *server, SoupServerMessage *msg, const char *path, GHashTable *query, gpointer user_data)
++{
++  Check *check = user_data;
++  SoupMessageHeaders *headers = soup_server_message_get_request_headers (msg);
++
++  check->requests++;
++  g_set_str (&check->method, soup_server_message_get_method (msg));
++  g_set_str (&check->authorization, soup_message_headers_get_one (headers, "Authorization"));
++  g_set_str (&check->depth, soup_message_headers_get_one (headers, "Depth"));
++  if (check->status == SOUP_STATUS_FOUND)
++    soup_message_headers_append (soup_server_message_get_response_headers (msg), "Location", "/elsewhere");
++  soup_server_message_set_status (msg, check->status, NULL);
++}
++
++static void
++check_thread (GTask *task, gpointer source, gpointer task_data, GCancellable *cancellable)
++{
++  Check *check = task_data;
++
++  check->ok = goa_icloud_check_sync (check->uri, ADDRESS, PASSWORD, cancellable, &check->error);
++  g_task_return_boolean (task, TRUE);
++}
++
++static void
++check_done (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  g_main_loop_quit (user_data);
++}
++
++/* The answer of a server that gives @status to the check. */
++static void
++run_check (Check *check, guint status)
++{
++  g_autoptr(SoupServer) server = soup_server_new (NULL, NULL);
++  g_autoptr(GTask) task = NULL;
++  GError *error = NULL;
++  GSList *uris;
++
++  check->status = status;
++  check->loop = g_main_loop_new (NULL, FALSE);
++  soup_server_add_handler (server, NULL, server_cb, check, NULL);
++  soup_server_listen_local (server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error);
++  g_assert_no_error (error);
++  uris = soup_server_get_uris (server);
++  check->uri = g_uri_to_string (uris->data);
++  g_slist_free_full (uris, (GDestroyNotify) g_uri_unref);
++
++  task = g_task_new (NULL, NULL, check_done, check->loop);
++  g_task_set_task_data (task, check, NULL);
++  g_task_run_in_thread (task, check_thread);
++  g_main_loop_run (check->loop);
++}
++
++static void
++check_clear (Check *check)
++{
++  g_clear_pointer (&check->method, g_free);
++  g_clear_pointer (&check->authorization, g_free);
++  g_clear_pointer (&check->depth, g_free);
++  g_clear_pointer (&check->uri, g_free);
++  g_clear_pointer (&check->loop, g_main_loop_unref);
++  g_clear_error (&check->error);
++}
++
++static void
++test_accepted (void)
++{
++  Check check = { 0 };
++  g_autofree char *basic = g_base64_encode ((const guchar *) ADDRESS ":" PASSWORD,
++                                            strlen (ADDRESS ":" PASSWORD));
++  g_autofree char *expected = g_strconcat ("Basic ", basic, NULL);
++
++  run_check (&check, 207);
++  g_assert_no_error (check.error);
++  g_assert_true (check.ok);
++  g_assert_cmpstr (check.method, ==, "PROPFIND");
++  g_assert_cmpstr (check.depth, ==, "0");
++  g_assert_cmpstr (check.authorization, ==, expected);
++  check_clear (&check);
++}
++
++static void
++test_refused (void)
++{
++  Check check = { 0 };
++
++  run_check (&check, 401);
++  g_assert_false (check.ok);
++  g_assert_error (check.error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED);
++  g_assert_null (strstr (check.error->message, PASSWORD));
++  check_clear (&check);
++}
++
++/* Anything else says nothing about the password: no new sign-in. Nor is a
++ * redirect followed, which would take the password elsewhere.
++ */
++static void
++test_other_answers (void)
++{
++  const guint statuses[] = { 200, 302, 403, 500, 503 };
++
++  for (size_t i = 0; i < G_N_ELEMENTS (statuses); i++)
++    {
++      Check check = { 0 };
++
++      run_check (&check, statuses[i]);
++      g_assert_false (check.ok);
++      g_assert_error (check.error, GOA_ERROR, GOA_ERROR_FAILED);
++      g_assert_cmpuint (check.requests, ==, 1);
++      check_clear (&check);
++    }
++}
++
++/* The password goes to Apple, or to a test server on this computer. */
++static void
++test_check_uri (void)
++{
++  const char *refused[] = { "http://example.org/", "https://example.org/", "http://localhost:1/",
++                            "http://127.0.0.1.example.org/", "http://a@127.0.0.1:1/", "nonsense", "" };
++  g_autofree char *test = goa_icloud_dup_check_uri ("http://127.0.0.1:8080/");
++
++  g_assert_cmpstr (test, ==, "http://127.0.0.1:8080/");
++  for (size_t i = 0; i <= G_N_ELEMENTS (refused); i++)
++    {
++      g_autofree char *uri = goa_icloud_dup_check_uri (i < G_N_ELEMENTS (refused) ? refused[i] : NULL);
++
++      g_assert_cmpstr (uri, ==, GOA_ICLOUD_CALDAV_URI);
++    }
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/icloud/addresses", test_addresses);
++  g_test_add_func ("/icloud/check/accepted", test_accepted);
++  g_test_add_func ("/icloud/check/refused", test_refused);
++  g_test_add_func ("/icloud/check/other-answers", test_other_answers);
++  g_test_add_func ("/icloud/check/uri", test_check_uri);
++  return g_test_run ();
++}

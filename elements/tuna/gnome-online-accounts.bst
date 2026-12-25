@@ -65,6 +65,13 @@
 #   the dialog waited for ever when it failed right after it began, and
 #   Settings used freed memory when the person closed the dialog. Fixes of
 #   0002 and 0013, so they go into the fork.
+# - 0018 adds an iCloud provider (#396): one app-specific password for mail,
+#   calendar and contacts, behind the meson option icloud. The option is off
+#   by default and stays off here until a real Apple Account has been checked;
+#   `just test-goa-providers` turns it on for its tests, and the project option
+#   goa_icloud for a test image that must not be published (docs/build.md).
+#   evolution-data-server knows the type through Ohio's patch to it.
+#   Ohio's own until it lands in the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
@@ -108,17 +115,21 @@ depends:
 - freedesktop-sdk.bst:components/krb5.bst
 
 variables:
+  goa-icloud: 'false'
   # GOA's Kerberos provider ("Enterprise Login" in Online Accounts) and
   # goa-identity-service. Upstream defaults this on; state it so a changed
   # default can't drop it silently (#116).
   meson-local: >-
     -Dkerberos=true
+    -Dicloud=%{goa-icloud}
   # Test builds only (docs/build.md). The test scripts read the image's
   # options above by their indentation, so keep these deeper.
   (?):
+  - goa_icloud == true:
+      goa-icloud: 'true'
   - goa_mail_oauth == true:
       meson-local: >-
-        -Dkerberos=true -Dmail_oauth=true
+        -Dkerberos=true -Dmail_oauth=true -Dicloud=%{goa-icloud}
 
 config:
   build-commands:
