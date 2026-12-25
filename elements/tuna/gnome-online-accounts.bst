@@ -66,10 +66,8 @@
 #   Settings used freed memory when the person closed the dialog. Fixes of
 #   0002 and 0013, so they go into the fork.
 # - 0018 adds the client of tuta-helper, from the unofficial Tuta SDK
-#   (#399): it keeps one helper and the session of a Tuta account. Only its
-#   test is built, against a fake helper; `just test-goa-providers` runs it.
-#   There is no provider and no helper in the image. Offering the unofficial
-#   SDK is a maintainer's decision, after a security review. Ohio's own until
+#   (#399): it keeps one helper and the session of a Tuta account. Its test
+#   uses a fake helper; `just test-goa-providers` runs it. Ohio's own until
 #   it lands in the fork, as 0010.
 # - 0019 makes 0012's library name the Microsoft 365 provider ("ms_graph")
 #   for outlook.com, hotmail.com and live.com addresses, and for domains
@@ -82,6 +80,28 @@
 #   goa_icloud for a test image that must not be published (docs/build.md).
 #   evolution-data-server knows the type through Ohio's patch to it.
 #   Ohio's own until it lands in the fork, as 0010.
+# - 0021 adds the logic of an account group (#360): the plan of one
+#   address's accounts from 0012's discovery, adding and removing them one at
+#   a time, and the read-only Group property of an account, which goa-daemon
+#   fills from its Group key. No dialog uses the logic yet, so only its test
+#   builds it; `just test-goa-providers` runs it. It needs 0012. Not in the
+#   fork yet: add it to tuna/3.58 before the next export.
+# - 0022 makes 0012's library name the iCloud provider ("icloud") for
+#   icloud.com, me.com and mac.com addresses, and only in a build that has
+#   0020's provider (#396), and 0021's account group plan that provider in
+#   place of the OAuth mail one. It needs 0012, 0020 and 0021, and goes into
+#   the fork with them. Nothing calls it yet.
+# - 0023 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
+#   the meson option tuta. The option is off by default and stays off here,
+#   and there is no tuta-helper in the image; `just test-goa-providers` turns
+#   it on for its goa-daemon and dialog tests, with a fake helper. Offering
+#   the unofficial SDK is a maintainer's decision, after a security review.
+#   It needs 0003 and 0018. Ohio's own until it lands in the fork, as 0010.
+# - 0024 makes 0012's library name the Tuta provider ("tuta") for Tuta's own
+#   mail domains, and only in a build that has 0023's provider (#399), and
+#   0021's account group plan that provider in place of the OAuth mail one.
+#   It needs 0012, 0021, 0022 and 0023, and goes into the fork with them.
+#   Nothing calls it yet.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in

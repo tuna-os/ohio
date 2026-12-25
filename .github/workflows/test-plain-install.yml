@@ -272,19 +272,10 @@ jobs:
           rm -f "$B64_FILE"
           echo "final_url=https://raw.githubusercontent.com/${REPO}/ci-screenshots/${PATH_IN_REPO}" >> "$GITHUB_OUTPUT"
 
-          # A failed desktop proof also publishes what was on the screen and
-          # the session's state (scripts/desktop-fastfetch-proof.sh).
-          [[ -f output/desktop-proof-failure.log ]] || exit 0
-          for file in desktop-fastfetch.png desktop-proof-failure.log; do
-            base64 -w0 "output/${file}" |
-              jq -Rs --arg msg "Plain E2E failed desktop proof: ${file} (run ${RUN_ID})" \
-                '{message: $msg, content: ., branch: "ci-screenshots"}' |
-              gh api --method PUT "/repos/${REPO}/contents/${PATH_IN_REPO%/*}/${file}" --input - > /dev/null
-          done
-
       - name: Upload desktop and branding proof
         # The bare desktop with its wallpaper, Blueshell running fastfetch,
-        # and the branding proof's log (scripts/branding-proof.sh).
+        # the branding proof's log (scripts/branding-proof.sh) and, after a
+        # failed terminal proof, the session's state.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -293,7 +284,7 @@ jobs:
             output/desktop-wallpaper.png
             output/desktop-fastfetch.png
             output/branding-proof.log
-            output/desktop-proof-failure.log
+            output/desktop-session-state.log
           if-no-files-found: warn
           retention-days: 14
 

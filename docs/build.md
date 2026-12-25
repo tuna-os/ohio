@@ -109,6 +109,10 @@ Account has been checked. The project option `goa_icloud` turns it on.
 **Never publish or push an image built with it.** No workflow or recipe sets the
 option.
 
+The provider uses an app-specific password, not Apple's own sign-in for mail
+apps. [Apple](https://support.apple.com/en-us/121539) describes authorization
+for supported apps and app-specific passwords otherwise.
+
 ```bash
 export BUILD_IMAGE_TAG=goa-icloud           # keeps it apart from ohio:latest
 BST_FLAGS="-o goa_icloud true" just build default
@@ -325,10 +329,10 @@ modify the same Quick Settings controls.
 
 Ohio ships TunaOS's fastfetch layout, not Common's: `tuna/branding.bst`
 installs Ohio's config (Ohio's name as a two-tone lettermark, then
-`Ohio · part of TunaOS, built on GNOME OS`), and `bluefin/common.bst` *removes*
-Common's `ublue-fastfetch` aliases. See [branding.md](branding.md) for the
-current arrangement and its proofs. Do not reintroduce Common's fastfetch
-layout or snapshot its icons/colors in tests.
+`Ohio · part of TunaOS`, with `built on GNOME OS` as its own entry), and
+`bluefin/common.bst` *removes* Common's `ublue-fastfetch` aliases. See
+[branding.md](branding.md) for the current arrangement and its proofs. Do not
+reintroduce Common's fastfetch layout or snapshot its icons/colors in tests.
 
 The install-date record the layout reads is still written by the inherited
 Common machinery: Common's install-date line reads

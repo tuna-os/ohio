@@ -192,6 +192,30 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertIn("'#undef GOA_ICLOUD_ENABLED' \"$work/image/config.h\"", script)
 
+    def test_the_account_group_logic_is_carried_but_not_shipped(self) -> None:
+        # The accounts of one address, added and removed together (#360). No
+        # dialog uses the module yet; the Group property is in goa-daemon.
+        patch = next(PATCHES.glob("0021-*.patch")).read_text()
+        for name in ("goaaccountgroup.c", "goaaccountgroup.h", "test-account-group.c"):
+            self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
+        self.assertIn("+test('account-group', test_account_group,", patch)
+        self.assertNotRegex(patch, r"(?m)^\+  'goaaccountgroup\.c',$")
+        self.assertNotIn("libgoa_backend_sources", patch)
+        self.assertIn('+    <property name="Group" type="s" access="read"/>\n', patch)
+        self.assertRegex(patch, r"(?m)^\+ +goa_account_set_group \(account, ")
+        self.assertIn("# - 0021 ", ELEMENT.read_text())
+
+    def test_discovery_names_icloud_only_when_it_is_built(self) -> None:
+        # Apple's mail domains (#396). Without the provider, discovery must
+        # not name it.
+        patch = next(PATCHES.glob("0022-*.patch")).read_text()
+        self.assertRegex(patch, r"(?m)^\+#ifdef GOA_ICLOUD_ENABLED\n\+  if \(is_icloud \(discovery->domain\)\)$")
+        self.assertIn('+  const char *apple[] = { "icloud.com", "me.com", "mac.com", NULL };\n', patch)
+        # The account group plans the provider that discovery names (#360).
+        self.assertIn('+  else if (g_strcmp0 (discovery->provider, "icloud") == 0)\n', patch)
+        self.assertIn('+  g_test_add_func ("/account-group/plan-icloud", test_plan_icloud);\n', patch)
+        self.assertIn("# - 0022 ", ELEMENT.read_text())
+
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
         # Published images have no OAuth mail provider; the live check of the
         # sign-in needs one (#387).
@@ -222,6 +246,12 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"(?m)^  goa_icloud:\n    type: bool\n    description: .*not for published images.*\n"
             r"    default: false$",
         )
+        # A merge can leave an option's text inside the (?): list below, where
+        # BuildStream refuses to load the project.
+        options = project.split("\noptions:\n")[1]
+        options = re.split(r"(?m)^(?=[^ #\n])", options)[0]
+        for name in ("goa_mail_oauth", "goa_icloud"):
+            self.assertIn(f"\n  {name}:\n", options)
         # Neither CI nor a recipe sets either.
         callers = [ROOT / "Justfile", ROOT / "iso.justfile"]
         callers += [path for path in (ROOT / ".github").rglob("*") if path.is_file()]
@@ -229,6 +259,14 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         for path in callers:
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
             self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
+
+    def test_the_build_options_are_declared_under_options(self) -> None:
+        # A merge once moved an option below the top-level condition, and
+        # BuildStream then refused to load the project.
+        project = (ROOT / "project.conf").read_text()
+        options = re.split(r"(?m)^(?=[^\s#])", project.split("\noptions:\n")[1])[0]
+        for name in ("goa_mail_oauth", "goa_icloud", "aurora"):
+            self.assertIn(f"\n  {name}:\n", options)
 
     def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
         """Runs the lines of a test script that read the meson options."""
@@ -364,19 +402,77 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertEqual(patch.count("+  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));"), 4)
         self.assertIn("# - 0017 ", ELEMENT.read_text())
 
+    def test_the_tuta_provider_is_not_in_the_image(self) -> None:
+        patch = next(PATCHES.glob("0023-*.patch")).read_text()
+        self.assertIn("+option('tuta', type: 'boolean', value: false,", patch)
+        self.assertIn('+  return g_strdup (_("Tuta (unofficial)"));\n', patch)
+        element = ELEMENT.read_text()
+        self.assertIn("# - 0023 ", element)
+        options = "\n".join(line for line in element.splitlines() if not line.startswith("#"))
+        self.assertNotIn("tuta", options)
+
+    def test_nothing_at_run_time_chooses_the_tuta_helper(self) -> None:
+        # It gets the password.
+        patch = next(PATCHES.glob("0023-*.patch")).read_text()
+        provider = patch.split("diff --git a/src/goabackend/goatutaprovider.c ")[1].split("\ndiff --git ")[0]
+        self.assertNotIn("getenv", provider)
+        self.assertNotIn("g_settings", provider)
+        self.assertEqual(
+            re.findall(r"goa_tuta_helper_new \((\w+)", provider), ["GOA_TUTA_HELPER"] * 3
+        )
+
+    def test_goa_conf_still_turns_accounts_off(self) -> None:
+        # The check for accounts without switches is in every build, the
+        # image too: it must not look at the features that goa.conf filtered.
+        patch = next(PATCHES.glob("0023-*.patch")).read_text()
+        self.assertIn(
+            "+      && (GOA_PROVIDER_GET_CLASS (self)->get_provider_features (self)"
+            " & ~GOA_PROVIDER_FEATURE_BRANDED) != 0)\n",
+            patch,
+        )
+        # The daemon test of it writes goa.conf, so the test build has a
+        # sysconfdir of its own, and nothing else runs meanwhile.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn('--sysconfdir="$work/etc"', script)
+        self.assertIn("\n+    is_parallel: false,\n", patch)
+
+    def test_discovery_names_tuta_only_when_it_is_built(self) -> None:
+        # Tuta's mail domains (#399). Without the provider, discovery must
+        # not name it.
+        patch = next(PATCHES.glob("0024-*.patch")).read_text()
+        self.assertRegex(patch, r"(?m)^\+#ifdef GOA_TUTA_ENABLED\n\+  if \(is_tuta \(discovery->domain\)\)$")
+        self.assertIn(
+            '+  const char *tuta[] = { "tuta.com", "tutanota.com", "tutanota.de",'
+            ' "tutamail.com", "tuta.io", "keemail.me", NULL };\n',
+            patch,
+        )
+        # The account group plans that provider, with no mail server but Tuta's own.
+        self.assertIn("+  else if (g_strcmp0 (discovery->provider, GOA_TUTA_NAME) == 0)\n", patch)
+        self.assertEqual(re.findall(r'(?m)^\+ +add_host \(hosts, "([^"]+)"\);$', patch), ["app.tuta.com"])
+        self.assertIn('+  g_test_add_func ("/account-group/plan-tuta", test_plan_tuta);\n', patch)
+        self.assertIn("# - 0024 ", ELEMENT.read_text())
+        # The test build has the provider; the tests run without it too.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn('meson compile -C "$work/image" test-discovery test-account-group\n', script)
+        self.assertIn(
+            'meson test -C "$work/image" --no-rebuild --print-errorlogs discovery account-group\n', script
+        )
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper$")
+        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group nextcloud-remove$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
-        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true$')
+        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true \\$')
+        self.assertIn("'#undef GOA_TUTA_ENABLED' \"$work/image/config.h\"", script)
+        self.assertIn('-Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"\n', script)
         # Meson calls a skipped daemon test a success; CI has the tools for it.
         self.assertIn('"result": "SKIP"', script)
         self.assertIn("--fuzz=0", script)
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         self.assertIn("run: scripts/goa-provider-test.sh\n", workflow)
         job = workflow.split("\n  goa-providers:\n")[1]
-        for package in ("dbus-daemon", "gnome-keyring", "libglib2.0-bin"):
+        for package in ("dbus-daemon", "gnome-keyring", "libglib2.0-bin", "xauth", "xvfb"):
             self.assertRegex(job, rf"\s{re.escape(package)}\s")
         self.assertIn(
             "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"

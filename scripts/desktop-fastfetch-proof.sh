@@ -10,6 +10,9 @@
 # (flatpak-preinstall.service), so the proof waits for it; when it never
 # arrives, scripts/vte_term.py still gives the screenshot and the proof fails.
 # A payload that does not declare Blueshell falls back without failing.
+# Automatic login leaves the login keyring locked: when its prompt covers the
+# terminal, the proof types <password> into it. A failure leaves the session's
+# state in desktop-session-state.log beside <out.png>.
 #
 #   desktop-fastfetch-proof.sh <ssh_port> <monitor_socket> <user> <password> <out.png>
 #
@@ -34,6 +37,30 @@ monitor() {
 # screendumps only "Display output is not active."
 wake() { monitor "sendkey ctrl"; }
 
+# The prompt for the locked login keyring is modal and covers every window
+# (run 51659164810). Type the password into it as the autologin user would;
+# cancel it if it is still there after that.
+# tesseract reads nothing from that dark dialog as it is (run 51659164810), so
+# look for it on a thresholded, inverted copy. That text is only for finding the
+# prompt: fastfetch is never matched against it.
+KEYRING_TYPED=0
+dismiss_keyring_prompt() {
+    convert "$OUT" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
+    tesseract "${WORK}/keyring.png" stdout 2>/dev/null > "${WORK}/keyring.txt" || true
+    grep -qi 'keyring' "${WORK}/keyring.txt" &&
+        grep -qiE 'is locked|Authentication required' "${WORK}/keyring.txt" || return 0
+    if [ "$KEYRING_TYPED" = 0 ]; then
+        echo "the locked login keyring's prompt covers the desktop: typing the password"
+        local i
+        for (( i = 0; i < ${#PASSWORD}; i++ )); do monitor "sendkey ${PASSWORD:i:1}"; done
+        monitor "sendkey ret"
+        KEYRING_TYPED=1
+    else
+        echo "::warning::the keyring prompt is still there after the password: cancelling it"
+        monitor "sendkey esc"
+    fi
+}
+
 # After a failed read-back: is the session locked, crashed or only blank?
 session_state() {
     # shellcheck disable=SC2016 # expanded by the guest shell
@@ -44,6 +71,9 @@ session_state() {
         grep -H . /sys/class/drm/card*-*/enabled /sys/class/drm/card*-*/dpms
         systemctl --user --no-pager status ohio-e2e-fastfetch
         sudo -n coredumpctl --no-pager list
+        ls -l ~/.local/share/keyrings
+        echo "Secret Service in the journal:"
+        sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "oo7|keyring|secret|prompter|identityd" | tail -n 60
         sudo -n journalctl -b --no-pager -o short-monotonic -n 150' 2>&1 | sed 's/^/    | /' || true
 }
 
@@ -155,22 +185,18 @@ for attempt in $(seq 1 24); do
             exit $(( BRANDING || PREINSTALL ))
         fi
     done
-    # Autologin passes no password, so the Login keyring stays locked and the
-    # first client that asks for it gets a system-modal prompt over the
-    # terminal, which Escape cancels. Send it after any failed read-back:
-    # tesseract reads nothing from that dimmed screen, so the prompt cannot be
-    # detected. On a bare terminal Escape does no harm.
-    monitor "sendkey esc"
+    dismiss_keyring_prompt
     sleep 5
 done
-STATE="$(dirname "$OUT")/desktop-proof-failure.log"
-session_state >"$STATE"
-echo "Session state on the installed system:" >&2
-cat "$STATE" >&2
-echo "fastfetch output was not visible in $OUT; last OCR transcript:" >&2
-cat "${WORK}/ocr.txt" >&2
-# A CI log is read from its end: repeat what tells a locked, blank or dead
-# screen apart.
-echo "screenshot mean brightness (0 is black): $(convert "$OUT" -format '%[fx:mean]' info:)" >&2
-grep -E 'LockedHint=|/(enabled|dpms):|SIG[A-Z]+|Active:' "$STATE" >&2 || true
+# Also kept as an artifact: the job log is cut off and expires.
+{
+    echo "Session state on the installed system:"
+    session_state
+    echo "Screenshot $OUT:"
+    identify -verbose "$OUT" 2>&1 | grep -E "Geometry|Colors:|mean:" || true
+    echo "fastfetch output was not visible in $OUT; last OCR transcript:"
+    cat "${WORK}/ocr.txt"
+    echo "Transcript of the thresholded copy:"
+    cat "${WORK}/keyring.txt"
+} 2>&1 | tee "$(dirname "$OUT")/desktop-session-state.log" >&2
 exit 1
