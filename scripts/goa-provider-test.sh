@@ -3,10 +3,13 @@
 #
 # Takes the release, its checksum and the meson options from
 # elements/tuna/gnome-online-accounts.bst, applies the patch queue as
-# BuildStream does, and runs the protocol tests of the Matrix provider and of
-# the OAuth mail sign-in, which bring their own fake servers. The OAuth mail
-# provider is off in the image; it is on here, for its goa-daemon test. Only
-# the source download needs the network; set GOA_TARBALL to use a local copy.
+# BuildStream does, and runs the protocol tests of the Matrix provider, of the
+# OAuth mail sign-in and of the iCloud provider, which bring their own fake
+# servers, of discovery from an address, which also brings a fake DNS resolver
+# (and needs glib-networking), and of the Tuta helper's client, which brings a
+# fake helper (and needs python3). The OAuth mail and iCloud providers are off
+# in the image; they are on here, for their goa-daemon tests. Only the source
+# download needs the network; set GOA_TARBALL to use a local copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
@@ -22,7 +25,18 @@ element=$root/elements/tuna/gnome-online-accounts.bst
 
 path=$(sed -n 's/^  url: gnome_downloads://p' "$element")
 sha256=$(sed -n 's/^  ref: //p' "$element")
-mapfile -t options < <(sed -n 's/^    \(-D[a-z0-9_]*=[a-z]*\)$/\1/p' "$element")
+# The element's options for the image: its default meson-local, with the
+# defaults of the variables in it. An option left out would build with meson's
+# default, so every line must be readable.
+goa_icloud=$(sed -n "s/^  goa-icloud: '\([a-z]*\)'$/\1/p" "$element")
+mapfile -t options < <(sed -n '/^  meson-local: >-$/,/^  [^ ]/s/^    //p' "$element" |
+    sed "s/%{goa-icloud}/$goa_icloud/")
+for option in "${options[@]}"; do
+    if ! [[ $option =~ ^-D[a-z0-9_]+=[a-z]+$ ]]; then
+        echo "cannot read the meson option '$option' in $element" >&2
+        exit 1
+    fi
+done
 if [ -z "$path" ] || [ -z "$sha256" ] || [ "${#options[@]}" -eq 0 ]; then
     echo "could not read the release and options from $element" >&2
     exit 1
@@ -48,17 +62,21 @@ done
 # The tests need neither the bindings nor the documentation.
 options+=(-Ddocumentation=false -Dintrospection=false -Dman=false -Dvapi=false)
 
-# What the image gets: no OAuth mail provider.
+# What the image gets: no OAuth mail provider and no iCloud provider.
 meson setup "$work/image" "$work/src" --prefix=/usr "${options[@]}"
 if ! grep -qxF '#undef GOA_MAIL_OAUTH_ENABLED' "$work/image/config.h"; then
     echo "the element's options turn the OAuth mail provider on" >&2
     exit 1
 fi
+if ! grep -qxF '#undef GOA_ICLOUD_ENABLED' "$work/image/config.h"; then
+    echo "the element's options turn the iCloud provider on" >&2
+    exit 1
+fi
 
-meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true
+meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true
 meson compile -C "$work/build"
 # A name that matches no test fails, so none can vanish unnoticed.
-meson test -C "$work/build" --print-errorlogs matrix-auth mail-oauth mail-oauth-daemon
+meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper
 
 # Meson counts a skipped test as a success.
 if grep -q '"result": "SKIP"' "$work/build/meson-logs/testlog.json"; then

@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 18:00:00 +0000
+Subject: [PATCH] goabackend: Survive a sign-in that ends early
+
+Two faults of the Matrix and OAuth mail sign-ins, in Settings' process:
+
+- goa_matrix_loopback_free() quits the main loop of the thread that waits
+  for the browser, and then joins that thread. g_main_loop_run() forgets a
+  quit that came before it. When a sign-in failed right after it began (the
+  server refused to register the client, for example), the thread could
+  still be on its way there. It then ran for ever, and so did the sign-in's
+  own thread, so the dialog never said what had failed. test-mail-oauth hung
+  in about a third of its runs with G_MESSAGES_DEBUG=all. Quit from a source
+  inside the loop.
+- When the person closed the dialog during a sign-in, its callback still
+  read the state of the dialog, which was freed by then. Keep a reference
+  until the callback has run.
+
+Upstream-Status: Inappropriate [fixes the Matrix and OAuth mail providers, which upstream does not have]
+Exit: drop it when tuna/3.58 has the fixes and is exported again.
+
+Assisted-by: Claude Code
+---
+ src/goabackend/goamailoauthprovider.c |  5 +++--
+ src/goabackend/goamatrixauth.c        | 16 ++++++++++++++--
+ src/goabackend/goamatrixprovider.c    |  5 +++--
+ 3 files changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/src/goabackend/goamailoauthprovider.c b/src/goabackend/goamailoauthprovider.c
+index 6b7eaa8..ceef831 100644
+--- a/src/goabackend/goamailoauthprovider.c
++++ b/src/goabackend/goamailoauthprovider.c
+@@ -755,6 +755,7 @@ account_data_free (gpointer user_data)
+ 
+   g_cancellable_cancel (data->cancellable);
+   g_clear_object (&data->cancellable);
++  g_clear_object (&data->dialog);
+   g_clear_object (&data->client);
+   g_clear_object (&data->object);
+   g_free (data);
+@@ -1015,7 +1016,7 @@ add_account (GoaProvider         *provider,
+   g_autoptr(GTask) task = NULL;
+   AccountData *data = g_new0 (AccountData, 1);
+ 
+-  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
+   data->client = g_object_ref (client);
+   data->cancellable = g_cancellable_new ();
+ 
+@@ -1121,7 +1122,7 @@ refresh_account (GoaProvider         *provider,
+   g_autoptr(GTask) task = NULL;
+   AccountData *data = g_new0 (AccountData, 1);
+ 
+-  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
+   data->client = g_object_ref (client);
+   data->object = g_object_ref (object);
+   data->cancellable = g_cancellable_new ();
+diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
+index 6897a3d..f688ef5 100644
+--- a/src/goabackend/goamatrixauth.c
++++ b/src/goabackend/goamatrixauth.c
+@@ -1054,6 +1054,13 @@ goa_matrix_loopback_wait (GoaMatrixLoopback  *self,
+   return code;
+ }
+ 
++static gboolean
++quit_loop (gpointer user_data)
++{
++  g_main_loop_quit (user_data);
++  return G_SOURCE_REMOVE;
++}
++
+ void
+ goa_matrix_loopback_free (GoaMatrixLoopback *self)
+ {
+@@ -1062,8 +1069,13 @@ goa_matrix_loopback_free (GoaMatrixLoopback *self)
+ 
+   if (self->thread != NULL)
+     {
+-      g_main_loop_quit (self->loop);
+-      g_main_context_wakeup (self->context);
++      g_autoptr(GSource) source = g_idle_source_new ();
++
++      /* From inside the loop: g_main_loop_run() forgets a quit that came
++       * before it, and the thread may not have got that far.
++       */
++      g_source_set_callback (source, quit_loop, self->loop, NULL);
++      g_source_attach (source, self->context);
+       g_thread_join (self->thread);
+     }
+ 
+diff --git a/src/goabackend/goamatrixprovider.c b/src/goabackend/goamatrixprovider.c
+index e799b6c..559fd32 100644
+--- a/src/goabackend/goamatrixprovider.c
++++ b/src/goabackend/goamatrixprovider.c
+@@ -530,6 +530,7 @@ account_data_free (gpointer user_data)
+ 
+   g_cancellable_cancel (data->cancellable);
+   g_clear_object (&data->cancellable);
++  g_clear_object (&data->dialog);
+   g_clear_object (&data->client);
+   g_clear_object (&data->object);
+   g_free (data);
+@@ -682,7 +683,7 @@ add_account (GoaProvider         *provider,
+   g_autoptr(GTask) task = NULL;
+   AccountData *data = g_new0 (AccountData, 1);
+ 
+-  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
+   data->client = g_object_ref (client);
+   data->cancellable = g_cancellable_new ();
+ 
+@@ -792,7 +793,7 @@ refresh_account (GoaProvider         *provider,
+   g_autoptr(GTask) task = NULL;
+   AccountData *data = g_new0 (AccountData, 1);
+ 
+-  data->dialog = goa_provider_dialog_new (provider, client, parent);
++  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));
+   data->client = g_object_ref (client);
+   data->object = g_object_ref (object);
+   data->cancellable = g_cancellable_new ();

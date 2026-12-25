@@ -79,11 +79,51 @@ case "$*" in
         else
             printf "('%s',)\n" "[$valent]"
         fi ;;
-    *Application.Activate*) [ "$FAKE_GUEST" != activate ] ;;
-    *NameHasOwner*) [ "$FAKE_GUEST" = not-started ] && echo "(false,)" || echo "(true,)" ;;
-    *GetManagedObjects*) [ "$FAKE_GUEST" != no-model ] ;;
+    *Application.Activate*)
+        [ "$FAKE_GUEST" != activate ] || exit 1
+        [ -z "${FAKE_STATE:-}" ] || { echo activate >>"$FAKE_STATE/calls"; rm -f "$FAKE_STATE/gone"; } ;;
+    *NameHasOwner*)
+        if [ "$FAKE_GUEST" = not-started ] || [ -e "${FAKE_STATE:-/nonexistent}/gone" ]; then
+            echo "(false,)"
+        else
+            echo "(true,)"
+        fi ;;
+    *GetManagedObjects*)
+        [ "$FAKE_GUEST" != no-model ] || exit 1
+        [ -n "${FAKE_STATE:-}" ] || exit 0
+        echo model >>"$FAKE_STATE/calls"
+        # The first FAKE_DROPS calls get no reply: Valent leaves the bus.
+        if [ "$(grep -c model "$FAKE_STATE/calls")" -le "${FAKE_DROPS:-0}" ]; then
+            : >"$FAKE_STATE/gone"
+            exit 1
+        fi ;;
     *) exit 99 ;;
 esac
+'''
+
+FAKE_JOURNALCTL = r'''#!/usr/bin/bash
+[ "${FAKE_JOURNAL_FAILS:-0}" != 1 ] || exit 1
+echo "host valent[1]: Valent crashed here"
+echo "host other[2]: unrelated line"
+'''
+
+# The stack frames do not name Valent, so a grep for it would drop them.
+FAKE_COREDUMPCTL = r'''#!/usr/bin/bash
+[[ " $* " == *" info valent "* ]] || exit 99
+[ "${FAKE_NO_COREDUMP:-0}" != 1 ] || { echo "No coredumps found." >&2; exit 1; }
+[ -e "$FAKE_STATE/slept" ] || { echo "No coredumps found." >&2; exit 1; }
+echo "Signal: 11 (SEGV)"
+echo "#0  0x0000 g_variant_new_string (libglib-2.0.so.0)"
+'''
+# The guest's sudo is only passwordless in some proofs.
+FAKE_SUDO = r'''#!/usr/bin/bash
+[ "${FAKE_SUDO_DENIED:-0}" != 1 ] || { echo "sudo: a password is required" >&2; exit 1; }
+[ "$1" != -n ] || shift
+exec "$@"
+'''
+# systemd-coredump needs a moment: the dump shows up only after a wait.
+FAKE_SLEEP = r'''#!/usr/bin/bash
+[ -z "${FAKE_STATE:-}" ] || : >"$FAKE_STATE/slept"
 '''
 
 DECL = "[Flatpak Preinstall org.tunaos.valent]\nBranch=stable\nIsRuntime=false\n"
@@ -94,8 +134,10 @@ class ValentProof(unittest.TestCase):
                   preinstall_exists="1", installed="0", extra_env=None):
         with tempfile.TemporaryDirectory() as d:
             bindir = pathlib.Path(d)
-            for name, body in (("sshpass", FAKE_SSHPASS), ("sleep", "#!/usr/bin/bash\nexit 0\n"),
-                               ("gsettings", FAKE_GSETTINGS), ("gdbus", FAKE_GDBUS)):
+            for name, body in (("sshpass", FAKE_SSHPASS), ("sleep", FAKE_SLEEP),
+                               ("coredumpctl", FAKE_COREDUMPCTL), ("sudo", FAKE_SUDO),
+                               ("gsettings", FAKE_GSETTINGS), ("gdbus", FAKE_GDBUS),
+                               ("journalctl", FAKE_JOURNALCTL)):
                 p = bindir / name
                 p.write_text(body)
                 p.chmod(0o755)
@@ -162,6 +204,55 @@ class ValentProof(unittest.TestCase):
         r = self.run_proof(installed="1", extra_env={"FAKE_GUEST": "ok"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("::error::", r.stdout)
+
+    def run_drops(self, drops, **env):
+        with tempfile.TemporaryDirectory() as state:
+            r = self.run_proof(installed="1", extra_env={
+                "FAKE_GUEST": "ok", "FAKE_STATE": state, "FAKE_DROPS": str(drops), **env})
+            return r, (pathlib.Path(state) / "calls").read_text().split()
+
+    def test_dropped_model_call_is_retried_and_warned(self):
+        for drops in (1, 2):
+            with self.subTest(drops=drops):
+                r, calls = self.run_drops(drops)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("::error::", r.stdout)
+                self.assertIn("::warning::Valent dropped the first call", r.stdout)
+                self.assertEqual(r.stdout.count("Valent crashed here"), drops)
+                self.assertNotIn("unrelated line", r.stdout)
+                # Valent left the bus, so each retry activates it again first.
+                self.assertEqual(calls, ["activate", "model"] * (drops + 1))
+
+    def test_model_call_gives_up_after_three_attempts(self):
+        r, calls = self.run_drops(3)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::Valent's device model did not answer", r.stdout)
+        self.assertNotIn("Valent dropped the first call", r.stdout)
+        self.assertEqual(calls.count("model"), 3)
+        self.assertEqual(r.stdout.count("Valent crashed here"), 3)
+
+    def test_unreadable_journal_does_not_fail_the_retry(self):
+        r, _ = self.run_drops(1, FAKE_JOURNAL_FAILS="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_dropped_model_call_prints_valents_backtrace(self):
+        for denied in ("0", "1"):
+            with self.subTest(sudo_denied=denied):
+                r, _ = self.run_drops(1, FAKE_SUDO_DENIED=denied)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("Signal: 11 (SEGV)", r.stdout)
+                self.assertIn("g_variant_new_string", r.stdout)
+
+    def test_missing_coredump_is_reported_and_not_fatal(self):
+        r, _ = self.run_drops(1, FAKE_NO_COREDUMP="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("No coredumps found.", r.stdout)
+
+    def test_answering_model_is_not_warned(self):
+        r, calls = self.run_drops(0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Valent dropped", r.stdout)
+        self.assertEqual(calls, ["activate", "model"])
 
     def test_running_extension_is_read_from_either_gvariant_quoting(self):
         for apostrophe in ("1", "0"):

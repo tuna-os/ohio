@@ -102,6 +102,33 @@ In the VM, add the account in Settings > Online Accounts, then check that:
 - [ ] They still sync after an hour, which proves the token refresh.
 - [ ] Removing the account removes its entry from the server's connected apps.
 
+## Test image with the iCloud provider
+
+The iCloud provider is off in every image Ohio publishes until a real Apple
+Account has been checked. The project option `goa_icloud` turns it on.
+**Never publish or push an image built with it.** No workflow or recipe sets the
+option.
+
+```bash
+export BUILD_IMAGE_TAG=goa-icloud           # keeps it apart from ohio:latest
+BST_FLAGS="-o goa_icloud true" just build default
+just generate-bootable-image default        # writes ./bootable.raw, and wipes an existing one
+just boot-vm
+```
+
+The check needs a test Apple Account with iCloud Mail, two-factor
+authentication and an
+[app-specific password](https://support.apple.com/en-us/121539). In the VM, add
+it in Settings > Online Accounts > iCloud, then check that:
+
+- [ ] Mail arrives and can be sent. The account uses the name part of the address
+      for IMAP; [Apple](https://support.apple.com/en-us/102525) says some
+      accounts need the full address.
+- [ ] Calendars and contacts appear in GNOME Calendar and Contacts, and changes
+      go both ways, which shows that the CalDAV and CardDAV redirects are followed.
+- [ ] After revoking the app-specific password, the account asks again, and a new
+      password restores it.
+
 ## Updating source pins
 
 Run the same source-update logic as CI from a feature branch with a clean working

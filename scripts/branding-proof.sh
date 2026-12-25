@@ -10,7 +10,7 @@
 #     tunaos-default.jpg, and that file is TunaOS's albacore art;
 #   - the accent is tunaos.toml's (gnome_accent);
 #   - plain `fastfetch`, in an interactive login shell, is not an alias and
-#     prints the image's lettermark and "<name> · part of <project>";
+#     draws the image's art and prints "<name> · part of <project>";
 #   - verify-sibling-branding (the boot-time contract) passes;
 #   - xdg-terminal-exec picks Blueshell: the image preinstalls the
 #     org.tunaos.blueshell Flatpak and names it first in every
@@ -92,7 +92,7 @@ out=$(bash -lic 'echo OHIO_FF_BEGIN; fastfetch --pipe; echo OHIO_FF_END' 2>/dev/
     sed -n '/^OHIO_FF_BEGIN$/,/^OHIO_FF_END$/p')
 printf '%s\n' "$out" | sed 's/^/    | /'
 logo=$(sed -n 1p "/usr/share/tunaos/fastfetch/${SIBLING_ID}.txt" | sed 's/\$[0-9]//g')
-if printf '%s\n' "$out" | grep -qF -- "$logo"; then ok "fastfetch draws the ${SIBLING_NAME} lettermark"; else fail "fastfetch drew no ${SIBLING_NAME} lettermark"; fi
+if printf '%s\n' "$out" | grep -qF -- "$logo"; then ok "fastfetch draws the ${SIBLING_NAME} art"; else fail "fastfetch drew no ${SIBLING_NAME} art"; fi
 attribution="${SIBLING_NAME}  ·  part of ${TUNAOS_PROJECT_NAME}"
 if printf '%s\n' "$out" | grep -qF -- "$attribution"; then ok "fastfetch prints '$attribution'"; else fail "fastfetch did not print '$attribution'"; fi
 if printf '%s\n' "$out" | grep -qiwE 'bluefin|aurora|bazzite|ublue'; then fail "fastfetch names an upstream project"; fi

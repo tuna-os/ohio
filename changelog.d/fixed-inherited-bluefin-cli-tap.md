@@ -1,0 +1,1 @@
+Machines switched from Bluefin with `bluefin-cli` from the removed `ublue-os/experimental-tap` formula now get it reinstalled from `tuna-os/tap` at login, so it updates again and terminals greet once.
