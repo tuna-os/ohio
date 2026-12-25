@@ -10,12 +10,19 @@ import tempfile
 import unittest
 
 SCRIPT = pathlib.Path(__file__).with_name("branding-proof.sh")
+CHECKER = (SCRIPT.parent.parent /
+           "files/branding/generated/rootfs/usr/libexec/tunaos/verify-sibling-branding")
+PR_CHECKER = "/tmp/ohio-pr-verify-sibling-branding"
 
 STUBS = {
     # "test -r" finds sibling-branding.env; "bash -s" prints the guest's report.
+    # Each call's remote command and stdin are recorded.
     "sshpass": r'''
+printf '%s\n' "${!#}" >>"$FAKE_CALLS/commands"
+cat >"$FAKE_CALLS/stdin.$(wc -l <"$FAKE_CALLS/commands")"
 case "${!#}" in
-    *"bash -s") cat >/dev/null; printf '%s\n' "$FAKE_REPORT"; exit "$FAKE_STATUS" ;;
+    "cat >"*) exit "${FAKE_COPY_STATUS:-0}" ;;
+    *"bash -s") printf '%s\n' "$FAKE_REPORT"; exit "$FAKE_STATUS" ;;
     *) exit "${FAKE_NO_BRANDING:-0}" ;;
 esac
 ''',
@@ -45,11 +52,20 @@ class BrandingProofVerdict(unittest.TestCase):
                 stub.write_text("#!/usr/bin/env bash\n" + body)
                 stub.chmod(0o755)
             (tmp / "monitor.sock").touch()
-            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
-                       FAKE_REPORT=report, FAKE_STATUS=str(status), **fake)
-            return subprocess.run(
+            calls = tmp / "calls"
+            calls.mkdir()
+            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_CALLS=str(calls),
+                       FAKE_REPORT=report, FAKE_STATUS=str(status))
+            env.pop("OHIO_BRANDING_PROOF", None)
+            env.update(fake)
+            r = subprocess.run(
                 ["bash", str(SCRIPT), "22", str(tmp / "monitor.sock"), "u", "p", str(tmp / "out")],
-                capture_output=True, text=True, env=env, timeout=60)
+                capture_output=True, text=True, env=env, timeout=60, stdin=subprocess.DEVNULL)
+            # (remote command, stdin) for every ssh call, in order.
+            commands = calls / "commands"
+            r.calls = [(command, (calls / f"stdin.{n}").read_text()) for n, command in
+                       enumerate(commands.read_text().splitlines(), 1)]
+            return r
 
     def annotations(self, r):
         return [line for line in (r.stdout + r.stderr).splitlines() if line.startswith("::")]
@@ -78,7 +94,28 @@ class BrandingProofVerdict(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.annotations(r), [])
 
-    def run_contract(self, installed, checkout, mode):
+    def test_an_optional_proof_sends_the_checkouts_checker_to_the_guest(self):
+        r = self.run_proof(OHIO_BRANDING_PROOF="optional")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        commands = [command for command, _ in r.calls]
+        self.assertEqual(commands[1:], [f"cat >{PR_CHECKER}", f"PR_CHECKER={PR_CHECKER} bash -s"])
+        self.assertEqual(r.calls[1][1], CHECKER.read_text())
+
+    def test_a_required_proof_sends_no_checker_to_the_guest(self):
+        for env in ({"OHIO_BRANDING_PROOF": "required"}, {}):
+            with self.subTest(env=env):
+                r = self.run_proof(**env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual([command for command, _ in r.calls][1:], ["PR_CHECKER= bash -s"])
+
+    def test_a_failed_copy_leaves_only_the_installed_contract(self):
+        r = self.run_proof(OHIO_BRANDING_PROOF="optional", FAKE_COPY_STATUS="255")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.calls[-1][0], "PR_CHECKER= bash -s")
+        self.assertEqual(len(self.annotations(r)), 1)
+        self.assertTrue(self.annotations(r)[0].startswith("::warning::"))
+
+    def run_contract(self, installed, checkout, pr_checker=True):
         """The guest script's boot-contract block, with a stub for each checker."""
         lines = SCRIPT.read_text().splitlines()
         start = next(i for i, line in enumerate(lines)
@@ -99,25 +136,25 @@ sudo() {{
     esac
     return 1
 }}
-PR_CHECKER={checker if mode == "optional" else ""}
+PR_CHECKER={checker if pr_checker else ""}
 {block}
 exit "$fails"
 """
             return subprocess.run(["bash", "-c", guest], capture_output=True, text=True)
 
     def test_a_pull_request_accepts_the_checkouts_fix_of_the_installed_contract(self):
-        r = self.run_contract("TUNAOS_BRANDING_FAIL", "TUNAOS_BRANDING_OK", "optional")
+        r = self.run_contract("TUNAOS_BRANDING_FAIL", "TUNAOS_BRANDING_OK")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("ok: TUNAOS_BRANDING_OK", r.stdout)
         self.assertIn("| TUNAOS_BRANDING_FAIL", r.stdout)
 
     def test_a_contract_that_fails_in_both_copies_fails(self):
-        r = self.run_contract("TUNAOS_BRANDING_FAIL old", "TUNAOS_BRANDING_FAIL new", "optional")
+        r = self.run_contract("TUNAOS_BRANDING_FAIL old", "TUNAOS_BRANDING_FAIL new")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FAIL: TUNAOS_BRANDING_FAIL old", r.stdout)
 
-    def test_a_required_proof_judges_only_the_installed_contract(self):
-        r = self.run_contract("TUNAOS_BRANDING_FAIL", "TUNAOS_BRANDING_OK", "required")
+    def test_without_a_checkout_copy_only_the_installed_contract_counts(self):
+        r = self.run_contract("TUNAOS_BRANDING_FAIL", "TUNAOS_BRANDING_OK", pr_checker=False)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
     def test_only_the_boot_contract_runs_as_root(self):

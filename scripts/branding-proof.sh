@@ -62,8 +62,11 @@ fi
 PR_CHECKER=
 if [ "${OHIO_BRANDING_PROOF:-required}" = optional ]; then
     PR_CHECKER=/tmp/ohio-pr-verify-sibling-branding
-    "${SSH[@]}" "cat >$PR_CHECKER" \
-        <"$(dirname "$0")/../files/branding/generated/rootfs/usr/libexec/tunaos/verify-sibling-branding"
+    if ! "${SSH[@]}" "cat >$PR_CHECKER" \
+        <"$(dirname "$0")/../files/branding/generated/rootfs/usr/libexec/tunaos/verify-sibling-branding"; then
+        echo "::warning::could not copy this checkout's verify-sibling-branding; only the installed one counts"
+        PR_CHECKER=
+    fi
 fi
 
 # The checks run on the guest, as the session's user, so they read the same
