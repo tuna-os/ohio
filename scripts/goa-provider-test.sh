@@ -10,14 +10,14 @@
 # bring a fake helper (and need python3), of the account group's logic, and of
 # goa-daemon's Nextcloud and Group handling against a fake server. The OAuth
 # mail, iCloud and Tuta providers are off in the image; they are on here, for
-# their goa-daemon tests. Only the source download needs the network; set
-# GOA_TARBALL to use a local copy.
+# their goa-daemon tests and for the test of the Tuta dialog. Only the source
+# download needs the network; set GOA_TARBALL to use a local copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
 # librest, libsecret, libsoup 3 and libxml2. The goa-daemon test also needs
-# dbus-run-session, gdbus and gnome-keyring-daemon; without them it is
-# skipped, which is an error in CI.
+# dbus-run-session, gdbus and gnome-keyring-daemon, and the dialog test
+# xvfb-run too; without them they are skipped, which is an error in CI.
 #
 #   just test-goa-providers
 set -euo pipefail
@@ -86,10 +86,10 @@ meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth
     -Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"
 meson compile -C "$work/build"
 # A name that matches no test fails, so none can vanish unnoticed.
-meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon account-group nextcloud-remove
+meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group nextcloud-remove
 
 # Meson counts a skipped test as a success.
 if grep -q '"result": "SKIP"' "$work/build/meson-logs/testlog.json"; then
-    echo "a test was skipped: install dbus-run-session, gdbus and gnome-keyring-daemon" >&2
+    echo "a test was skipped: install dbus-run-session, gdbus, gnome-keyring-daemon and xvfb-run" >&2
     [ -z "${CI:-}" ] || exit 1
 fi

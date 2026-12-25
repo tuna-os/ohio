@@ -438,7 +438,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon account-group nextcloud-remove$")
+        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group nextcloud-remove$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
         self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true \\$')
@@ -450,7 +450,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         self.assertIn("run: scripts/goa-provider-test.sh\n", workflow)
         job = workflow.split("\n  goa-providers:\n")[1]
-        for package in ("dbus-daemon", "gnome-keyring", "libglib2.0-bin"):
+        for package in ("dbus-daemon", "gnome-keyring", "libglib2.0-bin", "xauth", "xvfb"):
             self.assertRegex(job, rf"\s{re.escape(package)}\s")
         self.assertIn(
             "patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst"

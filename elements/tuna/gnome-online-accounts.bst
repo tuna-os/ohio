@@ -94,9 +94,9 @@
 # - 0023 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
 #   the meson option tuta. The option is off by default and stays off here,
 #   and there is no tuta-helper in the image; `just test-goa-providers` turns
-#   it on for its goa-daemon test, with a fake helper. Offering the unofficial
-#   SDK is a maintainer's decision, after a security review. It needs 0003
-#   and 0018. Ohio's own until it lands in the fork, as 0010.
+#   it on for its goa-daemon and dialog tests, with a fake helper. Offering
+#   the unofficial SDK is a maintainer's decision, after a security review.
+#   It needs 0003 and 0018. Ohio's own until it lands in the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
