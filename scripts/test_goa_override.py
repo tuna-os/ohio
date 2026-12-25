@@ -436,6 +436,28 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn('--sysconfdir="$work/etc"', script)
         self.assertIn("\n+    is_parallel: false,\n", patch)
 
+    def test_discovery_names_tuta_only_when_it_is_built(self) -> None:
+        # Tuta's mail domains (#399). Without the provider, discovery must
+        # not name it.
+        patch = next(PATCHES.glob("0024-*.patch")).read_text()
+        self.assertRegex(patch, r"(?m)^\+#ifdef GOA_TUTA_ENABLED\n\+  if \(is_tuta \(discovery->domain\)\)$")
+        self.assertIn(
+            '+  const char *tuta[] = { "tuta.com", "tutanota.com", "tutanota.de",'
+            ' "tutamail.com", "tuta.io", "keemail.me", NULL };\n',
+            patch,
+        )
+        # The account group plans that provider, with no mail server but Tuta's own.
+        self.assertIn("+  else if (g_strcmp0 (discovery->provider, GOA_TUTA_NAME) == 0)\n", patch)
+        self.assertEqual(re.findall(r'(?m)^\+ +add_host \(hosts, "([^"]+)"\);$', patch), ["app.tuta.com"])
+        self.assertIn('+  g_test_add_func ("/account-group/plan-tuta", test_plan_tuta);\n', patch)
+        self.assertIn("# - 0024 ", ELEMENT.read_text())
+        # The test build has the provider; the tests run without it too.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn('meson compile -C "$work/image" test-discovery test-account-group\n', script)
+        self.assertIn(
+            'meson test -C "$work/image" --no-rebuild --print-errorlogs discovery account-group\n', script
+        )
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group nextcloud-remove$")

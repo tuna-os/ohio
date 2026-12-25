@@ -97,6 +97,11 @@
 #   it on for its goa-daemon and dialog tests, with a fake helper. Offering
 #   the unofficial SDK is a maintainer's decision, after a security review.
 #   It needs 0003 and 0018. Ohio's own until it lands in the fork, as 0010.
+# - 0024 makes 0012's library name the Tuta provider ("tuta") for Tuta's own
+#   mail domains, and only in a build that has 0023's provider (#399), and
+#   0021's account group plan that provider in place of the OAuth mail one.
+#   It needs 0012, 0021, 0022 and 0023, and goes into the fork with them.
+#   Nothing calls it yet.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
