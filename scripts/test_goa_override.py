@@ -235,6 +235,12 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"(?m)^  goa_icloud:\n    type: bool\n    description: .*not for published images.*\n"
             r"    default: false$",
         )
+        # A merge can leave an option's text inside the (?): list below, where
+        # BuildStream refuses to load the project.
+        options = project.split("\noptions:\n")[1]
+        options = re.split(r"(?m)^(?=[^ #\n])", options)[0]
+        for name in ("goa_mail_oauth", "goa_icloud"):
+            self.assertIn(f"\n  {name}:\n", options)
         # Neither CI nor a recipe sets either.
         callers = [ROOT / "Justfile", ROOT / "iso.justfile"]
         callers += [path for path in (ROOT / ".github").rglob("*") if path.is_file()]
