@@ -226,13 +226,24 @@ jobs:
         # extension is enabled by Ohio's defaults and running, and Valent
         # starts on the session bus with its device model.
         id: valent
-        if: steps.plain_test.outcome == 'success'
+        # Also after a failed plain test (a desktop or branding proof), so the
+        # run still collects Valent's coredump (#391). The proof prints it only
+        # when Valent drops a call.
+        if: ${{ !cancelled() && (steps.plain_test.outcome == 'success' || steps.plain_test.outcome == 'failure') }}
         env:
+          PLAIN_OUTCOME: ${{ steps.plain_test.outcome }}
           # A pull request installs the committed payload_ref (:testing),
           # which carries org.tunaos.valent only once the PR that adds it has
           # merged; every other run requires it.
           OHIO_VALENT_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}
-        run: bash scripts/valent-proof.sh 2223 ohiotest ohiotest
+        run: |
+          SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
+          # A failed plain test may have left no installed system to ask.
+          if [ "$PLAIN_OUTCOME" = failure ] && ! sshpass -p ohiotest ssh "${SSH_OPTS[@]}" -p 2223 ohiotest@127.0.0.1 true; then
+            echo "::warning::Valent proof skipped: the installed system is unreachable"
+            exit 0
+          fi
+          bash scripts/valent-proof.sh 2223 ohiotest ohiotest
 
       - name: Convert and publish screenshot
         if: always()

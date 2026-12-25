@@ -7,6 +7,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -298,6 +299,38 @@ class ValentProof(unittest.TestCase):
         step = text.split("id: valent\n", 1)[1].split("\n      - name:", 1)[0]
         self.assertNotIn("continue-on-error: true", step)
         self.assertIn("OHIO_VALENT_PROOF:", step)
+        # A failed desktop proof must not hide the Valent diagnostics (#391).
+        self.assertIn("if: ${{ !cancelled() && (steps.plain_test.outcome == 'success' "
+                      "|| steps.plain_test.outcome == 'failure') }}\n", step)
+        self.assertIn("PLAIN_OUTCOME: ${{ steps.plain_test.outcome }}\n", step)
+
+    def test_plain_install_workflow_valent_skips_only_an_unreachable_failed_install(self):
+        step = PLAIN_WORKFLOW.read_text().split("id: valent\n", 1)[1].split("\n      - name:", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        for outcome, reachable, proof_runs in (
+                ("failure", False, False), ("failure", True, True),
+                ("success", False, True), ("success", True, True)):
+            with self.subTest(outcome=outcome, reachable=reachable), \
+                    tempfile.TemporaryDirectory() as d:
+                bindir = pathlib.Path(d)
+                for name, body in (("sshpass", f"exit {0 if reachable else 255}"),
+                                   ("bash", 'echo "proof $*"; exit 7')):
+                    p = bindir / name
+                    p.write_text(f"#!/bin/sh\n{body}\n")
+                    p.chmod(0o755)
+                r = subprocess.run(
+                    ["/usr/bin/bash", "-eo", "pipefail", "-c", script],
+                    capture_output=True, text=True, timeout=60,
+                    env=dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
+                             PLAIN_OUTCOME=outcome))
+                if proof_runs:
+                    # The proof's own exit status fails the step.
+                    self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+                    self.assertIn("proof scripts/valent-proof.sh 2223 ohiotest ohiotest", r.stdout)
+                else:
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn("::warning::Valent proof skipped", r.stdout)
+                    self.assertNotIn("proof scripts/", r.stdout)
 
 
 if __name__ == "__main__":
