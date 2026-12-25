@@ -411,6 +411,21 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         options = "\n".join(line for line in element.splitlines() if not line.startswith("#"))
         self.assertNotIn("tuta", options)
 
+    def test_apps_use_tuta_mail_only_in_a_build_with_the_provider(self) -> None:
+        patch = next(PATCHES.glob("0026-*.patch")).read_text()
+        self.assertIn(
+            "+if enable_tuta\n+  dbus_ifaces += files('tuta-dbus-interfaces.xml')\n+endif\n", patch
+        )
+        # The session and the sign-in are goa-daemon's alone.
+        ops = patch.split("+static const char * const mail_ops[] = {\n")[1].split("+  NULL\n")[0]
+        ops = set(re.findall(r'"(\w+)"', ops))
+        self.assertIn("send", ops)
+        self.assertFalse(ops & {"login", "cancel_sign_in", "revoke", "serve", "watch", "contact_passwords"})
+        self.assertIn("# - 0026 ", ELEMENT.read_text())
+        # The tests with the provider on include the sandboxed callers'.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn(" caller-filter\n", script)
+
     def test_nothing_at_run_time_chooses_the_tuta_helper(self) -> None:
         # It gets the password.
         patch = next(PATCHES.glob("0023-*.patch")).read_text()
@@ -469,7 +484,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group account-preset preset-dialog nextcloud-remove$")
+        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon tuta-dialog account-group account-preset preset-dialog nextcloud-remove caller-filter$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
         self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true \\$')
