@@ -222,6 +222,12 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"(?m)^  goa_icloud:\n    type: bool\n    description: .*not for published images.*\n"
             r"    default: false$",
         )
+        # A merge can leave an option's text inside the (?): list below, where
+        # BuildStream refuses to load the project.
+        options = project.split("\noptions:\n")[1]
+        options = re.split(r"(?m)^(?=[^ #\n])", options)[0]
+        for name in ("goa_mail_oauth", "goa_icloud"):
+            self.assertIn(f"\n  {name}:\n", options)
         # Neither CI nor a recipe sets either.
         callers = [ROOT / "Justfile", ROOT / "iso.justfile"]
         callers += [path for path in (ROOT / ".github").rglob("*") if path.is_file()]
@@ -229,6 +235,14 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         for path in callers:
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
             self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
+
+    def test_the_build_options_are_declared_under_options(self) -> None:
+        # A merge once moved an option below the top-level condition, and
+        # BuildStream then refused to load the project.
+        project = (ROOT / "project.conf").read_text()
+        options = re.split(r"(?m)^(?=[^\s#])", project.split("\noptions:\n")[1])[0]
+        for name in ("goa_mail_oauth", "goa_icloud", "aurora"):
+            self.assertIn(f"\n  {name}:\n", options)
 
     def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
         """Runs the lines of a test script that read the meson options."""
@@ -392,13 +406,13 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         tests = "address-plan account-group-daemon address-dialog"
         self.assertIn(f'run_tests "$work/image" discovery {tests}\n', script)
-        self.assertIn(f" tuta-helper {tests}\n", script)
+        self.assertIn(f" tuta-helper {tests} ", script)
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertIn(
             'run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \\\n'
-            "    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog\n", script)
+            "    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \\\n    nextcloud-remove\n", script)
         self.assertNotIn("icloud-daemon", script.split('run_tests "$work/image"')[1].split("\n")[0])
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)

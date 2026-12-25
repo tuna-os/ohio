@@ -95,4 +95,5 @@ run_tests "$work/image" discovery address-plan account-group-daemon address-dial
 meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true
 meson compile -C "$work/build"
 run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \
-    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog
+    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \
+    nextcloud-remove

@@ -109,6 +109,10 @@ Account has been checked. The project option `goa_icloud` turns it on.
 **Never publish or push an image built with it.** No workflow or recipe sets the
 option.
 
+The provider uses an app-specific password, not Apple's own sign-in for mail
+apps. [Apple](https://support.apple.com/en-us/121539) describes authorization
+for supported apps and app-specific passwords otherwise.
+
 ```bash
 export BUILD_IMAGE_TAG=goa-icloud           # keeps it apart from ohio:latest
 BST_FLAGS="-o goa_icloud true" just build default

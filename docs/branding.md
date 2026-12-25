@@ -109,9 +109,12 @@ resolve to the same app.
   Blueshell. `scripts/desktop-fastfetch-proof.sh` then waits up to 10
   minutes for the first-boot preinstall of Blueshell, opens it through
   `xdg-terminal-exec`, reads fastfetch back by OCR and checks that the
-  `org.tunaos.blueshell` Flatpak is running. The run uploads `desktop-wallpaper.png`,
-  `desktop-fastfetch.png` and `branding-proof.log` as the
-  `plain-e2e-desktop-<channel>` artifact.
+  `org.tunaos.blueshell` Flatpak is running. Automatic login leaves the login
+  keyring locked, so it types the test password into a keyring prompt that
+  covers the terminal. The run uploads `desktop-wallpaper.png`,
+  `desktop-fastfetch.png`, `branding-proof.log` and, after a failed terminal
+  proof, `desktop-session-state.log` as the `plain-e2e-desktop-<channel>`
+  artifact.
 - [test-luks-install](../.github/workflows/test-luks-install.yml) requires
   the installed boot to have `splash` and the passphrase prompt to be
   Plymouth's graphical splash with Ohio's watermark (`luks-unlock.py
