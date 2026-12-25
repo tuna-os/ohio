@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Fri, 25 Dec 2026 00:00:00 +0000
+Subject: [PATCH] gnome-online-accounts: Map the iCloud provider to webdav
+
+evolution-data-server creates no collection for a GNOME Online Accounts
+provider type it does not know. An account of type "icloud", the provider
+TunaOS carries (tuna-os/ohio#396), would get no mail account, calendar or
+address book.
+
+Map the type to the "webdav" collection backend, which adds the CalDAV and
+CardDAV children found at the URIs of GOA's Calendar and Contacts
+interfaces, next to the mail sources from GOA's Mail interface.
+
+Upstream-Status: Inappropriate [the provider is carried only in TunaOS]
+Exit: Drop when TunaOS stops carrying the provider, or upstream maps it
+
+Assisted-by: Claude Code
+---
+ src/modules/gnome-online-accounts/module-gnome-online-accounts.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+index 0cf3b2c..ea05862 100644
+--- a/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
++++ b/src/modules/gnome-online-accounts/module-gnome-online-accounts.c
+@@ -148,6 +148,10 @@ gnome_online_accounts_get_backend_name (const gchar *goa_provider_type)
+ 	if (g_str_equal (goa_provider_type, "mail_oauth"))
+ 		eds_backend_name = "webdav";
+ 
++	/* One sign-in for mail, and CalDAV and CardDAV at iCloud's addresses. */
++	if (g_str_equal (goa_provider_type, "icloud"))
++		eds_backend_name = "webdav";
++
+ 	if (g_str_equal (goa_provider_type, "owncloud"))
+ 		eds_backend_name = "webdav";
+ 

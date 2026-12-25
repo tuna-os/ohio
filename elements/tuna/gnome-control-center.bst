@@ -34,8 +34,8 @@
 # - 0006 names Online Accounts' "Add by Address" and lists it first, names the
 #   Matrix and OAuth mail providers, and shows "Part of alice@example.org" on
 #   the accounts that were added together (tuna-os/ohio#360). It needs patch
-#   0019 of tuna/gnome-online-accounts.bst for the group. The question whether
-#   to remove one account or all is in that element's 0021: the dialog is
+#   0022 of tuna/gnome-online-accounts.bst for the group. The question whether
+#   to remove one account or all is in that element's 0024: the dialog is
 #   GOA's. Carried for as long as those providers are.
 #
 # Keep the source and dependencies in step with upstream's element; when

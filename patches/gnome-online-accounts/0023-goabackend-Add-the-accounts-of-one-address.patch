@@ -11,8 +11,11 @@ that has a group, only the services that are missing are offered.
 
 - A member that fails to sign in is not created, and is offered again.
 - Where discovery names no Nextcloud, its address can be typed.
-- routes[] in goaaddressplan.c maps address domains and mail server
-  domains to the Google and Microsoft 365 providers.
+- goadiscovery.c names the provider that hosts an address. One table there
+  now has the domains and mail servers of Google and of Microsoft 365, and
+  iCloud's domains where the iCloud provider is built. It takes the place
+  of the check for Microsoft alone. An address at a provider's own domain
+  goes to that provider without a look-up.
 - Without the OAuth mail provider, mail is offered with a password. That
   is turned off until the person chooses it, and says why. An OAuth
   sign-in that fails never turns into a password.
@@ -27,14 +30,17 @@ Assisted-by: Claude Code
  meson.build                             |   3 +
  src/daemon/goadaemon.c                  |   7 +
  src/daemon/test-account-group-daemon.py |   9 +-
- src/goabackend/goaaddressplan.c         | 573 +++++++++++++++++++
- src/goabackend/goaaddressplan.h         | 104 ++++
+ src/goabackend/goaaddressplan.c         | 498 +++++++++++++++++
+ src/goabackend/goaaddressplan.h         |  86 +++
  src/goabackend/goaaddressprovider.c     | 695 ++++++++++++++++++++++++
  src/goabackend/goaaddressprovider.h     |  26 +
+ src/goabackend/goadiscovery.c           |  89 ++-
+ src/goabackend/goadiscovery.h           |  13 +-
  src/goabackend/goaprovider.c            |   5 +-
  src/goabackend/meson.build              |  14 +
- src/goabackend/test-address-plan.c      | 514 ++++++++++++++++++
- 10 files changed, 1947 insertions(+), 3 deletions(-)
+ src/goabackend/test-address-plan.c      | 380 +++++++++++++
+ src/goabackend/test-discovery.c         |  91 ++++
+ 13 files changed, 1885 insertions(+), 31 deletions(-)
  create mode 100644 src/goabackend/goaaddressplan.c
  create mode 100644 src/goabackend/goaaddressplan.h
  create mode 100644 src/goabackend/goaaddressprovider.c
@@ -42,12 +48,12 @@ Assisted-by: Claude Code
  create mode 100644 src/goabackend/test-address-plan.c
 
 diff --git a/meson.build b/meson.build
-index 316f9b6..e06ba3c 100644
+index 18869e8..e47b553 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -219,6 +219,9 @@ config_h.set_quoted('GOA_MAIL_OAUTH_NAME', 'mail_oauth')
- enable_mail_oauth = get_option('mail_oauth')
- config_h.set('GOA_MAIL_OAUTH_ENABLED', enable_mail_oauth)
+@@ -224,6 +224,9 @@ config_h.set_quoted('GOA_ICLOUD_NAME', 'icloud')
+ enable_icloud = get_option('icloud')
+ config_h.set('GOA_ICLOUD_ENABLED', enable_icloud)
  
 +# Accounts by address (TunaOS addition). It adds accounts of the others.
 +config_h.set_quoted('GOA_ADDRESS_GROUP_NAME', 'address_group')
@@ -102,10 +108,10 @@ index e4ae128..d7cc933 100644
          for account in accounts.values():
 diff --git a/src/goabackend/goaaddressplan.c b/src/goabackend/goaaddressplan.c
 new file mode 100644
-index 0000000..8b8149e
+index 0000000..848e325
 --- /dev/null
 +++ b/src/goabackend/goaaddressplan.c
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,498 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -131,24 +137,7 @@ index 0000000..8b8149e
 +#include "goaprovider-priv.h"
 +
 +/* ---------------------------------------------------------------------------------------------------- */
-+/* Addresses with a provider of their own */
-+
-+/* To send another service's addresses to its provider, add its domains here
-+ * and the provider to services[] below.
-+ */
-+static const GoaAddressRoute routes[] = {
-+  /* address domain   mail server domain         provider */
-+  { "gmail.com",      NULL,                      GOA_GOOGLE_NAME },
-+  { "googlemail.com", NULL,                      GOA_GOOGLE_NAME },
-+  { NULL,             "google.com",              GOA_GOOGLE_NAME },
-+  { NULL,             "googlemail.com",          GOA_GOOGLE_NAME },
-+  { "outlook.com",    NULL,                      GOA_MS_GRAPH_NAME },
-+  { "hotmail.com",    NULL,                      GOA_MS_GRAPH_NAME },
-+  { "live.com",       NULL,                      GOA_MS_GRAPH_NAME },
-+  { "msn.com",        NULL,                      GOA_MS_GRAPH_NAME },
-+  { NULL,             "protection.outlook.com",  GOA_MS_GRAPH_NAME },
-+  { NULL,             "mx.microsoft",            GOA_MS_GRAPH_NAME },
-+};
++/* The providers that goadiscovery.c names for the addresses they host */
 +
 +static const struct
 +{
@@ -159,6 +148,8 @@ index 0000000..8b8149e
 +} services[] = {
 +  { GOA_GOOGLE_NAME, "Google", N_("Email, calendar and contacts"), "accounts.google.com" },
 +  { GOA_MS_GRAPH_NAME, "Microsoft 365", N_("Email, calendar, contacts and files"), "login.microsoftonline.com" },
++  { GOA_ICLOUD_NAME, "iCloud", N_("Email, calendar and contacts"),
++    "caldav.icloud.com contacts.icloud.com imap.mail.me.com smtp.mail.me.com" },
 +};
 +
 +/* Lower case, ASCII, and without the dot of the DNS root. */
@@ -184,67 +175,6 @@ index 0000000..8b8149e
 +  return at != NULL && at != address ? normalize_domain (at + 1) : NULL;
 +}
 +
-+const GoaAddressRoute *
-+goa_address_route_for_domain (const char *domain)
-+{
-+  g_autofree char *normalized = normalize_domain (domain);
-+
-+  for (gsize i = 0; normalized != NULL && i < G_N_ELEMENTS (routes); i++)
-+    if (g_strcmp0 (routes[i].address_domain, normalized) == 0)
-+      return &routes[i];
-+  return NULL;
-+}
-+
-+const GoaAddressRoute *
-+goa_address_route_for_mail_server (const char *host)
-+{
-+  g_autofree char *normalized = normalize_domain (host);
-+
-+  for (gsize i = 0; normalized != NULL && i < G_N_ELEMENTS (routes); i++)
-+    {
-+      const char *domain = routes[i].mail_server_domain;
-+      gsize len = strlen (normalized);
-+
-+      if (domain == NULL || !g_str_has_suffix (normalized, domain))
-+        continue;
-+      if (len == strlen (domain) || normalized[len - strlen (domain) - 1] == '.')
-+        return &routes[i];
-+    }
-+  return NULL;
-+}
-+
-+/* The mail server that is asked first decides. */
-+const GoaAddressRoute *
-+goa_address_route_lookup (GResolver    *resolver,
-+                          const char   *domain,
-+                          GCancellable *cancellable)
-+{
-+  g_autofree char *name = normalize_domain (domain);
-+  g_autofree char *host = NULL;
-+  GList *records;
-+  guint best = G_MAXUINT;
-+
-+  if (name == NULL)
-+    return NULL;
-+
-+  records = g_resolver_lookup_records (resolver, name, G_RESOLVER_RECORD_MX, cancellable, NULL);
-+  for (GList *l = records; l != NULL; l = l->next)
-+    {
-+      guint16 preference;
-+      const char *exchange;
-+
-+      g_variant_get (l->data, "(q&s)", &preference, &exchange);
-+      if (preference < best)
-+        {
-+          best = preference;
-+          g_set_str (&host, exchange);
-+        }
-+    }
-+  g_list_free_full (records, (GDestroyNotify) g_variant_unref);
-+
-+  return goa_address_route_for_mail_server (host);
-+}
-+
 +/* ---------------------------------------------------------------------------------------------------- */
 +
 +GoaAddressKind
@@ -260,6 +190,7 @@ index 0000000..8b8149e
 +    { GOA_IMAP_SMTP_NAME, GOA_ADDRESS_KIND_MAIL },
 +    { GOA_GOOGLE_NAME, GOA_ADDRESS_KIND_MAIL },
 +    { GOA_MS_GRAPH_NAME, GOA_ADDRESS_KIND_MAIL },
++    { GOA_ICLOUD_NAME, GOA_ADDRESS_KIND_MAIL },
 +    { GOA_OWNCLOUD_NAME, GOA_ADDRESS_KIND_NEXTCLOUD },
 +  };
 +
@@ -350,12 +281,12 @@ index 0000000..8b8149e
 +}
 +
 +static GoaAddressService *
-+plan_route (const char            *address,
-+            const GoaAddressRoute *route)
++plan_hosted (const char *address,
++             const char *provider_type)
 +{
 +  for (gsize i = 0; i < G_N_ELEMENTS (services); i++)
 +    {
-+      if (g_str_equal (services[i].provider_type, route->provider_type))
++      if (g_str_equal (services[i].provider_type, provider_type))
 +        {
 +          g_autoptr(GPtrArray) hosts = g_ptr_array_new_with_free_func (g_free);
 +          g_auto(GStrv) names = g_strsplit (services[i].hosts, " ", -1);
@@ -533,11 +464,11 @@ index 0000000..8b8149e
 +static void
 +plan_errors (GPtrArray          *plan,
 +             const GoaDiscovery *discovery,
-+             gboolean            has_route)
++             gboolean            is_hosted)
 +{
 +  const struct { gboolean found; GoaAddressKind kind; const char *title; GoaDiscoveryService service; } wanted[] = {
 +    { discovery->matrix != NULL, GOA_ADDRESS_KIND_CHAT, _("Chat (Matrix)"), GOA_DISCOVERY_SERVICE_MATRIX },
-+    { discovery->mail != NULL || has_route, GOA_ADDRESS_KIND_MAIL, _("Mail"), GOA_DISCOVERY_SERVICE_MAIL },
++    { discovery->mail != NULL || is_hosted, GOA_ADDRESS_KIND_MAIL, _("Mail"), GOA_DISCOVERY_SERVICE_MAIL },
 +  };
 +
 +  for (gsize i = 0; i < G_N_ELEMENTS (wanted); i++)
@@ -555,7 +486,7 @@ index 0000000..8b8149e
 +
 +GPtrArray *
 +goa_address_plan (const char            *address,
-+                  const GoaAddressRoute *route,
++                  const char            *hosted_by,
 +                  const GoaDiscovery    *discovery,
 +                  GoaAddressHasProvider  has_provider,
 +                  gpointer               user_data)
@@ -563,14 +494,14 @@ index 0000000..8b8149e
 +  GPtrArray *plan = g_ptr_array_new_with_free_func ((GDestroyNotify) goa_address_service_free);
 +
 +  /* An administrator can switch a provider off in goa.conf. */
-+  if (route != NULL && !has_provider (route->provider_type, user_data))
-+    route = NULL;
++  if (hosted_by != NULL && !has_provider (hosted_by, user_data))
++    hosted_by = NULL;
 +
 +  if (discovery != NULL && discovery->matrix != NULL)
 +    g_ptr_array_add (plan, plan_matrix (discovery, has_provider (GOA_MATRIX_NAME, user_data)));
 +
-+  if (route != NULL)
-+    g_ptr_array_add (plan, plan_route (address, route));
++  if (hosted_by != NULL)
++    g_ptr_array_add (plan, plan_hosted (address, hosted_by));
 +  else if (discovery != NULL && discovery->mail != NULL)
 +    g_ptr_array_add (plan, plan_mail (discovery, has_provider, user_data));
 +  else if (discovery != NULL && (discovery->calendar != NULL || discovery->contacts != NULL))
@@ -586,7 +517,7 @@ index 0000000..8b8149e
 +    }
 +
 +  if (discovery != NULL)
-+    plan_errors (plan, discovery, route != NULL);
++    plan_errors (plan, discovery, hosted_by != NULL);
 +  return plan;
 +}
 +
@@ -681,10 +612,10 @@ index 0000000..8b8149e
 +}
 diff --git a/src/goabackend/goaaddressplan.h b/src/goabackend/goaaddressplan.h
 new file mode 100644
-index 0000000..b74e34b
+index 0000000..58d06e0
 --- /dev/null
 +++ b/src/goabackend/goaaddressplan.h
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,86 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -705,25 +636,6 @@ index 0000000..b74e34b
 +#include "goadiscovery.h"
 +
 +G_BEGIN_DECLS
-+
-+/* The addresses that a provider of its own signs in: a row of the table in
-+ * goaaddressplan.c.
-+ */
-+typedef struct
-+{
-+  const char *address_domain;      /* nullable; the whole domain of the address */
-+  const char *mail_server_domain;  /* nullable; the MX host is this or under it */
-+  const char *provider_type;
-+} GoaAddressRoute;
-+
-+const GoaAddressRoute *goa_address_route_for_domain      (const char *domain);
-+
-+const GoaAddressRoute *goa_address_route_for_mail_server (const char *host);
-+
-+/* Blocks. NULL for a domain without such a mail server, and when DNS fails. */
-+const GoaAddressRoute *goa_address_route_lookup          (GResolver    *resolver,
-+                                                          const char   *domain,
-+                                                          GCancellable *cancellable);
 +
 +/* The ASCII domain of @address, in lower case, or NULL. */
 +char                  *goa_address_dup_domain            (const char *address);
@@ -759,10 +671,11 @@ index 0000000..b74e34b
 +                                                          gpointer    user_data);
 +
 +/* The services to offer for an address: an array of GoaAddressService.
-+ * @discovery is NULL if @route has the whole domain.
++ * @hosted_by is the type of the provider that hosts it, or NULL. @discovery is
++ * NULL if that provider has the whole domain.
 + */
 +GPtrArray             *goa_address_plan                  (const char            *address,
-+                                                          const GoaAddressRoute *route,
++                                                          const char            *hosted_by,
 +                                                          const GoaDiscovery    *discovery,
 +                                                          GoaAddressHasProvider  has_provider,
 +                                                          gpointer               user_data);
@@ -791,7 +704,7 @@ index 0000000..b74e34b
 +#endif /* __GOA_ADDRESS_PLAN_H__ */
 diff --git a/src/goabackend/goaaddressprovider.c b/src/goabackend/goaaddressprovider.c
 new file mode 100644
-index 0000000..5a76e34
+index 0000000..1e94fca
 --- /dev/null
 +++ b/src/goabackend/goaaddressprovider.c
 @@ -0,0 +1,695 @@
@@ -971,8 +884,8 @@ index 0000000..5a76e34
 +typedef struct
 +{
 +  char *address;
-+  const GoaAddressRoute *route;     /* nullable */
-+  GoaDiscovery *discovery;          /* NULL: the route has the whole domain */
++  const char *hosted_by;            /* nullable, static: a provider's type */
++  GoaDiscovery *discovery;          /* NULL: that provider has the whole domain */
 +} Lookup;
 +
 +static void
@@ -997,8 +910,8 @@ index 0000000..5a76e34
 +  GError *error = NULL;
 +
 +  lookup->address = g_strdup (task_data);
-+  lookup->route = goa_address_route_for_domain (domain);
-+  if (lookup->route == NULL)
++  lookup->hosted_by = goa_discovery_provider_for_domain (domain);
++  if (lookup->hosted_by == NULL)
 +    {
 +      g_autoptr(SoupSession) session = goa_discovery_session_new ();
 +      g_autoptr(GResolver) resolver = g_resolver_get_default ();
@@ -1009,7 +922,7 @@ index 0000000..5a76e34
 +          g_task_return_error (task, error);
 +          return;
 +        }
-+      lookup->route = goa_address_route_lookup (resolver, lookup->discovery->domain, cancellable);
++      lookup->hosted_by = lookup->discovery->provider;
 +    }
 +
 +  g_task_return_pointer (task, g_steal_pointer (&lookup), (GDestroyNotify) lookup_free);
@@ -1115,7 +1028,7 @@ index 0000000..5a76e34
 +{
 +  g_autolist(GoaObject) accounts = goa_client_get_accounts (data->client);
 +  const char *address = lookup->discovery != NULL ? lookup->discovery->address : lookup->address;
-+  g_autoptr(GPtrArray) plan = goa_address_plan (address, lookup->route, lookup->discovery, has_provider, NULL);
++  g_autoptr(GPtrArray) plan = goa_address_plan (address, lookup->hosted_by, lookup->discovery, has_provider, NULL);
 +  g_autofree char *group_id = NULL;
 +  g_autofree char *group_address = NULL;
 +  GoaAddressKnown known;
@@ -1522,8 +1435,163 @@ index 0000000..a41a536
 +G_END_DECLS
 +
 +#endif /* __GOA_ADDRESS_PROVIDER_H__ */
+diff --git a/src/goabackend/goadiscovery.c b/src/goabackend/goadiscovery.c
+index b134113..25f9d3e 100644
+--- a/src/goabackend/goadiscovery.c
++++ b/src/goabackend/goadiscovery.c
+@@ -1100,24 +1100,73 @@ discover_srv (GoaDiscovery *discovery,
+ }
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+-/* Microsoft */
++/* The provider that hosts an address */
+ 
+-/* Whether Microsoft hosts the mail of @domain: one of its own consumer
+- * domains, or a company's whose preferred MX host is Exchange Online's.
++/* To send another service's addresses to its provider, add its domains here
++ * and the provider to services[] in goaaddressplan.c.
+  */
+-static gboolean
+-is_microsoft (GResolver    *resolver,
+-              const char   *domain,
+-              GCancellable *cancellable)
++static const struct
++{
++  const char *address_domain;      /* nullable; the whole domain of the address */
++  const char *mail_server_domain;  /* nullable; the MX host is this or under it */
++  const char *provider;
++} hosted[] = {
++  { "gmail.com",      NULL,                          GOA_GOOGLE_NAME },
++  { "googlemail.com", NULL,                          GOA_GOOGLE_NAME },
++  { NULL,             "google.com",                  GOA_GOOGLE_NAME },
++  { NULL,             "googlemail.com",              GOA_GOOGLE_NAME },
++  { "outlook.com",    NULL,                          GOA_MS_GRAPH_NAME },
++  { "hotmail.com",    NULL,                          GOA_MS_GRAPH_NAME },
++  { "live.com",       NULL,                          GOA_MS_GRAPH_NAME },
++  { "msn.com",        NULL,                          GOA_MS_GRAPH_NAME },
++  { NULL,             "mail.protection.outlook.com", GOA_MS_GRAPH_NAME },  /* companies */
++  { NULL,             "olc.protection.outlook.com",  GOA_MS_GRAPH_NAME },  /* hotmail.co.uk and others */
++  { NULL,             "mx.microsoft",                GOA_MS_GRAPH_NAME },  /* companies, with DNSSEC */
++#ifdef GOA_ICLOUD_ENABLED
++  /* Not a domain of one's own there: the provider takes only these. */
++  { "icloud.com",     NULL,                          GOA_ICLOUD_NAME },
++  { "me.com",         NULL,                          GOA_ICLOUD_NAME },
++  { "mac.com",        NULL,                          GOA_ICLOUD_NAME },
++#endif
++};
++
++const char *
++goa_discovery_provider_for_domain (const char *domain)
+ {
+-  const char *personal[] = { "outlook.com", "hotmail.com", "live.com", NULL };
++  g_autofree char *normalized = normalize_host (domain);
++
++  for (gsize i = 0; normalized != NULL && i < G_N_ELEMENTS (hosted); i++)
++    if (g_strcmp0 (hosted[i].address_domain, normalized) == 0)
++      return hosted[i].provider;
++  return NULL;
++}
++
++static const char *
++provider_for_mail_server (const char *exchange)
++{
++  g_autofree char *host = normalize_host (exchange);
++
++  for (gsize i = 0; host != NULL && i < G_N_ELEMENTS (hosted); i++)
++    if (hosted[i].mail_server_domain != NULL && host_is_under (host, hosted[i].mail_server_domain))
++      return hosted[i].provider;
++  return NULL;
++}
++
++/* The provider with an address domain of its own, or the one that runs the
++ * preferred MX host of @domain.
++ */
++static const char *
++find_provider (GResolver    *resolver,
++               const char   *domain,
++               GCancellable *cancellable)
++{
++  const char *found = goa_discovery_provider_for_domain (domain);
+   g_autoptr(GError) error = NULL;
+-  guint16 best = G_MAXUINT16;
+-  gboolean found = FALSE;
++  guint best = G_MAXUINT;
+   GList *records;
+ 
+-  if (g_strv_contains (personal, domain))
+-    return TRUE;
++  if (found != NULL)
++    return found;
+ 
+   records = g_resolver_lookup_records (resolver, domain, G_RESOLVER_RECORD_MX, cancellable, &error);
+   if (error != NULL)
+@@ -1125,20 +1174,13 @@ is_microsoft (GResolver    *resolver,
+ 
+   for (GList *l = records; l != NULL; l = l->next)
+     {
+-      g_autofree char *host = NULL;
+       const char *exchange;
+       guint16 preference;
+-      gboolean microsoft;
+-
+-      g_variant_get (l->data, "(q&s)", &preference, &exchange);
+-      host = normalize_host (exchange);
+-      microsoft = host != NULL && host_is_under (host, "mail.protection.outlook.com");
+ 
+       /* The lowest number is preferred; a backup MX does not count. */
+-      if (preference < best)
+-        found = microsoft;
+-      else if (preference == best)
+-        found = found || microsoft;
++      g_variant_get (l->data, "(q&s)", &preference, &exchange);
++      if (preference < best || (preference == best && found == NULL))
++        found = provider_for_mail_server (exchange);
+       best = MIN (best, preference);
+     }
+   free_records (records);
+@@ -1268,8 +1310,7 @@ goa_discover (SoupSession   *session,
+   note_error (discovery, GOA_DISCOVERY_SERVICE_MATRIX, matrix_error);
+   discover_groupware (discovery, session, resolver, cancellable);
+   discover_nextcloud (discovery, session, cancellable);
+-  if (is_microsoft (resolver, discovery->domain, cancellable))
+-    discovery->provider = GOA_MS_GRAPH_NAME;
++  discovery->provider = find_provider (resolver, discovery->domain, cancellable);
+ 
+   if (g_cancellable_set_error_if_cancelled (cancellable, error))
+     return NULL;
+diff --git a/src/goabackend/goadiscovery.h b/src/goabackend/goadiscovery.h
+index 5c4efa8..6d46125 100644
+--- a/src/goabackend/goadiscovery.h
++++ b/src/goabackend/goadiscovery.h
+@@ -75,10 +75,10 @@ typedef struct
+   char               *address;
+   char               *domain;        /* ASCII, lower case */
+ 
+-  /* The type of the GOA provider that hosts this address, or NULL: only
+-   * Microsoft's "ms_graph" is known. A company's comes from its MX record,
+-   * which is as untrusted as the rest. It only picks the provider, whose
+-   * sign-in server is fixed.
++  /* The type of the GOA provider that hosts this address, or NULL: the table
++   * in goadiscovery.c has them. A company's comes from its MX record, which
++   * is as untrusted as the rest. It only picks the provider, whose sign-in
++   * server is fixed.
+    */
+   const char         *provider;      /* nullable, static */
+ 
+@@ -110,6 +110,11 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaDiscovery, goa_discovery_free)
+ 
+ SoupSession  *goa_discovery_session_new (void);
+ 
++/* The type of the provider that has all addresses of @domain, or NULL. There
++ * is nothing else to discover for those. Does not use the network.
++ */
++const char   *goa_discovery_provider_for_domain (const char *domain);
++
+ /* Blocks: call it from a worker thread. The lookups run one after another,
+  * so give it a cancellable. Returns NULL only for an address that cannot be
+  * looked up (G_IO_ERROR_INVALID_ARGUMENT) and when cancelled.
 diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
-index dccfe66..ac18d69 100644
+index 0fdca24..ebfd704 100644
 --- a/src/goabackend/goaprovider.c
 +++ b/src/goabackend/goaprovider.c
 @@ -30,6 +30,7 @@
@@ -1532,9 +1600,9 @@ index dccfe66..ac18d69 100644
  #include "goamatrixprovider.h"
 +#include "goaaddressprovider.h"
  
- #ifdef GOA_MAIL_OAUTH_ENABLED
- #include "goamailoauthprovider.h"
-@@ -656,9 +657,10 @@ goa_provider_check_confirmed_url (GoaProvider  *self,
+ #ifdef GOA_ICLOUD_ENABLED
+ #include "goaicloudprovider.h"
+@@ -659,9 +660,10 @@ goa_provider_check_confirmed_url (GoaProvider  *self,
            return TRUE;
      }
  
@@ -1546,16 +1614,16 @@ index dccfe66..ac18d69 100644
    return FALSE;
  }
  
-@@ -1298,6 +1300,7 @@ static struct
- #ifdef GOA_MATRIX_ENABLED
-   { GOA_MATRIX_NAME, goa_matrix_provider_get_type },
+@@ -1304,6 +1306,7 @@ static struct
+ #ifdef GOA_ICLOUD_ENABLED
+   { GOA_ICLOUD_NAME, goa_icloud_provider_get_type },
  #endif
 +  { GOA_ADDRESS_GROUP_NAME, goa_address_provider_get_type },
  #ifdef GOA_MAIL_OAUTH_ENABLED
    { GOA_MAIL_OAUTH_NAME, goa_mail_oauth_provider_get_type },
  #endif
 diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
-index a1ae466..58cbc67 100644
+index 35a3cc1..949c643 100644
 --- a/src/goabackend/meson.build
 +++ b/src/goabackend/meson.build
 @@ -1,6 +1,9 @@
@@ -1568,9 +1636,9 @@ index a1ae466..58cbc67 100644
    'goaauthflowbutton.c',
    'goaoauth2provider.c',
    'goabackendinit.c',
-@@ -158,6 +161,17 @@ test_discovery = executable(
+@@ -190,6 +193,17 @@ test('tuta-helper', test_tuta_helper,
+   timeout: 120,
  )
- test('discovery', test_discovery, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
  
 +# Which services an address leads to. GTK is only in the headers.
 +test_address_plan = executable(
@@ -1588,10 +1656,10 @@ index a1ae466..58cbc67 100644
    version: goa_version,
 diff --git a/src/goabackend/test-address-plan.c b/src/goabackend/test-address-plan.c
 new file mode 100644
-index 0000000..e4a3137
+index 0000000..e89d1b8
 --- /dev/null
 +++ b/src/goabackend/test-address-plan.c
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,380 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -1616,64 +1684,6 @@ index 0000000..e4a3137
 +/* ---------------------------------------------------------------------------------------------------- */
 +
 +static void
-+test_routes (void)
-+{
-+  static const struct
-+  {
-+    const char *domain;
-+    const char *provider_type;
-+  } domains[] = {
-+    { "gmail.com", "google" },
-+    { "GMail.COM", "google" },
-+    { "gmail.com.", "google" },
-+    { "googlemail.com", "google" },
-+    { "outlook.com", "ms_graph" },
-+    { "hotmail.com", "ms_graph" },
-+    { "live.com", "ms_graph" },
-+    { "msn.com", "ms_graph" },
-+    /* The whole domain, and never one that only looks like it. */
-+    { "example.org", NULL },
-+    { "mail.gmail.com", NULL },
-+    { "notgmail.com", NULL },
-+    { "gmail.com.example.org", NULL },
-+    { "gmail.co", NULL },
-+    { "gmаil.com", NULL },   /* with a Cyrillic letter */
-+    { "google.com", NULL },  /* a mail server's domain, not an address's */
-+    { "", NULL },
-+    { NULL, NULL },
-+  }, servers[] = {
-+    { "aspmx.l.google.com", "google" },
-+    { "ASPMX.L.GOOGLE.COM.", "google" },
-+    { "smtp.google.com", "google" },
-+    { "aspmx2.googlemail.com", "google" },
-+    { "example-org.mail.protection.outlook.com", "ms_graph" },
-+    { "example-org.a-v1.mx.microsoft", "ms_graph" },
-+    { "notgoogle.com", NULL },
-+    { "google.com.example.org", NULL },
-+    { "mx.example.org", NULL },
-+    { "outlook.com", NULL },
-+    { "gmail.com", NULL },
-+    { "", NULL },
-+    { NULL, NULL },
-+  };
-+
-+  for (gsize i = 0; i < G_N_ELEMENTS (domains); i++)
-+    {
-+      const GoaAddressRoute *route = goa_address_route_for_domain (domains[i].domain);
-+
-+      g_test_message ("%s", domains[i].domain);
-+      g_assert_cmpstr (route != NULL ? route->provider_type : NULL, ==, domains[i].provider_type);
-+    }
-+  for (gsize i = 0; i < G_N_ELEMENTS (servers); i++)
-+    {
-+      const GoaAddressRoute *route = goa_address_route_for_mail_server (servers[i].domain);
-+
-+      g_test_message ("%s", servers[i].domain);
-+      g_assert_cmpstr (route != NULL ? route->provider_type : NULL, ==, servers[i].provider_type);
-+    }
-+}
-+
-+static void
 +test_domain (void)
 +{
 +  g_autofree char *domain = goa_address_dup_domain ("alice@Example.ORG");
@@ -1687,84 +1697,6 @@ index 0000000..e4a3137
 +  g_assert_null (goa_address_dup_domain ("@example.org"));
 +  g_assert_null (goa_address_dup_domain ("alice@"));
 +  g_assert_null (goa_address_dup_domain (NULL));
-+}
-+
-+/* ---------------------------------------------------------------------------------------------------- */
-+/* A resolver that knows the MX records it is given */
-+
-+#define TEST_TYPE_RESOLVER (test_resolver_get_type ())
-+G_DECLARE_FINAL_TYPE (TestResolver, test_resolver, TEST, RESOLVER, GResolver)
-+
-+struct _TestResolver
-+{
-+  GResolver parent_instance;
-+  const char *first;
-+  const char *second;
-+};
-+
-+G_DEFINE_FINAL_TYPE (TestResolver, test_resolver, G_TYPE_RESOLVER)
-+
-+static GList *
-+test_resolver_lookup_records (GResolver            *resolver,
-+                              const char           *rrname,
-+                              GResolverRecordType   record_type,
-+                              GCancellable         *cancellable,
-+                              GError              **error)
-+{
-+  TestResolver *self = TEST_RESOLVER (resolver);
-+  GList *records = NULL;
-+
-+  g_assert_cmpstr (rrname, ==, "example.org");
-+  g_assert_cmpint (record_type, ==, G_RESOLVER_RECORD_MX);
-+  if (self->first == NULL)
-+    {
-+      g_set_error (error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_TEMPORARY_FAILURE, "DNS is down");
-+      return NULL;
-+    }
-+  /* Not in the order of preference. */
-+  if (self->second != NULL)
-+    records = g_list_append (records, g_variant_ref_sink (g_variant_new ("(qs)", 20, self->second)));
-+  return g_list_append (records, g_variant_ref_sink (g_variant_new ("(qs)", 10, self->first)));
-+}
-+
-+static void
-+test_resolver_init (TestResolver *self)
-+{
-+}
-+
-+static void
-+test_resolver_class_init (TestResolverClass *klass)
-+{
-+  G_RESOLVER_CLASS (klass)->lookup_records = test_resolver_lookup_records;
-+}
-+
-+static void
-+test_lookup (void)
-+{
-+  static const struct
-+  {
-+    const char *first;
-+    const char *second;
-+    const char *provider_type;
-+  } cases[] = {
-+    { "aspmx.l.google.com", "alt1.aspmx.l.google.com", "google" },
-+    { "mx.example.org", NULL, NULL },
-+    { "mx.example.org", "aspmx.l.google.com", NULL },
-+    { "example-org.mail.protection.outlook.com", "mx.example.org", "ms_graph" },
-+    { "", NULL, NULL },      /* RFC 7505: no mail at all */
-+    { NULL, NULL, NULL },    /* DNS fails */
-+  };
-+
-+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
-+    {
-+      g_autoptr(TestResolver) resolver = g_object_new (TEST_TYPE_RESOLVER, NULL);
-+      const GoaAddressRoute *route;
-+
-+      resolver->first = cases[i].first;
-+      resolver->second = cases[i].second;
-+      route = goa_address_route_lookup (G_RESOLVER (resolver), "Example.org", NULL);
-+      g_assert_cmpstr (route != NULL ? route->provider_type : NULL, ==, cases[i].provider_type);
-+    }
 +}
 +
 +/* ---------------------------------------------------------------------------------------------------- */
@@ -1793,13 +1725,13 @@ index 0000000..e4a3137
 +}
 +
 +static GPtrArray *
-+plan (GoaDiscovery          *discovery,
-+      const GoaAddressRoute *route,
-+      const char * const    *without)
++plan (GoaDiscovery       *discovery,
++      const char         *hosted_by,
++      const char * const *without)
 +{
 +  discovery->address = (char *) ADDRESS;
 +  discovery->domain = (char *) "example.org";
-+  return goa_address_plan (ADDRESS, route, discovery, has_provider, (gpointer) without);
++  return goa_address_plan (ADDRESS, hosted_by, discovery, has_provider, (gpointer) without);
 +}
 +
 +#define WITHOUT(...) ((const char * const []) { __VA_ARGS__, NULL })
@@ -1944,29 +1876,33 @@ index 0000000..e4a3137
 +{
 +  GoaDiscoveryMail mail = { .imap = &imap, .smtp = &smtp, .issuer = "https://auth.example.org/" };
 +  GoaDiscovery discovery = { .matrix = &matrix, .mail = &mail };
-+  const GoaAddressRoute *gmail = goa_address_route_for_domain ("gmail.com");
-+  const GoaAddressRoute *workspace = goa_address_route_for_mail_server ("aspmx.l.google.com");
-+  const GoaAddressRoute *microsoft = goa_address_route_for_domain ("outlook.com");
-+  g_autoptr(GPtrArray) services = goa_address_plan ("alice@gmail.com", gmail, NULL, has_provider, NULL);
++  g_autoptr(GPtrArray) services = goa_address_plan ("alice@gmail.com", GOA_GOOGLE_NAME, NULL, has_provider, NULL);
 +
 +  g_assert_cmpuint (services->len, ==, 1);
 +  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "google", "accounts.google.com", TRUE);
 +  assert_prefill (services, 0, GOA_PREFILL_ADDRESS, "alice@gmail.com");
 +
 +  g_ptr_array_unref (services);
-+  services = goa_address_plan ("alice@outlook.com", microsoft, NULL, has_provider, NULL);
++  services = goa_address_plan ("alice@outlook.com", GOA_MS_GRAPH_NAME, NULL, has_provider, NULL);
 +  g_assert_cmpuint (services->len, ==, 1);
 +  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "ms_graph", "login.microsoftonline.com", TRUE);
 +
++  g_ptr_array_unref (services);
++  services = goa_address_plan ("alice@icloud.com", GOA_ICLOUD_NAME, NULL, has_provider, NULL);
++  g_assert_cmpuint (services->len, ==, 1);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "icloud",
++                  "caldav.icloud.com contacts.icloud.com imap.mail.me.com smtp.mail.me.com", TRUE);
++  assert_prefill (services, 0, GOA_PREFILL_ADDRESS, "alice@icloud.com");
++
 +  /* A domain of one's own with Google's mail servers may have a chat server. */
 +  g_ptr_array_unref (services);
-+  services = plan (&discovery, workspace, NULL);
++  services = plan (&discovery, GOA_GOOGLE_NAME, NULL);
 +  g_assert_cmpuint (services->len, ==, 2);
 +  assert_service (services, 0, GOA_ADDRESS_KIND_CHAT, "matrix", "matrix.example.org auth.example.org", TRUE);
 +  assert_service (services, 1, GOA_ADDRESS_KIND_MAIL, "google", "accounts.google.com", TRUE);
 +
 +  g_ptr_array_unref (services);
-+  services = plan (&discovery, workspace, WITHOUT ("google"));
++  services = plan (&discovery, GOA_GOOGLE_NAME, WITHOUT ("google"));
 +  assert_service (services, 1, GOA_ADDRESS_KIND_MAIL, "mail_oauth",
 +                  "auth.example.org imap.example.org smtp.example.org", TRUE);
 +}
@@ -2092,9 +2028,7 @@ index 0000000..e4a3137
 +{
 +  g_test_init (&argc, &argv, NULL);
 +
-+  g_test_add_func ("/address-plan/routes", test_routes);
 +  g_test_add_func ("/address-plan/domain", test_domain);
-+  g_test_add_func ("/address-plan/lookup", test_lookup);
 +  g_test_add_func ("/address-plan/everything", test_everything);
 +  g_test_add_func ("/address-plan/mail-without-oauth", test_mail_without_oauth);
 +  g_test_add_func ("/address-plan/mail-that-oauth-cannot-use", test_mail_that_oauth_cannot_use);
@@ -2106,3 +2040,112 @@ index 0000000..e4a3137
 +
 +  return g_test_run ();
 +}
+diff --git a/src/goabackend/test-discovery.c b/src/goabackend/test-discovery.c
+index 89e3158..d1dae79 100644
+--- a/src/goabackend/test-discovery.c
++++ b/src/goabackend/test-discovery.c
+@@ -1633,6 +1633,95 @@ test_microsoft_others (Fixture       *f,
+     }
+ }
+ 
++#ifdef GOA_ICLOUD_ENABLED
++#define ICLOUD "icloud"
++#else
++#define ICLOUD NULL
++#endif
++
++/* The whole domain, and never one that only looks like it. */
++static void
++test_provider_for_domain (void)
++{
++  static const struct
++  {
++    const char *domain;
++    const char *provider;
++  } cases[] = {
++    { "gmail.com", "google" },
++    { "GMail.COM", "google" },
++    { "gmail.com.", "google" },
++    { "googlemail.com", "google" },
++    { "outlook.com", "ms_graph" },
++    { "hotmail.com", "ms_graph" },
++    { "live.com", "ms_graph" },
++    { "msn.com", "ms_graph" },
++    /* Only where there is such a provider. */
++    { "icloud.com", ICLOUD },
++    { "me.com", ICLOUD },
++    { "mac.com", ICLOUD },
++    { "example.org", NULL },
++    { "mail.gmail.com", NULL },
++    { "notgmail.com", NULL },
++    { "gmail.com.example.org", NULL },
++    { "gmail.co", NULL },
++    { "gmаil.com", NULL },   /* with a Cyrillic letter */
++    { "google.com", NULL },  /* a mail server's domain, not an address's */
++    { "privaterelay.icloud.com", NULL },
++    { "", NULL },
++    { NULL, NULL },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_test_message ("%s", cases[i].domain);
++      g_assert_cmpstr (goa_discovery_provider_for_domain (cases[i].domain), ==, cases[i].provider);
++    }
++}
++
++static void
++test_provider_for_mail_server (Fixture       *f,
++                               gconstpointer  data)
++{
++  static const struct
++  {
++    const char *preferred;
++    const char *backup;
++    const char *provider;
++  } cases[] = {
++    { "aspmx.l.google.com", "alt1.aspmx.l.google.com", "google" },
++    { "ASPMX.L.GOOGLE.COM.", NULL, "google" },
++    { "smtp.google.com", NULL, "google" },
++    { "aspmx2.googlemail.com", NULL, "google" },
++    { "example-org.mail.protection.outlook.com", "mx.example.org", "ms_graph" },
++    { "example-org.olc.protection.outlook.com", NULL, "ms_graph" },
++    { "example-org.a-v1.mx.microsoft", NULL, "ms_graph" },
++    { "mx.example.org", "aspmx.l.google.com", NULL },
++    { "notgoogle.com", NULL, NULL },
++    { "google.com.example.org", NULL, NULL },
++    { "outlook.com", NULL, NULL },
++    { "gmail.com", NULL, NULL },
++    { "mx01.mail.icloud.com", NULL, NULL },
++    { "", NULL, NULL },      /* RFC 7505: no mail at all */
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_test_message ("%s", cases[i].preferred);
++      g_list_free_full (g_hash_table_lookup (f->resolver->mx, "example.org"), (GDestroyNotify) g_variant_unref);
++      g_hash_table_remove (f->resolver->mx, "example.org");
++      /* Not in the order of preference. */
++      if (cases[i].backup != NULL)
++        add_mx (f, "example.org", 20, cases[i].backup);
++      add_mx (f, "example.org", 10, cases[i].preferred);
++      assert_provider (f, "alice@Example.org", cases[i].provider);
++    }
++
++  f->resolver->broken = TRUE;
++  assert_provider (f, "alice@example.org", NULL);
++  assert_provider (f, "alice@gmail.com", "google");
++}
++
+ /* The certificate has broken.org but not *.broken.org. */
+ static void
+ test_bad_certificate (Fixture       *f,
+@@ -1699,6 +1788,8 @@ main (int    argc,
+   ADD ("microsoft/company", test_microsoft_company);
+   ADD ("microsoft/preference", test_microsoft_preference);
+   ADD ("microsoft/others", test_microsoft_others);
++  g_test_add_func ("/discovery/provider/domain", test_provider_for_domain);
++  ADD ("provider/mail-server", test_provider_for_mail_server);
+   g_test_add_func ("/discovery/pacc/old-tls", test_pacc_old_tls);
+   ADD ("pacc/old-tls/subprocess", test_pacc_old_tls_subprocess);
+   ADD ("autoconfig/host", test_autoconfig);

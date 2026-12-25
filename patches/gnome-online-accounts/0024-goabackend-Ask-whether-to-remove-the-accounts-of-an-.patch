@@ -20,19 +20,19 @@ Assisted-by: Claude Code
 ---
  src/daemon/meson.build             |  25 ++
  src/daemon/test-address-dialog.c   | 382 ++++++++++++++++
- src/daemon/test-address-dialog.py  | 679 +++++++++++++++++++++++++++++
+ src/daemon/test-address-dialog.py  | 699 +++++++++++++++++++++++++++++
  src/daemon/test-address-network.c  | 238 ++++++++++
  src/goabackend/goaproviderdialog.c | 203 ++++++++-
- 5 files changed, 1521 insertions(+), 6 deletions(-)
+ 5 files changed, 1541 insertions(+), 6 deletions(-)
  create mode 100644 src/daemon/test-address-dialog.c
  create mode 100644 src/daemon/test-address-dialog.py
  create mode 100644 src/daemon/test-address-network.c
 
 diff --git a/src/daemon/meson.build b/src/daemon/meson.build
-index 5848b0b..4746db9 100644
+index a0474bc..edbcc18 100644
 --- a/src/daemon/meson.build
 +++ b/src/daemon/meson.build
-@@ -62,6 +62,31 @@ if enable_matrix and enable_owncloud and python3.found()
+@@ -71,6 +71,31 @@ if enable_matrix and enable_owncloud and python3.found()
    )
  endif
  
@@ -454,10 +454,10 @@ index 0000000..d910b4f
 +}
 diff --git a/src/daemon/test-address-dialog.py b/src/daemon/test-address-dialog.py
 new file mode 100644
-index 0000000..541425a
+index 0000000..c38ff81
 --- /dev/null
 +++ b/src/daemon/test-address-dialog.py
-@@ -0,0 +1,679 @@
+@@ -0,0 +1,699 @@
 +#!/usr/bin/env python3
 +"""The dialogs for accounts that were added by one address.
 +
@@ -1028,6 +1028,26 @@ index 0000000..541425a
 +        url = urllib.parse.urlsplit(self.internet.browsed[0])
 +        self.assertEqual(url.hostname, "accounts.google.com")
 +        self.assertEqual(dict(urllib.parse.parse_qsl(url.query))["login_hint"], "alice@gmail.com")
++
++    def test_icloud_address(self):
++        dump = self.find_services("alice@icloud.com")
++        if "true" not in gdbus(MANAGER, "Manager.IsSupportedProvider", "icloud").stdout:
++            # Looked up like any other address.
++            self.assertEqual(dump["switches"], {})
++            self.assertNotEqual(self.internet.contacted, [])
++            return
++        self.assertEqual(self.internet.contacted, [])
++        self.assertEqual(list(dump["switches"]), ["iCloud"])
++        self.assertIn("caldav.icloud.com", dump["switches"]["iCloud"]["subtitle"])
++        self.do("press Continue")
++        dump = self.wait(lambda dump: dump["title"] != "Add Accounts by Address" and dump["entries"])
++        self.assertIn({"text": "alice@icloud.com", "editable": False}, dump["entries"].values())
++        self.assertFalse(dump["buttons"]["Sign In"])
++        self.do("text App-Specific Password\ts3cret")
++        self.assertTrue(self.command("dump")["buttons"]["Sign In"])
++        self.assertEqual(self.internet.contacted, [])
++        self.do("close")
++        self.wait_for_page("Not added")
 +
 +    def test_google_mail_server(self):
 +        dump = self.find_services("alice@workspace.example.org")

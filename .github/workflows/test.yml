@@ -305,8 +305,8 @@ jobs:
         run: scripts/gvfs-google-drive-test.sh
 
   # The sign-in code Ohio adds to GNOME Online Accounts, against fake servers.
-  # The OAuth mail sign-in is not in the image yet, so nothing else covers it.
-  # Two builds: the image's, and one with that sign-in.
+  # The OAuth mail and iCloud sign-ins are not in the image yet, so nothing
+  # else covers them. Two builds: the image's, and one with both.
   goa-providers:
     name: GNOME Online Accounts sign-in
     needs: changes

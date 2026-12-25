@@ -1,0 +1,1479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hive-lite <hive-lite@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:03:23 +0000
+Subject: [PATCH] goabackend: Add the client of the unofficial Tuta helper
+
+Tuta offers no IMAP, SMTP or CalDAV. tuta-unofficial-sdk ships
+tuta-helper, which speaks JSON over stdio on top of Tuta's own client
+library. This is the part of GOA that would own a Tuta account
+(tuna-os/ohio#399): one GoaTutaHelper per account keeps one helper in
+serve mode and the account's session, and adds the session to each
+request itself. It takes the password for a sign-in only and does not
+keep it. A request cannot carry credentials or be a sign-in or
+sign-out. It handles the authenticator code and says that security keys
+do not work and that client_outdated needs an update. It closes at Tuta
+the session, the sign-in that waits for its code, and a session that a
+new one replaces.
+
+A failed request is not sent again, since it may have been done; the
+next one starts a new helper.
+
+Only its test builds it, against a fake helper. There is no provider,
+D-Bus interface or helper binary. Using the unofficial SDK may conflict
+with Tuta's terms, so offering it is a maintainer's decision, after a
+security review.
+
+https://github.com/tuna-os/tuta-unofficial-sdk#the-helper-protocol
+
+Upstream-Status: Inappropriate [an unofficial client of one vendor's service]
+Exit: drop it if Tuta offers standard protocols, or GOA carries a Tuta provider.
+
+Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/goabackend/goatutahelper.c     | 599 +++++++++++++++++++++++++++++
+ src/goabackend/goatutahelper.h     |  92 ++++
+ src/goabackend/meson.build         |  16 +
+ src/goabackend/test-tuta-helper.c  | 603 ++++++++++++++++++++++++++++++
+ src/goabackend/test-tuta-helper.py |  91 ++++
+ 5 files changed, 1401 insertions(+)
+ create mode 100644 src/goabackend/goatutahelper.c
+ create mode 100644 src/goabackend/goatutahelper.h
+ create mode 100644 src/goabackend/test-tuta-helper.c
+ create mode 100755 src/goabackend/test-tuta-helper.py
+
+diff --git a/src/goabackend/goatutahelper.c b/src/goabackend/goatutahelper.c
+new file mode 100644
+index 0000000..fa11efd
+--- /dev/null
++++ b/src/goabackend/goatutahelper.c
+@@ -0,0 +1,599 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#include "config.h"
++
++#include <string.h>
++
++#include "goatutahelper.h"
++
++/* The helper gives each operation 90 seconds, and it needs time to start. */
++#define TIMEOUT_MS 100000
++
++struct _GoaTutaHelper
++{
++  GMutex lock;
++  char *path;
++  char *email;
++  guint timeout_ms;
++
++  /* The helper in serve mode, or NULL until a request needs one. */
++  GSubprocess *process;
++  GDataInputStream *replies;
++
++  /* Credentials: never logged, never given to a caller of call(). */
++  JsonNode *session;
++  JsonNode *pending_session;
++  /* To tell that the password changed while a sign-in waits, without
++   * keeping the password: its HMAC with a key made for this sign-in. */
++  char *pending_key;
++  char *pending_digest;
++};
++
++G_DEFINE_QUARK (goa-tuta-error-quark, goa_tuta_error)
++
++GoaTutaHelper *
++goa_tuta_helper_new (const char *path,
++                     const char *email)
++{
++  GoaTutaHelper *self = g_new0 (GoaTutaHelper, 1);
++
++  g_mutex_init (&self->lock);
++  self->path = g_strdup (path);
++  self->email = g_strdup (email);
++  self->timeout_ms = TIMEOUT_MS;
++  return self;
++}
++
++static void
++forget_pending (GoaTutaHelper *self)
++{
++  g_clear_pointer (&self->pending_session, json_node_unref);
++  g_clear_pointer (&self->pending_key, g_free);
++  g_clear_pointer (&self->pending_digest, g_free);
++}
++
++static void
++stop (GoaTutaHelper *self)
++{
++  if (self->process != NULL)
++    g_subprocess_force_exit (self->process);
++  g_clear_object (&self->replies);
++  g_clear_object (&self->process);
++}
++
++void
++goa_tuta_helper_free (GoaTutaHelper *self)
++{
++  if (self == NULL)
++    return;
++  stop (self);
++  g_clear_pointer (&self->session, json_node_unref);
++  forget_pending (self);
++  g_free (self->path);
++  g_free (self->email);
++  g_mutex_clear (&self->lock);
++  g_free (self);
++}
++
++void
++goa_tuta_helper_set_timeout (GoaTutaHelper *self,
++                             guint          milliseconds)
++{
++  self->timeout_ms = milliseconds;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* One line to the helper and one line back */
++
++typedef struct
++{
++  GDataInputStream *replies;
++  GCancellable *cancellable;
++  char *reply;
++  GError *error;
++  gboolean done;
++} Exchange;
++
++static void
++on_reply (GObject      *source,
++          GAsyncResult *result,
++          gpointer      user_data)
++{
++  Exchange *exchange = user_data;
++
++  exchange->reply = g_data_input_stream_read_line_finish_utf8 (exchange->replies, result,
++                                                               NULL, &exchange->error);
++  exchange->done = TRUE;
++}
++
++static void
++on_written (GObject      *source,
++            GAsyncResult *result,
++            gpointer      user_data)
++{
++  Exchange *exchange = user_data;
++
++  if (!g_output_stream_write_all_finish (G_OUTPUT_STREAM (source), result, NULL, &exchange->error))
++    {
++      exchange->done = TRUE;
++      return;
++    }
++  g_data_input_stream_read_line_async (exchange->replies, G_PRIORITY_DEFAULT,
++                                       exchange->cancellable, on_reply, exchange);
++}
++
++static gboolean
++on_timeout (gpointer user_data)
++{
++  g_cancellable_cancel (user_data);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++on_caller_cancelled (GCancellable *caller,
++                     GCancellable *cancellable)
++{
++  g_cancellable_cancel (cancellable);
++}
++
++static void
++set_failed (GError     **error,
++            const char  *message)
++{
++  g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_FAILED, message);
++}
++
++/* Sends request and returns the helper's reply. */
++static JsonObject *
++exchange_lines (GoaTutaHelper  *self,
++                JsonObject     *request,
++                GCancellable   *caller,
++                GError        **error)
++{
++  g_autoptr(GMainContext) context = g_main_context_new ();
++  g_autoptr(GCancellable) cancellable = g_cancellable_new ();
++  g_autoptr(GSource) timeout = g_timeout_source_new (self->timeout_ms);
++  g_autoptr(JsonNode) node = json_node_init_object (json_node_alloc (), request);
++  g_autofree char *json = json_to_string (node, FALSE);
++  g_autofree char *line = g_strconcat (json, "\n", NULL);
++  g_autofree char *reply = NULL;
++  g_autoptr(JsonNode) parsed = NULL;
++  Exchange exchange = { self->replies, cancellable, NULL, NULL, FALSE };
++  gulong handler = 0;
++
++  if (caller != NULL)
++    handler = g_cancellable_connect (caller, G_CALLBACK (on_caller_cancelled), cancellable, NULL);
++
++  g_main_context_push_thread_default (context);
++  g_source_set_callback (timeout, on_timeout, cancellable, NULL);
++  g_source_attach (timeout, context);
++  g_output_stream_write_all_async (g_subprocess_get_stdin_pipe (self->process),
++                                   line, strlen (line), G_PRIORITY_DEFAULT,
++                                   cancellable, on_written, &exchange);
++  while (!exchange.done)
++    g_main_context_iteration (context, TRUE);
++  g_source_destroy (timeout);
++  g_main_context_pop_thread_default (context);
++
++  if (caller != NULL)
++    g_cancellable_disconnect (caller, handler);
++
++  reply = exchange.reply;
++  /* The reasons would be the system's words about a pipe. */
++  g_clear_error (&exchange.error);
++  if (reply != NULL)
++    parsed = json_from_string (reply, NULL);
++  if (parsed == NULL || !JSON_NODE_HOLDS_OBJECT (parsed))
++    {
++      /* The caller's cancellation also cancels ours: it is not a timeout. */
++      if (g_cancellable_set_error_if_cancelled (caller, error))
++        return NULL;
++      set_failed (error, g_cancellable_is_cancelled (cancellable)
++                         ? "The Tuta helper did not answer in time"
++                         : "The Tuta helper failed");
++      return NULL;
++    }
++  return json_node_dup_object (parsed);
++}
++
++static JsonObject *
++object_member (JsonObject *object,
++               const char *name)
++{
++  JsonNode *node = json_object_get_member (object, name);
++
++  return node != NULL && JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
++}
++
++static gboolean
++start (GoaTutaHelper  *self,
++       GCancellable   *cancellable,
++       GError        **error)
++{
++  g_autoptr(JsonObject) serve = json_object_new ();
++  g_autoptr(JsonObject) reply = NULL;
++  const char *argv[] = { self->path, NULL };
++  JsonObject *result;
++
++  if (self->process != NULL)
++    return TRUE;
++
++  self->process = g_subprocess_newv (argv,
++                                     G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
++                                     error);
++  if (self->process == NULL)
++    return FALSE;
++  self->replies = g_data_input_stream_new (g_subprocess_get_stdout_pipe (self->process));
++
++  json_object_set_int_member (serve, "version", 1);
++  json_object_set_string_member (serve, "op", "serve");
++  reply = exchange_lines (self, serve, cancellable, error);
++  if (reply == NULL)
++    {
++      stop (self);
++      return FALSE;
++    }
++  result = object_member (reply, "result");
++  if (result == NULL || !json_object_get_boolean_member_with_default (result, "serving", FALSE))
++    {
++      stop (self);
++      set_failed (error, "The Tuta helper is too old");
++      return FALSE;
++    }
++  return TRUE;
++}
++
++/* The SDK's fixed codes, in words for the person. */
++static void
++set_helper_error (GError     **error,
++                  const char  *code)
++{
++  if (g_str_equal (code, "login_failed"))
++    g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED,
++                         "Tuta refused the address or password");
++  else if (g_str_equal (code, "session_revoked") || g_str_equal (code, "session_invalid")
++           || g_str_equal (code, "resume_failed"))
++    g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED,
++                         "The Tuta session has ended. Sign in again");
++  else if (g_str_equal (code, "unsupported_u2f") || g_str_equal (code, "unsupported_webauthn")
++           || g_str_equal (code, "unsupported_second_factor"))
++    g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_SECOND_FACTOR_UNSUPPORTED,
++                         "Security keys do not work yet. Use an account with an authenticator app");
++  else if (g_str_equal (code, "pending_session_expired"))
++    g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED,
++                         "The sign-in waited too long for its code. Sign in again");
++  else if (g_str_equal (code, "client_outdated"))
++    g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_UPDATE_NEEDED,
++                         "Tuta no longer accepts this version. Update the system");
++  else if (g_str_equal (code, "rate_limited"))
++    g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_THROTTLED,
++                         "Tuta asks to wait a few minutes");
++  else
++    g_set_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_FAILED, "Tuta request failed: %s",
++                 strspn (code, "abcdefghijklmnopqrstuvwxyz0123456789_") == strlen (code)
++                 ? code : "unknown");
++}
++
++static JsonObject *
++new_request (const char *op,
++             const char *session_member,
++             JsonNode   *session)
++{
++  JsonObject *request = json_object_new ();
++
++  json_object_set_int_member (request, "version", 1);
++  json_object_set_string_member (request, "op", op);
++  if (session != NULL)
++    json_object_set_member (request, session_member, json_node_copy (session));
++  return request;
++}
++
++/* The result of request, or NULL and, if the helper refused it, its code and
++ * the waiting session the refusal carries, which lives as long as *reply_out.
++ * A failed request is not sent again: it may have been done.
++ */
++static JsonObject *
++send_request (GoaTutaHelper  *self,
++              JsonObject     *request,
++              const char    **code_out,
++              JsonNode      **pending_out,
++              GCancellable   *cancellable,
++              GError        **error)
++{
++  g_autoptr(JsonObject) reply = NULL;
++  JsonObject *result, *failure;
++  const char *code;
++
++  /* Before the helper is touched: nothing is sent for a caller that left. */
++  if (g_cancellable_set_error_if_cancelled (cancellable, error))
++    return NULL;
++  if (!start (self, cancellable, error))
++    return NULL;
++  reply = exchange_lines (self, request, cancellable, error);
++  if (reply == NULL)
++    {
++      stop (self);
++      return NULL;
++    }
++
++  result = object_member (reply, "result");
++  if (result != NULL)
++    return json_object_ref (result);
++
++  failure = object_member (reply, "error");
++  code = failure != NULL ? json_object_get_string_member_with_default (failure, "code", NULL) : NULL;
++  if (code == NULL)
++    {
++      stop (self);
++      set_failed (error, "The Tuta helper failed");
++      return NULL;
++    }
++
++  if (code_out != NULL)
++    *code_out = g_intern_string (code);
++  if (pending_out != NULL && object_member (failure, "pending_session") != NULL)
++    *pending_out = json_node_copy (json_object_get_member (failure, "pending_session"));
++  set_helper_error (error, code);
++  return NULL;
++}
++
++/* Closes the waiting sign-in at Tuta and drops it. It is kept only when the
++ * caller cancels, so that it can still be closed.
++ */
++static gboolean
++cancel_pending (GoaTutaHelper  *self,
++                GCancellable   *cancellable,
++                GError        **error)
++{
++  g_autoptr(JsonObject) request = NULL;
++  g_autoptr(JsonObject) result = NULL;
++  g_autoptr(GError) local_error = NULL;
++
++  if (self->pending_session == NULL)
++    return TRUE;
++
++  request = new_request ("cancel_sign_in", "pending_session", self->pending_session);
++  result = send_request (self, request, NULL, NULL, cancellable, &local_error);
++  if (!g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    forget_pending (self);
++  if (result != NULL)
++    return TRUE;
++  g_propagate_error (error, g_steal_pointer (&local_error));
++  return FALSE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++/* The session */
++
++/* After a refused login: keeps the waiting sign-in the reply carries, or
++ * one that a later try can still finish, and drops any other.
++ */
++static void
++update_pending (GoaTutaHelper *self,
++                const char    *password,
++                const char    *code,
++                JsonNode      *pending)
++{
++  /* The helper's own deadline and an outage do not say that it is gone. */
++  if (pending == NULL && (g_str_equal (code, "timeout") || g_str_equal (code, "transport_failed")))
++    return;
++
++  if (pending != NULL)
++    {
++      forget_pending (self);
++      self->pending_session = json_node_copy (pending);
++      self->pending_key = g_uuid_string_random ();
++      self->pending_digest = g_compute_hmac_for_string (G_CHECKSUM_SHA256,
++                                                        (const guchar *) self->pending_key,
++                                                        strlen (self->pending_key),
++                                                        password, -1);
++    }
++  else if (g_str_equal (code, "pending_session_expired"))
++    {
++      /* Tuta has already let it go. */
++      forget_pending (self);
++    }
++  else
++    {
++      cancel_pending (self, NULL, NULL);
++    }
++}
++
++/* Whether a code for password can finish the waiting sign-in. */
++static gboolean
++pending_is_for (GoaTutaHelper *self,
++                const char    *password)
++{
++  g_autofree char *digest = NULL;
++
++  if (self->pending_session == NULL)
++    return FALSE;
++  digest = g_compute_hmac_for_string (G_CHECKSUM_SHA256,
++                                      (const guchar *) self->pending_key,
++                                      strlen (self->pending_key),
++                                      password, -1);
++  return g_str_equal (digest, self->pending_digest);
++}
++
++gboolean
++goa_tuta_helper_sign_in (GoaTutaHelper  *self,
++                         const char     *password,
++                         const char     *totp,
++                         GCancellable   *cancellable,
++                         GError        **error)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lock);
++  g_autoptr(JsonObject) request = NULL;
++  g_autoptr(JsonObject) result = NULL;
++  g_autoptr(JsonNode) pending = NULL;
++  g_autoptr(JsonNode) old_session = NULL;
++  g_autoptr(GError) local_error = NULL;
++  const char *code = NULL;
++
++  /* Without a code, or with another password, this is a new sign-in, and the
++   * helper would not check the password of the waiting one. */
++  if (totp == NULL || !pending_is_for (self, password))
++    {
++      cancel_pending (self, cancellable, NULL);
++      if (g_cancellable_set_error_if_cancelled (cancellable, error))
++        return FALSE;
++    }
++
++  request = new_request ("login", "pending_session", self->pending_session);
++  json_object_set_string_member (request, "email", self->email);
++  json_object_set_string_member (request, "password", password);
++  if (totp != NULL)
++    json_object_set_string_member (request, "totp", totp);
++
++  result = send_request (self, request, &code, &pending, cancellable, &local_error);
++  if (result == NULL)
++    {
++      /* With no answer from the helper, what waits is kept. */
++      if (code != NULL)
++        update_pending (self, password, code, pending);
++      if (pending != NULL
++          && (g_str_equal (code, "second_factor_required")
++              || g_str_equal (code, "second_factor_failed")
++              || g_str_equal (code, "invalid_totp")))
++        g_set_error_literal (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED,
++                             "Enter the code from the authenticator app");
++      else
++        g_propagate_error (error, g_steal_pointer (&local_error));
++      return FALSE;
++    }
++  if (object_member (result, "session") == NULL)
++    {
++      cancel_pending (self, NULL, NULL);
++      set_failed (error, "The Tuta helper failed");
++      return FALSE;
++    }
++  /* The waiting sign-in, if any, is this session now. */
++  forget_pending (self);
++  old_session = g_steal_pointer (&self->session);
++  self->session = json_node_copy (json_object_get_member (result, "session"));
++
++  /* Close the session this one replaces. The sign-in has succeeded whether or
++   * not that works, so it is not the caller's to cancel. */
++  if (old_session != NULL)
++    {
++      g_autoptr(JsonObject) revoke = new_request ("revoke", "session", old_session);
++      g_autoptr(JsonObject) revoked = send_request (self, revoke, NULL, NULL, NULL, NULL);
++    }
++  return TRUE;
++}
++
++gboolean
++goa_tuta_helper_cancel_sign_in (GoaTutaHelper  *self,
++                                GCancellable   *cancellable,
++                                GError        **error)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lock);
++
++  return cancel_pending (self, cancellable, error);
++}
++
++char *
++goa_tuta_helper_dup_session (GoaTutaHelper *self)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lock);
++
++  return self->session != NULL ? json_to_string (self->session, FALSE) : NULL;
++}
++
++gboolean
++goa_tuta_helper_restore_session (GoaTutaHelper  *self,
++                                 const char     *session,
++                                 GError        **error)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lock);
++  g_autoptr(JsonNode) node = json_from_string (session, NULL);
++
++  if (node == NULL || !JSON_NODE_HOLDS_OBJECT (node))
++    {
++      set_helper_error (error, "session_invalid");
++      return FALSE;
++    }
++  g_clear_pointer (&self->session, json_node_unref);
++  self->session = g_steal_pointer (&node);
++  return TRUE;
++}
++
++JsonObject *
++goa_tuta_helper_call (GoaTutaHelper  *self,
++                      const char     *op,
++                      JsonObject     *params,
++                      GCancellable   *cancellable,
++                      GError        **error)
++{
++  const char *refused_ops[] = { "login", "cancel_sign_in", "revoke", "serve", "watch", NULL };
++  const char *refused_members[] = { "version", "op", "session", "pending_session", "password" };
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lock);
++  g_autoptr(JsonObject) request = NULL;
++  g_autoptr(GList) members = params != NULL ? json_object_get_members (params) : NULL;
++
++  if (g_strv_contains (refused_ops, op))
++    {
++      set_failed (error, "Not an operation on a Tuta session");
++      return NULL;
++    }
++  for (guint i = 0; i < G_N_ELEMENTS (refused_members); i++)
++    {
++      if (params != NULL && json_object_has_member (params, refused_members[i]))
++        {
++          set_failed (error, "A Tuta request cannot carry credentials");
++          return NULL;
++        }
++    }
++  if (self->session == NULL)
++    {
++      set_helper_error (error, "session_invalid");
++      return NULL;
++    }
++
++  request = new_request (op, "session", self->session);
++  for (GList *l = members; l != NULL; l = l->next)
++    json_object_set_member (request, l->data,
++                            json_node_copy (json_object_get_member (params, l->data)));
++  return send_request (self, request, NULL, NULL, cancellable, error);
++}
++
++gboolean
++goa_tuta_helper_revoke (GoaTutaHelper  *self,
++                        GCancellable   *cancellable,
++                        GError        **error)
++{
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new (&self->lock);
++  g_autoptr(JsonObject) request = NULL;
++  g_autoptr(JsonObject) result = NULL;
++  g_autoptr(GError) pending_error = NULL;
++  g_autoptr(GError) local_error = NULL;
++  const char *code = NULL;
++
++  /* Both may exist: a re-sign-in that stopped at the code prompt. */
++  cancel_pending (self, cancellable, &pending_error);
++
++  if (self->session != NULL)
++    {
++      request = new_request ("revoke", "session", self->session);
++      result = send_request (self, request, &code, NULL, cancellable, &local_error);
++      if (result == NULL && g_strcmp0 (code, "session_revoked") != 0)
++        {
++          g_propagate_error (error, g_steal_pointer (&local_error));
++          return FALSE;
++        }
++      g_clear_pointer (&self->session, json_node_unref);
++      stop (self);
++    }
++
++  if (pending_error != NULL)
++    {
++      g_propagate_error (error, g_steal_pointer (&pending_error));
++      return FALSE;
++    }
++  return TRUE;
++}
+diff --git a/src/goabackend/goatutahelper.h b/src/goabackend/goatutahelper.h
+new file mode 100644
+index 0000000..100a301
+--- /dev/null
++++ b/src/goabackend/goatutahelper.h
+@@ -0,0 +1,92 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright © 2026 TunaOS contributors
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#ifndef __GOA_TUTA_HELPER_H__
++#define __GOA_TUTA_HELPER_H__
++
++#include <gio/gio.h>
++#include <json-glib/json-glib.h>
++
++G_BEGIN_DECLS
++
++/* The client of tuta-helper, the JSON-over-stdio program of the unofficial
++ * Tuta SDK (https://github.com/tuna-os/tuta-unofficial-sdk). Tuta has no
++ * IMAP, so everything about a Tuta account goes through it.
++ *
++ * One GoaTutaHelper is one account: it keeps one helper in serve mode and
++ * owns the account's session, which it adds to each request itself. It
++ * takes the password for a sign-in only and does not keep it.
++ *
++ * Calls block, and calls on one object run one after another.
++ */
++
++typedef enum
++{
++  GOA_TUTA_ERROR_FAILED,
++  GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED,
++  GOA_TUTA_ERROR_SECOND_FACTOR_UNSUPPORTED,
++  GOA_TUTA_ERROR_NOT_AUTHORIZED,
++  GOA_TUTA_ERROR_UPDATE_NEEDED,
++  GOA_TUTA_ERROR_THROTTLED,
++} GoaTutaError;
++
++#define GOA_TUTA_ERROR (goa_tuta_error_quark ())
++GQuark goa_tuta_error_quark (void);
++
++typedef struct _GoaTutaHelper GoaTutaHelper;
++
++GoaTutaHelper *goa_tuta_helper_new             (const char     *path,
++                                                const char     *email);
++void           goa_tuta_helper_free            (GoaTutaHelper  *self);
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoaTutaHelper, goa_tuta_helper_free)
++
++/* How long one reply may take. */
++void           goa_tuta_helper_set_timeout     (GoaTutaHelper  *self,
++                                                guint           milliseconds);
++
++/* totp is the authenticator code, or NULL. After
++ * GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED, call again with the code. A call
++ * without a code, or with another password, starts a new sign-in. A new
++ * session closes the one it replaces.
++ */
++gboolean       goa_tuta_helper_sign_in         (GoaTutaHelper  *self,
++                                                const char     *password,
++                                                const char     *totp,
++                                                GCancellable   *cancellable,
++                                                GError        **error);
++
++/* The session, to keep in the keyring. NULL when signed out. */
++char          *goa_tuta_helper_dup_session     (GoaTutaHelper  *self);
++gboolean       goa_tuta_helper_restore_session (GoaTutaHelper  *self,
++                                                const char     *session,
++                                                GError        **error);
++
++/* One operation of the helper on the account's session. params holds the
++ * operation's other members, or is NULL. Signing in and out are not
++ * operations here, and params cannot carry a credential.
++ */
++JsonObject    *goa_tuta_helper_call            (GoaTutaHelper  *self,
++                                                const char     *op,
++                                                JsonObject     *params,
++                                                GCancellable   *cancellable,
++                                                GError        **error);
++
++/* Drops the sign-in that waits for its code, and leaves the session. Call
++ * it when the person gives up, and before goa_tuta_helper_free().
++ */
++gboolean       goa_tuta_helper_cancel_sign_in  (GoaTutaHelper  *self,
++                                                GCancellable   *cancellable,
++                                                GError        **error);
++
++/* Closes the session at Tuta, and the sign-in that waits for its code. */
++gboolean       goa_tuta_helper_revoke          (GoaTutaHelper  *self,
++                                                GCancellable   *cancellable,
++                                                GError        **error);
++
++G_END_DECLS
++
++#endif /* __GOA_TUTA_HELPER_H__ */
+diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
+index a1ae466..9f68c85 100644
+--- a/src/goabackend/meson.build
++++ b/src/goabackend/meson.build
+@@ -158,6 +158,22 @@ test_discovery = executable(
+ )
+ test('discovery', test_discovery, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ 
++# The client of the unofficial Tuta SDK's helper, against a fake helper. No
++# provider uses it yet, so only its test builds it.
++test_tuta_helper = executable(
++  'test-tuta-helper',
++  files('test-tuta-helper.c', 'goatutahelper.c'),
++  include_directories: incs,
++  dependencies: [gio_dep, json_glib_dep],
++  c_args: cflags,
++  install: false,
++)
++test('tuta-helper', test_tuta_helper,
++  args: [files('test-tuta-helper.py')],
++  env: ['G_DEBUG=fatal-warnings'],
++  timeout: 120,
++)
++
+ pkg.generate(
+   libraries: libgoa_backend,
+   version: goa_version,
+diff --git a/src/goabackend/test-tuta-helper.c b/src/goabackend/test-tuta-helper.c
+new file mode 100644
+index 0000000..4baef66
+--- /dev/null
++++ b/src/goabackend/test-tuta-helper.c
+@@ -0,0 +1,603 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Tests of the tuta-helper client against test-tuta-helper.py.
++ *
++ * SPDX-License-Identifier: LGPL-2.0-or-later
++ */
++
++#include "config.h"
++
++#include <string.h>
++#include <gio/gnetworking.h>
++#include <glib/gstdio.h>
++
++#include "goatutahelper.h"
++
++#define PASSWORD "right password"
++
++static const char *fake_helper;
++static char *log_path;
++
++/* The requests the fake helpers have had, oldest first. */
++static GPtrArray *
++requests (void)
++{
++  g_autofree char *contents = NULL;
++  g_auto(GStrv) lines = NULL;
++  GPtrArray *ret = g_ptr_array_new_with_free_func ((GDestroyNotify) json_object_unref);
++
++  if (!g_file_get_contents (log_path, &contents, NULL, NULL))
++    return ret;
++  lines = g_strsplit (contents, "\n", -1);
++  for (guint i = 0; lines[i] != NULL && lines[i][0] != '\0'; i++)
++    {
++      g_autoptr(JsonNode) node = json_from_string (lines[i], NULL);
++
++      g_assert_nonnull (node);
++      g_ptr_array_add (ret, json_object_ref (json_node_get_object (node)));
++    }
++  return ret;
++}
++
++static JsonObject *
++request_at (GPtrArray *log, guint i)
++{
++  g_assert_cmpuint (i, <, log->len);
++  return json_object_get_object_member (g_ptr_array_index (log, i), "request");
++}
++
++static gint64
++pid_at (GPtrArray *log, guint i)
++{
++  return json_object_get_int_member (g_ptr_array_index (log, i), "pid");
++}
++
++static GoaTutaHelper *
++new_helper (const char *email)
++{
++  g_unlink (log_path);
++  return goa_tuta_helper_new (fake_helper, email);
++}
++
++static GoaTutaHelper *
++signed_in (const char *email)
++{
++  GoaTutaHelper *helper = new_helper (email);
++  g_autoptr(GError) error = NULL;
++
++  goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error);
++  g_assert_no_error (error);
++  return helper;
++}
++
++/* Lists labels, with folder telling the fake what to do. */
++static gboolean
++call (GoaTutaHelper *helper, const char *folder, GError **error)
++{
++  g_autoptr(JsonObject) params = json_object_new ();
++  g_autoptr(JsonObject) result = NULL;
++
++  if (folder != NULL)
++    json_object_set_string_member (params, "folder", folder);
++  result = goa_tuta_helper_call (helper, "list_labels", params, NULL, error);
++  return result != NULL && json_object_has_member (result, "labels");
++}
++
++static void
++test_one_helper_owns_the_session (void)
++{
++  g_autoptr(GoaTutaHelper) helper = signed_in ("ada@tuta.example");
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GPtrArray) log = NULL;
++  g_autofree char *session = NULL;
++
++  g_assert_true (call (helper, NULL, &error));
++  g_assert_true (call (helper, NULL, &error));
++  g_assert_no_error (error);
++
++  log = requests ();
++  g_assert_cmpuint (log->len, ==, 3);
++  g_assert_cmpint (pid_at (log, 0), ==, pid_at (log, 2));
++  for (guint i = 1; i < log->len; i++)
++    {
++      g_assert_false (json_object_has_member (request_at (log, i), "password"));
++      g_assert_true (json_object_has_member (request_at (log, i), "session"));
++    }
++
++  session = goa_tuta_helper_dup_session (helper);
++  g_assert_nonnull (strstr (session, "\"token-1\""));
++  g_assert_null (strstr (session, PASSWORD));
++}
++
++static void
++test_a_kept_session_needs_no_password (void)
++{
++  g_autoptr(GoaTutaHelper) helper = new_helper ("ada@tuta.example");
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GPtrArray) log = NULL;
++
++  g_assert_false (call (helper, NULL, &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED);
++  g_clear_error (&error);
++  g_assert_false (goa_tuta_helper_restore_session (helper, "[]", &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED);
++  g_clear_error (&error);
++
++  goa_tuta_helper_restore_session (helper,
++                                   "{\"login\":\"ada@tuta.example\",\"access_token\":\"token\"}",
++                                   &error);
++  g_assert_true (call (helper, NULL, &error));
++  g_assert_no_error (error);
++  log = requests ();
++  g_assert_cmpuint (log->len, ==, 1);
++}
++
++static void
++test_second_factor (void)
++{
++  g_autoptr(GoaTutaHelper) helper = new_helper ("2fa@tuta.example");
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GPtrArray) log = NULL;
++
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED);
++  g_assert_null (goa_tuta_helper_dup_session (helper));
++  g_clear_error (&error);
++
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, "000000", NULL, &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED);
++  g_clear_error (&error);
++
++  g_assert_true (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++  g_assert_no_error (error);
++
++  log = requests ();
++  g_assert_false (json_object_has_member (request_at (log, 0), "pending_session"));
++  g_assert_true (json_object_has_member (request_at (log, 2), "pending_session"));
++}
++
++static void
++test_cancelled_second_factor (void)
++{
++  g_autoptr(GoaTutaHelper) helper = new_helper ("2fa@tuta.example");
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GPtrArray) log = NULL;
++
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++  g_clear_error (&error);
++  g_assert_true (goa_tuta_helper_revoke (helper, NULL, &error));
++  g_assert_no_error (error);
++
++  log = requests ();
++  g_assert_cmpstr (json_object_get_string_member (request_at (log, 1), "op"), ==,
++                   "cancel_sign_in");
++}
++
++static void
++test_refused_sign_ins (void)
++{
++  const struct
++  {
++    const char *email;
++    const char *password;
++    int code;
++    const char *says;
++  } cases[] = {
++    { "ada@tuta.example", "wrong", GOA_TUTA_ERROR_NOT_AUTHORIZED, "password" },
++    { "key@tuta.example", PASSWORD, GOA_TUTA_ERROR_SECOND_FACTOR_UNSUPPORTED, "Security keys" },
++    { "old@tuta.example", PASSWORD, GOA_TUTA_ERROR_UPDATE_NEEDED, "Update" },
++  };
++
++  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(GoaTutaHelper) helper = new_helper (cases[i].email);
++      g_autoptr(GError) error = NULL;
++
++      g_assert_false (goa_tuta_helper_sign_in (helper, cases[i].password, NULL, NULL, &error));
++      g_assert_error (error, GOA_TUTA_ERROR, cases[i].code);
++      g_assert_nonnull (strstr (error->message, cases[i].says));
++      g_assert_null (strstr (error->message, cases[i].password));
++      g_assert_null (goa_tuta_helper_dup_session (helper));
++    }
++}
++
++static void
++test_callers_cannot_touch_credentials (void)
++{
++  g_autoptr(GoaTutaHelper) helper = signed_in ("ada@tuta.example");
++  const char *ops[] = { "login", "cancel_sign_in", "revoke", "serve", "watch" };
++  const char *members[] = { "session", "pending_session", "password", "op", "version" };
++  g_autoptr(GPtrArray) log = NULL;
++
++  for (guint i = 0; i < G_N_ELEMENTS (ops); i++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      g_assert_null (goa_tuta_helper_call (helper, ops[i], NULL, NULL, &error));
++      g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_FAILED);
++    }
++  for (guint i = 0; i < G_N_ELEMENTS (members); i++)
++    {
++      g_autoptr(JsonObject) params = json_object_new ();
++      g_autoptr(GError) error = NULL;
++
++      json_object_set_string_member (params, members[i], "x");
++      g_assert_null (goa_tuta_helper_call (helper, "list_labels", params, NULL, &error));
++      g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_FAILED);
++    }
++
++  log = requests ();
++  g_assert_cmpuint (log->len, ==, 1);
++}
++
++static void
++test_revoke (void)
++{
++  const struct
++  {
++    const char *email;
++    gboolean closes;
++  } cases[] = {
++    { "ada@tuta.example", TRUE },
++    { "gone@tuta.example", TRUE },  /* already closed by another client */
++    { "stuck@tuta.example", FALSE },
++  };
++
++  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(GoaTutaHelper) helper = signed_in (cases[i].email);
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GPtrArray) log = NULL;
++      g_autofree char *session = NULL;
++
++      g_assert_cmpint (goa_tuta_helper_revoke (helper, NULL, &error), ==, cases[i].closes);
++      log = requests ();
++      g_assert_cmpstr (json_object_get_string_member (request_at (log, 1), "op"), ==, "revoke");
++      session = goa_tuta_helper_dup_session (helper);
++      /* A session Tuta did not close is kept, to try again. */
++      g_assert_true ((session == NULL) == cases[i].closes);
++    }
++}
++
++static void
++test_errors_on_a_session (void)
++{
++  g_autoptr(GoaTutaHelper) helper = signed_in ("ada@tuta.example");
++  g_autoptr(GError) error = NULL;
++
++  g_assert_false (call (helper, "revoked", &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED);
++  g_clear_error (&error);
++  g_assert_false (call (helper, "throttled", &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_THROTTLED);
++}
++
++static void
++test_a_broken_helper_is_replaced (void)
++{
++  const char *failures[] = { "crash", "hang", "garbage" };
++
++  for (guint i = 0; i < G_N_ELEMENTS (failures); i++)
++    {
++      g_autoptr(GoaTutaHelper) helper = signed_in ("ada@tuta.example");
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GPtrArray) log = NULL;
++
++      goa_tuta_helper_set_timeout (helper, 2000);
++      g_assert_false (call (helper, failures[i], &error));
++      g_assert_nonnull (error);
++      g_clear_error (&error);
++      g_assert_true (call (helper, NULL, &error));
++      g_assert_no_error (error);
++
++      /* The failed request is not sent again: it may have been done. */
++      log = requests ();
++      g_assert_cmpuint (log->len, ==, 3);
++      g_assert_cmpint (pid_at (log, 1), !=, pid_at (log, 2));
++    }
++}
++
++static void
++test_no_helper (void)
++{
++  g_autoptr(GoaTutaHelper) helper = goa_tuta_helper_new ("/nonexistent/tuta-helper",
++                                                        "ada@tuta.example");
++  g_autoptr(GError) error = NULL;
++
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++  g_assert_nonnull (error);
++}
++
++/* "op" or, for a sign-in that carries a waiting one, "login+pending". */
++static char *
++ops_of (GPtrArray *log)
++{
++  GString *ops = g_string_new (NULL);
++
++  for (guint i = 0; i < log->len; i++)
++    {
++      JsonObject *request = request_at (log, i);
++      const char *op = json_object_get_string_member (request, "op");
++
++      g_string_append_printf (ops, "%s%s%s", i > 0 ? " " : "", op,
++                              g_str_equal (op, "login")
++                              && json_object_has_member (request, "pending_session")
++                              ? "+pending" : "");
++    }
++  return g_string_free (ops, FALSE);
++}
++
++static void
++assert_ops (const char *expected)
++{
++  g_autoptr(GPtrArray) log = requests ();
++  g_autofree char *ops = ops_of (log);
++
++  g_assert_cmpstr (ops, ==, expected);
++}
++
++/* A new helper whose sign-in waits for its code. */
++static GoaTutaHelper *
++waiting (const char *email)
++{
++  GoaTutaHelper *helper = new_helper (email);
++  g_autoptr(GError) error = NULL;
++
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED);
++  return helper;
++}
++
++static void
++test_a_dead_waiting_sign_in_is_dropped (void)
++{
++  const struct
++  {
++    const char *email;
++    int code;
++    const char *says;
++    gboolean kept;
++    gboolean cancelled;
++  } cases[] = {
++    { "2fa+login_failed@tuta.example", GOA_TUTA_ERROR_NOT_AUTHORIZED, "password", FALSE, TRUE },
++    { "2fa+session_invalid@tuta.example", GOA_TUTA_ERROR_NOT_AUTHORIZED, "Sign in again", FALSE, TRUE },
++    { "2fa+pending_session_expired@tuta.example", GOA_TUTA_ERROR_NOT_AUTHORIZED, "Sign in again", FALSE, FALSE },
++    { "2fa+rate_limited@tuta.example", GOA_TUTA_ERROR_THROTTLED, "wait", FALSE, TRUE },
++    { "2fa+timeout@tuta.example", GOA_TUTA_ERROR_FAILED, "timeout", TRUE, FALSE },
++    { "2fa+transport_failed@tuta.example", GOA_TUTA_ERROR_FAILED, "transport_failed", TRUE, FALSE },
++  };
++
++  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(GoaTutaHelper) helper = waiting (cases[i].email);
++      g_autoptr(GError) error = NULL;
++      g_autofree char *expected = NULL;
++
++      g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++      g_assert_error (error, GOA_TUTA_ERROR, cases[i].code);
++      g_assert_nonnull (strstr (error->message, cases[i].says));
++      g_clear_error (&error);
++      g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++
++      /* The second code goes to the waiting sign-in only if it is kept;
++       * otherwise the request opens a new one. */
++      expected = g_strconcat ("login login+pending",
++                              cases[i].kept ? " login+pending" :
++                              cases[i].cancelled ? " cancel_sign_in login" : " login",
++                              NULL);
++      assert_ops (expected);
++    }
++}
++
++static void
++test_a_fresh_sign_in_drops_the_waiting_one (void)
++{
++  g_autoptr(GoaTutaHelper) helper = waiting ("2fa@tuta.example");
++  g_autoptr(GError) error = NULL;
++
++  /* Another password is checked, not taken for the waiting sign-in's. */
++  g_assert_false (goa_tuta_helper_sign_in (helper, "wrong", "123456", NULL, &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED);
++  g_clear_error (&error);
++  assert_ops ("login cancel_sign_in login");
++
++  /* So is a sign-in without a code. */
++  g_clear_pointer (&helper, goa_tuta_helper_free);
++  helper = waiting ("2fa@tuta.example");
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_SECOND_FACTOR_REQUIRED);
++  assert_ops ("login cancel_sign_in login");
++}
++
++static void
++test_a_waiting_sign_in_is_cancelled_alone (void)
++{
++  g_autoptr(GoaTutaHelper) helper = waiting ("2fa@tuta.example");
++  g_autoptr(GError) error = NULL;
++  g_autofree char *session = NULL;
++
++  g_assert_true (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++  g_clear_error (&error);
++
++  g_assert_true (goa_tuta_helper_cancel_sign_in (helper, NULL, &error));
++  g_assert_true (goa_tuta_helper_cancel_sign_in (helper, NULL, &error));
++  g_assert_no_error (error);
++  session = goa_tuta_helper_dup_session (helper);
++  g_assert_nonnull (session);
++  assert_ops ("login login+pending login cancel_sign_in");
++}
++
++static void
++test_revoke_closes_the_waiting_sign_in_too (void)
++{
++  const struct
++  {
++    const char *email;
++    gboolean succeeds;
++    gboolean keeps_session;
++  } cases[] = {
++    { "2fa@tuta.example", TRUE, FALSE },
++    { "2fa-stuck@tuta.example", FALSE, TRUE },
++    { "2fa-uncancellable@tuta.example", FALSE, FALSE },
++  };
++
++  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
++    {
++      g_autoptr(GoaTutaHelper) helper = waiting (cases[i].email);
++      g_autoptr(GError) error = NULL;
++      g_autofree char *session = NULL;
++
++      g_assert_true (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++      g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++      g_clear_error (&error);
++
++      g_assert_cmpint (goa_tuta_helper_revoke (helper, NULL, &error), ==, cases[i].succeeds);
++      g_assert_true ((error == NULL) == cases[i].succeeds);
++      session = goa_tuta_helper_dup_session (helper);
++      g_assert_true ((session != NULL) == cases[i].keeps_session);
++      assert_ops ("login login+pending login cancel_sign_in revoke");
++    }
++}
++
++static void
++test_signing_in_again_closes_the_old_session (void)
++{
++  /* A sign-in succeeds whether or not the old session could be closed. */
++  const char *emails[] = { "ada@tuta.example", "gone@tuta.example", "stuck@tuta.example" };
++
++  for (guint i = 0; i < G_N_ELEMENTS (emails); i++)
++    {
++      g_autoptr(GoaTutaHelper) helper = signed_in (emails[i]);
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GPtrArray) log = NULL;
++      g_autofree char *session = NULL;
++      JsonObject *revoked;
++
++      g_assert_true (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, NULL, &error));
++      g_assert_no_error (error);
++      assert_ops ("login login revoke");
++
++      log = requests ();
++      revoked = json_object_get_object_member (request_at (log, 2), "session");
++      g_assert_cmpstr (json_object_get_string_member (revoked, "access_token"), ==, "token-1");
++      session = goa_tuta_helper_dup_session (helper);
++      g_assert_nonnull (strstr (session, "token-2"));
++    }
++}
++
++static void
++test_only_sign_ins_end_the_waiting_one (void)
++{
++  g_autoptr(GoaTutaHelper) helper = waiting ("2fa@tuta.example");
++  g_autoptr(GError) error = NULL;
++
++  /* Another operation's refusal says nothing about the waiting sign-in. */
++  goa_tuta_helper_restore_session (helper,
++                                   "{\"login\":\"2fa@tuta.example\",\"access_token\":\"token\"}",
++                                   &error);
++  g_assert_false (call (helper, "throttled", &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_THROTTLED);
++  g_clear_error (&error);
++  g_assert_true (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++  g_assert_no_error (error);
++  assert_ops ("login list_labels login+pending revoke");
++
++  /* A sign-in that answers without a session is closed. */
++  g_clear_pointer (&helper, goa_tuta_helper_free);
++  helper = waiting ("2fa+no_session@tuta.example");
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++  g_assert_error (error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_FAILED);
++  assert_ops ("login login+pending cancel_sign_in");
++}
++
++static gpointer
++cancel_soon (gpointer cancellable)
++{
++  g_usleep (500 * 1000);
++  g_cancellable_cancel (cancellable);
++  return NULL;
++}
++
++static void
++test_a_cancelled_caller_is_told_so (void)
++{
++  g_autoptr(GoaTutaHelper) helper = waiting ("2fa@tuta.example");
++  g_autoptr(GCancellable) cancelled = g_cancellable_new ();
++  g_autoptr(GCancellable) later = g_cancellable_new ();
++  g_autoptr(JsonObject) params = json_object_new ();
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GPtrArray) log = NULL;
++  GThread *thread;
++
++  /* Nothing is sent, and a waiting sign-in is kept, to cancel it later. */
++  g_cancellable_cancel (cancelled);
++  g_assert_false (goa_tuta_helper_cancel_sign_in (helper, cancelled, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++  g_clear_error (&error);
++  g_assert_false (goa_tuta_helper_revoke (helper, cancelled, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++  g_clear_error (&error);
++  g_assert_false (goa_tuta_helper_sign_in (helper, PASSWORD, NULL, cancelled, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++  g_clear_error (&error);
++  assert_ops ("login");
++
++  g_assert_true (goa_tuta_helper_sign_in (helper, PASSWORD, "123456", NULL, &error));
++  g_assert_null (goa_tuta_helper_call (helper, "list_labels", NULL, cancelled, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++  g_clear_error (&error);
++  g_assert_false (goa_tuta_helper_revoke (helper, cancelled, &error));
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++  g_clear_error (&error);
++  assert_ops ("login login+pending");
++
++  /* While the helper has the request. */
++  json_object_set_string_member (params, "folder", "hang");
++  thread = g_thread_new ("cancel", cancel_soon, later);
++  g_assert_null (goa_tuta_helper_call (helper, "list_labels", params, later, &error));
++  g_thread_join (thread);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
++  g_clear_error (&error);
++  g_assert_true (call (helper, NULL, &error));
++  g_assert_no_error (error);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_autofree char *dir = NULL;
++  int ret;
++
++  /* Ignores SIGPIPE, as it is in goa-daemon. */
++  g_networking_init ();
++  g_test_init (&argc, &argv, NULL);
++  g_assert_cmpint (argc, ==, 2);
++  fake_helper = argv[1];
++  dir = g_dir_make_tmp ("test-tuta-XXXXXX", NULL);
++  log_path = g_build_filename (dir, "requests", NULL);
++  g_setenv ("FAKE_TUTA_LOG", log_path, TRUE);
++
++  g_test_add_func ("/tuta/one-helper-owns-the-session", test_one_helper_owns_the_session);
++  g_test_add_func ("/tuta/a-kept-session-needs-no-password", test_a_kept_session_needs_no_password);
++  g_test_add_func ("/tuta/second-factor", test_second_factor);
++  g_test_add_func ("/tuta/cancelled-second-factor", test_cancelled_second_factor);
++  g_test_add_func ("/tuta/refused-sign-ins", test_refused_sign_ins);
++  g_test_add_func ("/tuta/callers-cannot-touch-credentials", test_callers_cannot_touch_credentials);
++  g_test_add_func ("/tuta/revoke", test_revoke);
++  g_test_add_func ("/tuta/errors-on-a-session", test_errors_on_a_session);
++  g_test_add_func ("/tuta/a-broken-helper-is-replaced", test_a_broken_helper_is_replaced);
++  g_test_add_func ("/tuta/no-helper", test_no_helper);
++  g_test_add_func ("/tuta/a-dead-waiting-sign-in-is-dropped", test_a_dead_waiting_sign_in_is_dropped);
++  g_test_add_func ("/tuta/a-fresh-sign-in-drops-the-waiting-one", test_a_fresh_sign_in_drops_the_waiting_one);
++  g_test_add_func ("/tuta/a-waiting-sign-in-is-cancelled-alone", test_a_waiting_sign_in_is_cancelled_alone);
++  g_test_add_func ("/tuta/revoke-closes-the-waiting-sign-in-too", test_revoke_closes_the_waiting_sign_in_too);
++  g_test_add_func ("/tuta/signing-in-again-closes-the-old-session", test_signing_in_again_closes_the_old_session);
++  g_test_add_func ("/tuta/a-cancelled-caller-is-told-so", test_a_cancelled_caller_is_told_so);
++  g_test_add_func ("/tuta/only-sign-ins-end-the-waiting-one", test_only_sign_ins_end_the_waiting_one);
++
++  ret = g_test_run ();
++  g_unlink (log_path);
++  g_rmdir (dir);
++  return ret;
++}
+diff --git a/src/goabackend/test-tuta-helper.py b/src/goabackend/test-tuta-helper.py
+new file mode 100755
+index 0000000..a3f94e9
+--- /dev/null
++++ b/src/goabackend/test-tuta-helper.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++"""A stand-in for tuta-helper in serve mode, for test-tuta-helper.c.
++
++It speaks the protocol of tuta-unofficial-sdk with made-up accounts and never
++connects anywhere. Each request is appended to $FAKE_TUTA_LOG with the pid.
++"""
++import json
++import os
++import sys
++import time
++
++PASSWORD = "right password"
++sign_ins = 0
++
++
++def answer(request):
++    global sign_ins
++    op = request.get("op")
++    if request.get("version") != 1:
++        return {"error": {"code": "unsupported_version"}}
++    if op == "login":
++        user = request["email"].split("@")[0]
++        if request["password"] != PASSWORD:
++            return {"error": {"code": "login_failed"}}
++        if user == "key":
++            return {"error": {"code": "unsupported_webauthn"}}
++        if user == "old":
++            return {"error": {"code": "client_outdated"}}
++        # "2fa..." accounts want a code. "2fa+CODE" answers the code with that
++        # error and no waiting session, as when a retry would not help.
++        if user.startswith("2fa"):
++            waiting = request.get("pending_session")
++            pending = {"login": request["email"], "access_token": "pending-token"}
++            if waiting is not None and waiting != pending:
++                return {"error": {"code": "invalid_request"}}
++            if waiting is None or "totp" not in request:
++                return {"error": {"code": "second_factor_required",
++                                  "pending_session": pending}}
++            if user == "2fa+no_session":
++                return {"result": {}}
++            if "+" in user:
++                return {"error": {"code": user.split("+")[1]}}
++            if request["totp"] != "123456":
++                return {"error": {"code": "second_factor_failed",
++                                  "pending_session": pending}}
++        sign_ins += 1
++        return {"result": {"session": {"login": request["email"],
++                                       "access_token": f"token-{sign_ins}"}}}
++    if op == "cancel_sign_in":
++        if request["pending_session"]["login"].startswith("2fa-uncancellable"):
++            return {"error": {"code": "revoke_failed"}}
++        return {"result": {}}
++    session = request.get("session", {})
++    if not session.get("access_token", "").startswith("token"):
++        return {"error": {"code": "session_invalid"}}
++    user = session["login"].split("@")[0]
++    if op == "revoke":
++        if user.endswith("stuck"):
++            return {"error": {"code": "revoke_failed"}}
++        if user == "gone":
++            return {"error": {"code": "session_revoked"}}
++        return {"result": {}}
++    folder = request.get("folder")
++    if folder == "crash":
++        sys.exit(1)
++    if folder == "hang":
++        time.sleep(60)
++    if folder == "garbage":
++        return None
++    if folder == "revoked":
++        return {"error": {"code": "session_revoked"}}
++    if folder == "throttled":
++        return {"error": {"code": "rate_limited"}}
++    return {"result": {"labels": []}}
++
++
++def main():
++    if json.loads(sys.stdin.readline()) != {"version": 1, "op": "serve"}:
++        sys.exit(1)
++    print(json.dumps({"version": 1, "result": {"serving": True}}), flush=True)
++    for line in sys.stdin:
++        request = json.loads(line)
++        with open(os.environ["FAKE_TUTA_LOG"], "a", encoding="utf-8") as log:
++            log.write(json.dumps({"pid": os.getpid(), "request": request}) + "\n")
++        reply = answer(request)
++        print("garbage" if reply is None else json.dumps({"version": 1, **reply}),
++              flush=True)
++
++
++if __name__ == "__main__":
++    main()

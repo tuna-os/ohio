@@ -19,15 +19,18 @@ limits to it:
 - redirects are not followed;
 - a certificate error can not be ignored, nor mail sent unencrypted.
 
-Matrix, OAuth mail, Nextcloud and IMAP follow the limits. Google and
-Microsoft 365 only get the address, as login_hint, because GOA has their
-servers built in. A dialog that nobody filled in works as before.
+Matrix, OAuth mail, Nextcloud and IMAP follow the limits. Google,
+Microsoft 365 and iCloud only get the address, because GOA has their
+servers built in: the first two as login_hint, iCloud in its entry. The
+person still types the app-specific password there. A dialog that nobody
+filled in works as before.
 
 Upstream-Status: Inappropriate [used only by the address provider, which is carried only in TunaOS]
 Exit: drop it together with that provider.
 
 Assisted-by: Claude Code
 ---
+ src/goabackend/goaicloudprovider.c      | 17 +++++
  src/goabackend/goaimapsmtpprovider.c    | 63 +++++++++++++++-
  src/goabackend/goamailoauthprovider.c   | 35 +++++++++
  src/goabackend/goamatrixprovider.c      | 50 +++++++++++++
@@ -36,8 +39,50 @@ Assisted-by: Claude Code
  src/goabackend/goaowncloudprovider.c    | 97 +++++++++++++++++++++++--
  src/goabackend/goaprovider-priv.h       | 32 ++++++++
  src/goabackend/goaprovider.c            | 91 +++++++++++++++++++++++
- 8 files changed, 369 insertions(+), 12 deletions(-)
+ 9 files changed, 386 insertions(+), 12 deletions(-)
 
+diff --git a/src/goabackend/goaicloudprovider.c b/src/goabackend/goaicloudprovider.c
+index 1a4f13b..918093e 100644
+--- a/src/goabackend/goaicloudprovider.c
++++ b/src/goabackend/goaicloudprovider.c
+@@ -21,6 +21,7 @@
+ #include "goaicloud.h"
+ #include "goaobjectskeletonutils.h"
+ #include "goaprovider.h"
++#include "goaprovider-priv.h"
+ #include "goaproviderdialog.h"
+ #include "goautils.h"
+ 
+@@ -355,6 +356,21 @@ create_account_details_ui (AccountData *data)
+   goa_provider_dialog_set_state (dialog, GOA_DIALOG_IDLE);
+ }
+ 
++/* The address that the person already typed. The servers are always Apple's. */
++static void
++fill_address (GoaProvider *provider,
++              AccountData *data)
++{
++  const char *address = goa_provider_get_prefill (provider, GOA_PREFILL_ADDRESS);
++
++  if (address == NULL)
++    return;
++
++  gtk_editable_set_text (GTK_EDITABLE (data->address), address);
++  gtk_editable_set_editable (GTK_EDITABLE (data->address), !goa_icloud_address_is_valid (address));
++  gtk_widget_grab_focus (data->password);
++}
++
+ static void
+ check_thread (GTask        *task,
+               gpointer      source,
+@@ -495,6 +511,7 @@ add_account (GoaProvider         *provider,
+   g_task_set_task_data (task, data, account_data_free);
+ 
+   create_account_details_ui (data);
++  fill_address (provider, data);
+   g_signal_connect_object (data->dialog, "notify::state",
+                            G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
+   goa_provider_task_run_in_dialog (task, data->dialog);
 diff --git a/src/goabackend/goaimapsmtpprovider.c b/src/goabackend/goaimapsmtpprovider.c
 index 0cb7932..7d97a64 100644
 --- a/src/goabackend/goaimapsmtpprovider.c
@@ -614,10 +659,10 @@ index 9ada3ab..cff4c3a 100644
   * GOA_PROVIDER_EXTENSION_POINT_NAME:
   *
 diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
-index 979fdc3..dccfe66 100644
+index 8756033..0fdca24 100644
 --- a/src/goabackend/goaprovider.c
 +++ b/src/goabackend/goaprovider.c
-@@ -573,6 +573,97 @@ goa_provider_get_provider_features_infos (void)
+@@ -576,6 +576,97 @@ goa_provider_get_provider_features_infos (void)
  
  /* ---------------------------------------------------------------------------------------------------- */
  

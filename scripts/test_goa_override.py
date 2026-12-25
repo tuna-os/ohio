@@ -120,6 +120,17 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertNotRegex(patch, r"(?m)^\+  'goamailoauth\.c',$")
         self.assertIn("# - 0011 ", ELEMENT.read_text())
 
+    def test_the_tuta_helper_client_is_carried_but_not_shipped(self) -> None:
+        # The session boundary for Tuta accounts (#399). Using the unofficial
+        # SDK is a maintainer's decision: nothing but the test builds it.
+        patch = next(PATCHES.glob("0018-*.patch")).read_text()
+        for name in ("goatutahelper.c", "goatutahelper.h", "test-tuta-helper.c", "test-tuta-helper.py"):
+            self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
+        self.assertIn("+test('tuta-helper', test_tuta_helper,", patch)
+        self.assertNotRegex(patch, r"(?m)^\+  'goatutahelper\.c',$")
+        self.assertNotIn("libgoa_backend_sources", patch)
+        self.assertIn("# - 0018 ", ELEMENT.read_text())
+
     def test_the_mail_oauth_provider_is_carried_but_off(self) -> None:
         # It touches sign-in, so turning it on is a decision of its own
         # (#359). evolution-data-server knows its type (#368).
@@ -163,6 +174,24 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         )
         self.assertIn("# - 0016 ", ELEMENT.read_text())
 
+    def test_the_icloud_provider_is_carried_but_off(self) -> None:
+        # One sign-in for iCloud mail, calendar and contacts (#396). It waits
+        # for a check with a real Apple Account before it ships.
+        patch = next(PATCHES.glob("0020-*.patch")).read_text()
+        for name in ("goaicloud.c", "goaicloudprovider.c", "test-icloud.c"):
+            self.assertIn(f"+++ b/src/goabackend/{name}\n", patch)
+        self.assertIn("+++ b/src/daemon/test-icloud-daemon.py\n", patch)
+        self.assertRegex(patch, r"(?m)^\+option\('icloud', type: 'boolean', value: false,")
+        self.assertRegex(
+            patch,
+            r"(?m)^\+if enable_icloud\n"
+            r"\+  libgoa_backend_sources \+= files\('goaicloud\.c', 'goaicloudprovider\.c'\)\n"
+            r"\+endif$",
+        )
+        self.assertIn("# - 0020 ", ELEMENT.read_text())
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn("'#undef GOA_ICLOUD_ENABLED' \"$work/image/config.h\"", script)
+
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
         # Published images have no OAuth mail provider; the live check of the
         # sign-in needs one (#387).
@@ -170,12 +199,16 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         settings = [line for line in variables.splitlines() if not line.lstrip().startswith("#")]
         self.assertEqual(
             "\n".join(settings).rstrip(),
+            "  goa-icloud: 'false'\n"
             "  meson-local: >-\n"
             "    -Dkerberos=true\n"
+            "    -Dicloud=%{goa-icloud}\n"
             "  (?):\n"
+            "  - goa_icloud == true:\n"
+            "      goa-icloud: 'true'\n"
             "  - goa_mail_oauth == true:\n"
             "      meson-local: >-\n"
-            "        -Dkerberos=true -Dmail_oauth=true",
+            "        -Dkerberos=true -Dmail_oauth=true -Dicloud=%{goa-icloud}",
         )
         self.assertEqual(ELEMENT.read_text().count("-Dmail_oauth"), 1)
         project = (ROOT / "project.conf").read_text()
@@ -184,25 +217,62 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             r"(?m)^  goa_mail_oauth:\n    type: bool\n    description: .*not for published images.*\n"
             r"    default: false$",
         )
-        # Neither CI nor a recipe sets it.
+        self.assertRegex(
+            project,
+            r"(?m)^  goa_icloud:\n    type: bool\n    description: .*not for published images.*\n"
+            r"    default: false$",
+        )
+        # Neither CI nor a recipe sets either.
         callers = [ROOT / "Justfile", ROOT / "iso.justfile"]
         callers += [path for path in (ROOT / ".github").rglob("*") if path.is_file()]
         self.assertGreater(len(callers), 2)
         for path in callers:
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
+            self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
+
+    def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
+        """Runs the lines of a test script that read the meson options."""
+        script = (ROOT / "scripts" / name).read_text()
+        reader = re.search(r"(?ms)^# The element's options\b.*?^done$", script)
+        self.assertIsNotNone(reader, name)
+        with tempfile.NamedTemporaryFile("w", suffix=".bst") as copy:
+            copy.write(element)
+            copy.flush()
+            return subprocess.run(
+                ["bash", "-c", f'set -euo pipefail; element=$1\n{reader[0]}\nprintf "%s\\n" "${{options[@]}}"',
+                 "bash", copy.name],
+                text=True, capture_output=True,
+            )
 
     def test_the_test_scripts_read_the_images_options_only(self) -> None:
-        # Not those of the goa_mail_oauth branch, or the check that the image
-        # has no OAuth mail provider would test the wrong build.
+        # With the element's variables resolved, and not those of a test build
+        # branch: or the check that the image leaves a provider out would test
+        # the wrong build.
+        element = ELEMENT.read_text()
+        off = "\n  goa-icloud: 'false'\n"
+        self.assertIn(off, element)
         for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
-            script = (ROOT / "scripts" / name).read_text()
-            command = re.search(r"(?m)^mapfile -t options < <\((sed .*)\)$", script)
-            self.assertIsNotNone(command, name)
-            result = subprocess.run(
-                ["bash", "-c", f'element=$1; {command[1]}', "bash", str(ELEMENT)],
-                text=True, capture_output=True, check=True,
-            )
-            self.assertEqual(result.stdout, "-Dkerberos=true\n", name)
+            for icloud, text in (("false", element), ("true", element.replace(off, "\n  goa-icloud: 'true'\n"))):
+                result = self.read_options(name, text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"-Dkerberos=true\n-Dicloud={icloud}\n", name)
+
+    def test_the_test_scripts_refuse_an_option_they_cannot_read(self) -> None:
+        # A skipped option would build with meson's default instead.
+        element = ELEMENT.read_text()
+        line = "\n    -Dicloud=%{goa-icloud}\n"
+        self.assertIn(line, element)
+        broken = {
+            "unknown variable": element.replace(line, "\n    -Dicloud=%{other}\n"),
+            "no default": element.replace("\n  goa-icloud: 'false'\n", "\n"),
+            "two on a line": element.replace(line, "\n    -Dicloud=true -Dman=true\n"),
+            "deeper": element.replace(line, "\n      -Dicloud=true\n"),
+        }
+        for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
+            for case, text in broken.items():
+                result = self.read_options(name, text)
+                self.assertNotEqual(result.returncode, 0, f"{name}: {case}")
+                self.assertIn("cannot read", result.stderr, f"{name}: {case}")
 
     def test_sandboxed_apps_get_credentials_by_grant_only(self) -> None:
         # The caller filter (#361). Its own tests cover what it decides; this
@@ -297,33 +367,42 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
     def test_accounts_by_address_are_carried_and_tested_in_both_builds(self) -> None:
         # One address, its services found, confirmed and signed in to (#360).
         element = ELEMENT.read_text()
-        self.assertIn("# - 0018 to 0021 ", element)
+        self.assertIn("# - 0021 to 0024 ", element)
         for number, path in (
-            ("0018", "src/goabackend/goaprovider-priv.h"),
-            ("0019", "src/daemon/test-account-group-daemon.py"),
-            ("0020", "src/goabackend/goaaddressprovider.c"),
-            ("0020", "src/goabackend/test-address-plan.c"),
-            ("0021", "src/daemon/test-address-dialog.py"),
+            ("0021", "src/goabackend/goaprovider-priv.h"),
+            ("0022", "src/daemon/test-account-group-daemon.py"),
+            ("0023", "src/goabackend/goaaddressprovider.c"),
+            ("0023", "src/goabackend/test-address-plan.c"),
+            ("0024", "src/daemon/test-address-dialog.py"),
         ):
             self.assertIn(f"+++ b/{path}\n", next(PATCHES.glob(f"{number}-*.patch")).read_text())
             # The mail sign-in stays off (#366).
             self.assertNotIn("+++ b/meson_options.txt\n", next(PATCHES.glob(f"{number}-*.patch")).read_text())
         # A sandboxed app may not remove a group.
-        group = next(PATCHES.glob("0019-*.patch")).read_text()
+        group = next(PATCHES.glob("0022-*.patch")).read_text()
         self.assertIn('\n+  { IFACE "AccountGroup", "RemoveFromGroup" },\n', group)
+        # One table says which provider hosts an address, and has iCloud only
+        # where its provider is built.
+        plan = next(PATCHES.glob("0023-*.patch")).read_text()
+        self.assertIn("\n+} hosted[] = {\n", plan)
+        self.assertIn("\n-is_microsoft (GResolver ", plan)
+        self.assertRegex(plan, r'\n\+#ifdef GOA_ICLOUD_ENABLED\n(\+  .*\n)+\+  \{ "mac\.com", .*\n\+#endif\n')
         # Half of the behaviour depends on whether there is an OAuth mail
         # provider, so both builds run the tests.
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         tests = "address-plan account-group-daemon address-dialog"
-        self.assertIn(f'run_tests "$work/image" {tests}\n', script)
-        self.assertIn(f"mail-oauth-daemon \\\n    {tests}\n", script)
+        self.assertIn(f'run_tests "$work/image" discovery {tests}\n', script)
+        self.assertIn(f" tuta-helper {tests}\n", script)
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r'(?m)^run_tests "\$work/build" matrix-auth mail-oauth mail-oauth-daemon \\$')
+        self.assertIn(
+            'run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \\\n'
+            "    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog\n", script)
+        self.assertNotIn("icloud-daemon", script.split('run_tests "$work/image"')[1].split("\n")[0])
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
-        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true$')
+        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true$')
         # Meson calls a skipped daemon test a success; CI has the tools for it.
         self.assertIn('"result": "SKIP"', script)
         self.assertIn("--fuzz=0", script)

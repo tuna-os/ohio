@@ -32,7 +32,7 @@
 #   needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
 # - 0012 adds a library that finds the Matrix, mail, calendar, contacts and
 #   Nextcloud services of one address (tuna-desktop
-#   docs/design/accounts-sso.md, #1692). 0020 uses it. Written here (#357):
+#   docs/design/accounts-sso.md, #1692). 0023 uses it. Written here (#357):
 #   add it to the fork before the next export, or that drops it.
 # - 0013 adds the OAuth mail provider on top of 0011 (#359), behind the
 #   meson option mail_oauth. The option is off by default and stays off here,
@@ -65,22 +65,41 @@
 #   the dialog waited for ever when it failed right after it began, and
 #   Settings used freed memory when the person closed the dialog. Fixes of
 #   0002 and 0013, so they go into the fork.
-# - 0018 to 0021 add the accounts of one address together (#360, tuna-desktop
+# - 0018 adds the client of tuta-helper, from the unofficial Tuta SDK
+#   (#399): it keeps one helper and the session of a Tuta account. Only its
+#   test is built, against a fake helper; `just test-goa-providers` runs it.
+#   There is no provider and no helper in the image. Offering the unofficial
+#   SDK is a maintainer's decision, after a security review. Ohio's own until
+#   it lands in the fork, as 0010.
+# - 0019 makes 0012's library name the Microsoft 365 provider ("ms_graph")
+#   for outlook.com, hotmail.com and live.com addresses, and for domains
+#   whose preferred MX host is Exchange Online's (#395). It needs 0012 and
+#   goes into the fork with it. 0023 uses it.
+# - 0020 adds an iCloud provider (#396): one app-specific password for mail,
+#   calendar and contacts, behind the meson option icloud. The option is off
+#   by default and stays off here until a real Apple Account has been checked;
+#   `just test-goa-providers` turns it on for its tests, and the project option
+#   goa_icloud for a test image that must not be published (docs/build.md).
+#   evolution-data-server knows the type through Ohio's patch to it.
+#   Ohio's own until it lands in the fork, as 0010.
+# - 0021 to 0024 add the accounts of one address together (#360, tuna-desktop
 #   docs/design/accounts-sso.md). Ohio's own until they land in the fork, as
 #   0010. `just test-goa-providers` runs their tests, with fake servers and a
 #   display of its own.
-#   - 0018 lets a provider's own sign-in dialog be opened filled in, and bound
-#     to the servers that the person confirmed. It needs 0002, 0011 and 0013.
-#   - 0019 gives goa-daemon the group of an account (Group and GroupAddress in
+#   - 0021 lets a provider's own sign-in dialog be opened filled in, and bound
+#     to the servers that the person confirmed. It needs 0002, 0011, 0013
+#     and 0020.
+#   - 0022 gives goa-daemon the group of an account (Group and GroupAddress in
 #     accounts.conf, org.gnome.OnlineAccounts.AccountGroup on the bus) and
 #     removes one member or all, each through its own provider. It needs 0003,
 #     and 0014 to keep sandboxed apps from removing accounts.
-#   - 0020 adds "Accounts by Address": it finds the services with 0012, shows
-#     every server, and then opens the providers' own sign-ins. routes[] in
-#     goaaddressplan.c says which domains and mail servers belong to Google or
-#     Microsoft 365. Without the OAuth mail provider (0013), mail is offered
-#     with a password, turned off until the person chooses it.
-#   - 0021 asks whether to remove one account of a group or all, and says which
+#   - 0023 adds "Accounts by Address": it finds the services with 0012, shows
+#     every server, and then opens the providers' own sign-ins. hosted[] in
+#     goadiscovery.c, which takes the place of 0019's check, says which domains
+#     and mail servers belong to Google or Microsoft 365, and which to iCloud
+#     where 0020's provider is built. Without the OAuth mail provider (0013),
+#     mail is offered with a password, turned off until the person chooses it.
+#   - 0024 asks whether to remove one account of a group or all, and says which
 #     servers did not confirm that the sign-in has ended.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
@@ -125,17 +144,21 @@ depends:
 - freedesktop-sdk.bst:components/krb5.bst
 
 variables:
+  goa-icloud: 'false'
   # GOA's Kerberos provider ("Enterprise Login" in Online Accounts) and
   # goa-identity-service. Upstream defaults this on; state it so a changed
   # default can't drop it silently (#116).
   meson-local: >-
     -Dkerberos=true
+    -Dicloud=%{goa-icloud}
   # Test builds only (docs/build.md). The test scripts read the image's
   # options above by their indentation, so keep these deeper.
   (?):
+  - goa_icloud == true:
+      goa-icloud: 'true'
   - goa_mail_oauth == true:
       meson-local: >-
-        -Dkerberos=true -Dmail_oauth=true
+        -Dkerberos=true -Dmail_oauth=true -Dicloud=%{goa-icloud}
 
 config:
   build-commands:

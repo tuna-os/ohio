@@ -472,10 +472,10 @@ index 08f9feb..e9d1f9c 100644
  
  static void
 diff --git a/src/daemon/meson.build b/src/daemon/meson.build
-index 70e6055..5848b0b 100644
+index 9b9dea6..a0474bc 100644
 --- a/src/daemon/meson.build
 +++ b/src/daemon/meson.build
-@@ -52,6 +52,16 @@ if enable_mail_oauth and python3.found()
+@@ -61,6 +61,16 @@ if enable_icloud and python3.found()
    )
  endif
  
