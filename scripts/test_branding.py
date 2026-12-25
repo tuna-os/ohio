@@ -211,8 +211,8 @@ class RuntimeCheckTests(unittest.TestCase):
         self.write(f"usr/share/plymouth/themes/{theme}/{theme}.plymouth", "")
         for icons in ("icons/hicolor/scalable/apps", "pixmaps"):
             self.write(f"usr/share/{icons}/{self.env['TUNAOS_PROJECT_ID']}.svg", "")
-        self.stub("fastfetch", f"{self.env['SIBLING_NAME']} part of {self.env['TUNAOS_PROJECT_NAME']}, "
-                  f"built on {self.env['SIBLING_BASE']}")
+        self.stub("fastfetch", f"system    {self.env['SIBLING_NAME']}  ·  part of {self.env['TUNAOS_PROJECT_NAME']}\n"
+                  f"built on  {self.env['SIBLING_BASE']}")
         self.bootc_status(rollback=True)
         self.booted_entry = self.entry("boot/efi", "new", self.env["SIBLING_NAME"], self.BOOTED)
 

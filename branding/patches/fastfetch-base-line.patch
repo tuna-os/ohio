@@ -1,0 +1,23 @@
+Accept the fastfetch base on its own line
+
+The rendered fastfetch config prints "part of <project>" and "built on <base>"
+as two modules, but check_fastfetch still expects "part of <project>, built on
+<base>" in one line, so the check fails on every boot. Require the same parts
+in the same order, with anything between them.
+
+Belongs in tuna-os/tunaOS scripts/branding/verify-sibling-branding.sh. Delete
+this patch when branding/tunaos.pin includes the fix.
+
+diff --git a/rootfs/usr/libexec/tunaos/verify-sibling-branding b/rootfs/usr/libexec/tunaos/verify-sibling-branding
+index 595d00a7..6e123e7a 100755
+--- a/rootfs/usr/libexec/tunaos/verify-sibling-branding
++++ b/rootfs/usr/libexec/tunaos/verify-sibling-branding
+@@ -138,7 +138,7 @@ check_fastfetch() {
+ 	out="$(HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CONFIG_DIRS="${R}/etc/xdg" \
+ 		fastfetch --pipe -l none 2>&1 || true)"
+ 	rm -rf "$home"
+-	if [[ "$out" == *"${SIBLING_NAME}"*"part of ${TUNAOS_PROJECT_NAME}, built on ${SIBLING_BASE}"* ]]; then
++	if [[ "$out" == *"${SIBLING_NAME}"*"part of ${TUNAOS_PROJECT_NAME}"*"built on"*"${SIBLING_BASE}"* ]]; then
+ 		pass fastfetch "names ${SIBLING_NAME}, part of ${TUNAOS_PROJECT_NAME}"
+ 	else
+ 		fail fastfetch "output does not name '${SIBLING_NAME}' and 'part of ${TUNAOS_PROJECT_NAME}': $(printf '%s' "$out" | grep -m1 -i 'part of\|system' | tr -d '\033')"
