@@ -5,8 +5,7 @@ the base in a separate "built on" module. The check still required both on one
 line, so every image failed with failed=fastfetch.
 
 Upstream-Status: Pending
-Upstream: https://github.com/tuna-os/tunaOS/blob/main/scripts/branding/verify-sibling-branding.sh
-(tuna-os/tunaOS issue not filed yet; put its link here once it is)
+Upstream: https://github.com/tuna-os/tunaOS/issues/6216
 # Exit: Delete this patch when branding/tunaos.pin includes the fix.
 
 diff --git a/rootfs/usr/libexec/tunaos/verify-sibling-branding b/rootfs/usr/libexec/tunaos/verify-sibling-branding
