@@ -1,10 +1,8 @@
-# Runa (tuna-desktop's runa/ on its branch): the shell and settings of Ohio's
-# session, drawn by Rune instead of GTK. Compositor, session and services are
-# tuna/tuna-desktop.bst's.
-#
-# It installs the session file, tuna.desktop, in the place of the GTK shell's.
-# The session keeps its id, so accounts, GDM's FallbackSession, automatic
-# logins and the live ISO that name "tuna" need no change.
+# Runa Tuna (tuna-desktop's runa/ on its branch): Tuna Desktop with its shell
+# and settings drawn by Rune instead of GTK. Experimental and opt-in: it adds
+# "Runa Tuna (experimental)" to the login screen's sessions and Tuna Settings
+# to that session. Tuna Desktop's own session stays the default, and nothing
+# in it changes. Compositor, session and services are tuna/tuna-desktop.bst's.
 #
 # Without a working Vulkan driver, or after three failed starts, runa-tuna
 # starts tuna-shell-gtk in its place.
@@ -1021,9 +1019,9 @@ config:
     for bin in runa-tuna tuna-settings; do
       install -Dm0755 "runa/target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
-  - install -Dm0644 runa/data/tuna.desktop "%{install-root}%{datadir}/wayland-sessions/tuna.desktop"
+  - install -Dm0644 runa/data/runa.desktop "%{install-root}%{datadir}/wayland-sessions/runa.desktop"
   - |
-    # Quick settings open it. GNOME Settings stays, for the pages it lacks.
+    # Only in Runa's session; the default one keeps GNOME Settings alone.
     settings=runa/.deps/rune-adwaita/apps/tuna-settings
     install -Dm0644 $settings/data/org.tunaos.Settings.desktop \
       "%{install-root}%{datadir}/applications/org.tunaos.Settings.desktop"

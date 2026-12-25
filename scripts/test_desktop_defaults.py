@@ -1254,25 +1254,18 @@ class GdmFallbackSessionTests(unittest.TestCase):
         self.assertIn("FallbackSession=tuna", (ROOT / "files/tuna/custom.conf").read_text())
 
 
-class OnlySessionTests(unittest.TestCase):
-    """Ohio's one session runs Runa, under the id everything else names."""
+class RunaSessionTests(unittest.TestCase):
+    """Runa is an extra session; the default one stays the GTK shell's."""
 
-    def test_only_runa_installs_the_session_file(self) -> None:
-        line = '"%{install-root}%{datadir}/wayland-sessions/tuna.desktop"'
-        self.assertNotIn(line, (ROOT / "elements/tuna/tuna-desktop.bst").read_text())
+    def test_runa_adds_a_session_without_replacing_the_default(self) -> None:
         runa = (ROOT / "elements/tuna/runa.bst").read_text()
-        self.assertIn(f"runa/data/tuna.desktop {line}", runa)
-        self.assertEqual(runa.count("wayland-sessions/"), 1)
+        self.assertIn('wayland-sessions/runa.desktop"', runa)
+        self.assertNotIn("wayland-sessions/tuna.desktop", runa)
+        self.assertIn(
+            'wayland-sessions/tuna.desktop"',
+            (ROOT / "elements/tuna/tuna-desktop.bst").read_text(),
+        )
         self.assertIn("- tuna/runa.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
-
-    def test_the_gtk_shell_stays_for_machines_without_vulkan(self) -> None:
-        element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
-        self.assertIn(" tuna-shell-gtk ", element)
-
-    def test_the_system_proof_wants_runa(self) -> None:
-        proof = (ROOT / "scripts/system-proof.sh").read_text()
-        self.assertIn('pgrep -u "$(id -u)" -x runa-tuna', proof)
-        self.assertIn("runa-tuna: control handshake failed", proof)
 
 
 class DockFavouritesTests(unittest.TestCase):
