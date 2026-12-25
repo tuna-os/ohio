@@ -6,10 +6,11 @@
 # BuildStream does, and runs the protocol tests of the Matrix provider, of the
 # OAuth mail sign-in and of the iCloud provider, which bring their own fake
 # servers, of discovery from an address, which also brings a fake DNS resolver
-# (and needs glib-networking), and of the Tuta helper's client, which brings a
-# fake helper (and needs python3). The OAuth mail and iCloud providers are off
-# in the image; they are on here, for their goa-daemon tests. Only the source
-# download needs the network; set GOA_TARBALL to use a local copy.
+# (and needs glib-networking), and of the Tuta helper's client and provider,
+# which bring a fake helper (and need python3). The OAuth mail, iCloud and Tuta
+# providers are off in the image; they are on here, for their goa-daemon tests.
+# Only the source download needs the network; set GOA_TARBALL to use a local
+# copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
@@ -62,7 +63,7 @@ done
 # The tests need neither the bindings nor the documentation.
 options+=(-Ddocumentation=false -Dintrospection=false -Dman=false -Dvapi=false)
 
-# What the image gets: no OAuth mail provider and no iCloud provider.
+# What the image gets: no OAuth mail, iCloud or Tuta provider.
 meson setup "$work/image" "$work/src" --prefix=/usr "${options[@]}"
 if ! grep -qxF '#undef GOA_MAIL_OAUTH_ENABLED' "$work/image/config.h"; then
     echo "the element's options turn the OAuth mail provider on" >&2
@@ -72,11 +73,17 @@ if ! grep -qxF '#undef GOA_ICLOUD_ENABLED' "$work/image/config.h"; then
     echo "the element's options turn the iCloud provider on" >&2
     exit 1
 fi
+if ! grep -qxF '#undef GOA_TUTA_ENABLED' "$work/image/config.h"; then
+    echo "the element's options turn the Tuta provider on" >&2
+    exit 1
+fi
 
-meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true
+# The Tuta helper is the fake one: the tests must not reach Tuta.
+meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true \
+    -Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"
 meson compile -C "$work/build"
 # A name that matches no test fails, so none can vanish unnoticed.
-meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper
+meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon
 
 # Meson counts a skipped test as a success.
 if grep -q '"result": "SKIP"' "$work/build/meson-logs/testlog.json"; then

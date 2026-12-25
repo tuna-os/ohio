@@ -364,12 +364,33 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertEqual(patch.count("+  data->dialog = g_object_ref (goa_provider_dialog_new (provider, client, parent));"), 4)
         self.assertIn("# - 0017 ", ELEMENT.read_text())
 
+    def test_the_tuta_provider_is_not_in_the_image(self) -> None:
+        patch = next(PATCHES.glob("0021-*.patch")).read_text()
+        self.assertIn("+option('tuta', type: 'boolean', value: false,", patch)
+        self.assertIn('+  return g_strdup (_("Tuta (unofficial)"));\n', patch)
+        element = ELEMENT.read_text()
+        self.assertIn("# - 0021 ", element)
+        options = "\n".join(line for line in element.splitlines() if not line.startswith("#"))
+        self.assertNotIn("tuta", options)
+
+    def test_nothing_at_run_time_chooses_the_tuta_helper(self) -> None:
+        # It gets the password.
+        patch = next(PATCHES.glob("0021-*.patch")).read_text()
+        provider = patch.split("diff --git a/src/goabackend/goatutaprovider.c ")[1].split("\ndiff --git ")[0]
+        self.assertNotIn("getenv", provider)
+        self.assertNotIn("g_settings", provider)
+        self.assertEqual(
+            re.findall(r"goa_tuta_helper_new \((\w+)", provider), ["GOA_TUTA_HELPER"] * 3
+        )
+
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
-        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper$")
+        self.assertRegex(script, r"(?m)^meson test .* discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon$")
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)
-        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true$')
+        self.assertRegex(script, r'(?m)^meson setup "\$work/build" .* -Dmail_oauth=true -Dicloud=true \\$')
+        self.assertIn("'#undef GOA_TUTA_ENABLED' \"$work/image/config.h\"", script)
+        self.assertIn('-Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"\n', script)
         # Meson calls a skipped daemon test a success; CI has the tools for it.
         self.assertIn('"result": "SKIP"', script)
         self.assertIn("--fuzz=0", script)
