@@ -110,5 +110,33 @@ class AnnotationTests(unittest.TestCase):
         self.assertNotIn("::", r.stdout)
 
 
+class UnreachableTests(unittest.TestCase):
+    """The whole script when SSH fails, as after a failed install or boot."""
+
+    def assert_unreachable(self, stub_body: str) -> None:
+        for mode in ("optional", "required"):
+            with self.subTest(mode), tempfile.TemporaryDirectory() as tmp:
+                for name, body in (("sshpass", stub_body), ("sleep", "exit 0\n")):
+                    stub = Path(tmp) / name
+                    stub.write_text("#!/bin/bash\n" + body)
+                    stub.chmod(0o755)
+                env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", OHIO_SYSTEM_PROOF=mode)
+                log = Path(tmp) / "proof.log"
+                r = subprocess.run(["bash", str(PROOF), "22", "u", "p", str(log)],
+                                   env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                error = "::error::system proof failed: the installed system is unreachable over SSH"
+                self.assertIn(error, r.stdout)
+                self.assertIn(error, log.read_text())
+                self.assertIn("OHIO_SYSTEM_PROOF_FAIL", r.stderr)
+                self.assertNotIn("predates", r.stdout)
+
+    def test_ssh_never_answers(self):
+        self.assert_unreachable("exit 255\n")
+
+    def test_ssh_drops_before_the_payload_check(self):
+        self.assert_unreachable('case "$*" in *" true") exit 0;; esac\nexit 255\n')
+
+
 if __name__ == "__main__":
     unittest.main()

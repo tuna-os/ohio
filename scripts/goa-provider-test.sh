@@ -7,11 +7,13 @@
 # OAuth mail sign-in and of the iCloud provider, which bring their own fake
 # servers, of discovery from an address, which also brings a fake DNS resolver
 # (and needs glib-networking), of the Tuta helper's client and provider, which
-# bring a fake helper (and need python3), and of the accounts that are added by
-# one address. The OAuth mail, iCloud and Tuta providers are off in the image,
-# so there are two builds: the image's, which runs what depends on them, and
-# one that has all three and runs all tests. Only the source download needs the
-# network; set GOA_TARBALL to use a local copy.
+# bring a fake helper (and need python3), of the accounts that are added by one
+# address, and of which sandboxed apps may use an account, which with the Tuta
+# provider on covers its mail (and needs gpg). The OAuth mail, iCloud and Tuta
+# providers are off in the image, so there are two builds: the image's, which
+# runs what depends on them, and one that has all three and runs all tests.
+# Only the source download needs the network; set GOA_TARBALL to use a local
+# copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
@@ -105,4 +107,4 @@ meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth
 meson compile -C "$work/build"
 run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \
     mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \
-    nextcloud-remove tuta-daemon tuta-dialog
+    nextcloud-remove tuta-daemon tuta-dialog caller-filter

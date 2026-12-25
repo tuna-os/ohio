@@ -430,6 +430,21 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn('N_("Not made or supported by Tuta"), "app.tuta.com" },\n', patch)
         self.assertIn("# - 0026 ", ELEMENT.read_text())
 
+    def test_apps_use_tuta_mail_only_in_a_build_with_the_provider(self) -> None:
+        patch = next(PATCHES.glob("0027-*.patch")).read_text()
+        self.assertIn(
+            "+if enable_tuta\n+  dbus_ifaces += files('tuta-dbus-interfaces.xml')\n+endif\n", patch
+        )
+        # The session and the sign-in are goa-daemon's alone.
+        ops = patch.split("+static const char * const mail_ops[] = {\n")[1].split("+  NULL\n")[0]
+        ops = set(re.findall(r'"(\w+)"', ops))
+        self.assertIn("send", ops)
+        self.assertFalse(ops & {"login", "cancel_sign_in", "revoke", "serve", "watch", "contact_passwords"})
+        self.assertIn("# - 0027 ", ELEMENT.read_text())
+        # The tests with the provider on include the sandboxed callers'.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn(" caller-filter\n", script)
+
     def test_nothing_at_run_time_chooses_the_tuta_helper(self) -> None:
         # It gets the password.
         patch = next(PATCHES.glob("0025-*.patch")).read_text()
@@ -459,7 +474,7 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertIn(
             'run_tests "$work/build" discovery matrix-auth icloud icloud-daemon mail-oauth \\\n'
-            "    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \\\n    nextcloud-remove tuta-daemon tuta-dialog\n", script)
+            "    mail-oauth-daemon tuta-helper address-plan account-group-daemon address-dialog \\\n    nextcloud-remove tuta-daemon tuta-dialog caller-filter\n", script)
         self.assertNotIn("icloud-daemon", script.split('run_tests "$work/image"')[1].split("\n")[0])
         # The image's options leave the provider out; the test build has it.
         self.assertIn("'#undef GOA_MAIL_OAUTH_ENABLED' \"$work/image/config.h\"", script)

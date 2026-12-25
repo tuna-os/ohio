@@ -1,0 +1,1055 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hive-lite <hive-lite@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:02:16 +0000
+Subject: [PATCH] goabackend: Let apps use the mail of a Tuta account
+
+The next part of tuna-os/ohio#399: org.gnome.OnlineAccounts.TunaTuta,
+on Tuta accounts only, with one method, Call(op, params) -> result. It
+runs a mail operation on the account's one tuta-helper, off the main
+loop, with the session from the keyring. Only an allowed list of
+operations is passed on. No reply or error carries a session or a
+password, and the account still has no interface that hands out a
+credential.
+
+A sandboxed app needs a grant for mail (0014), and an unidentified
+caller is refused. The account gets a mail switch, MailDisabled, which
+every call reads, as it does goa.conf. EnsureCredentials checks the
+session with the switch off too, since it stays open at Tuta.
+
+The interface is generated only with -Dtuta=true, which is off by
+default. Not here: the helper itself, watching for changes, contacts
+and calendars.
+
+An app's operation gets 100 seconds, since a send that is cut off may
+still be sent; goa-daemon's own requests keep 10. One call runs on an
+account at a time and at most three wait. Removing the account cancels
+the running call and refuses the others, and the session check uses a
+second helper while the first is busy, so neither waits for an app.
+
+https://github.com/tuna-os/tuta-unofficial-sdk#the-helper-protocol
+
+Upstream-Status: Inappropriate [an unofficial client of one vendor's service]
+Exit: drop it with 0025.
+
+Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ data/meson.build                   |   4 +
+ data/tuta-dbus-interfaces.xml      |  35 ++++++
+ src/daemon/goacallerfilter.c       |   6 +-
+ src/daemon/meson.build             |   2 +-
+ src/daemon/test-caller-filter.c    |  52 ++++++++
+ src/daemon/test-tuta-daemon.py     | 254 +++++++++++++++++++++++++++++++++++++-
+ src/goabackend/goaprovider.c       |   7 +-
+ src/goabackend/goatutaprovider.c   | 382 ++++++++++++++++++++++++++++++++++++++++++++++++++-------
+ src/goabackend/test-tuta-helper.py |   7 ++
+ 9 files changed, 696 insertions(+), 53 deletions(-)
+
+diff --git a/data/meson.build b/data/meson.build
+index 34549da..45c2ecd 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -1,4 +1,8 @@
+ dbus_ifaces = files('dbus-interfaces.xml')
++# TunaOS addition: only a build with the Tuta provider has its interface.
++if enable_tuta
++  dbus_ifaces += files('tuta-dbus-interfaces.xml')
++endif
+ 
+ subdir('icons')
+ 
+diff --git a/data/tuta-dbus-interfaces.xml b/data/tuta-dbus-interfaces.xml
+new file mode 100644
+index 0000000..d7fc332
+--- /dev/null
++++ b/data/tuta-dbus-interfaces.xml
+@@ -0,0 +1,35 @@
++<!DOCTYPE node PUBLIC
++"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
++"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
++<node>
++  <!--
++      org.gnome.OnlineAccounts.TunaTuta:
++
++      What apps do with the mail of an account on the unofficial Tuta SDK.
++      TunaOS addition; only in a build with the meson option tuta.
++  -->
++  <interface name="org.gnome.OnlineAccounts.TunaTuta">
++    <!--
++        Call:
++        @op: A mail operation of tuta-helper, for example "sync".
++        @params: The operation's other members, as a JSON object.
++        @result: The helper's result, as a JSON object.
++
++        Runs one operation on the account's session, which the caller never
++        sees. A sandboxed app needs a grant for mail. Fails when the account's
++        mail is switched off.
++
++        Calls on one account run one after another, at most four at a time
++        counting the waiting ones; more are refused. A large sync or send can
++        take over a minute and may have others ahead of it, so call with no
++        D-Bus timeout (G_MAXINT), not the default 25 seconds. A call that
++        failed, or that the caller gave up on, may still have been done: look
++        before sending or importing again. Removing the account ends its calls.
++    -->
++    <method name="Call">
++      <arg name="op" type="s" direction="in"/>
++      <arg name="params" type="s" direction="in"/>
++      <arg name="result" type="s" direction="out"/>
++    </method>
++  </interface>
++</node>
+diff --git a/src/daemon/goacallerfilter.c b/src/daemon/goacallerfilter.c
+index dea5877..e9a14d3 100644
+--- a/src/daemon/goacallerfilter.c
++++ b/src/daemon/goacallerfilter.c
+@@ -62,7 +62,7 @@ struct _GoaCallerFilter
+   GHashTable *verified;
+ };
+ 
+-/* The methods that hand out a credential. */
++/* The methods that hand out a credential, or an account's data. */
+ static const struct
+ {
+   const char *interface;
+@@ -72,6 +72,8 @@ static const struct
+   { IFACE "OAuthBased", "GetAccessToken" },
+   { IFACE "PasswordBased", "GetPassword" },
+   { IFACE "Ticketing", "GetTicket" },
++  /* Not a credential: an account's mail itself. */
++  { IFACE "TunaTuta", "Call" },
+ };
+ 
+ /* The methods that no sandboxed program may call, whatever it was granted. */
+@@ -97,6 +99,8 @@ static const struct
+   { "documents", IFACE "Documents" },
+   { "files", IFACE "Files" },
+   { "mail", IFACE "Mail" },
++  /* A Tuta account has no Mail interface. Its Call checks the mail switch. */
++  { "mail", IFACE "TunaTuta" },
+   { "maps", IFACE "Maps" },
+   { "music", IFACE "Music" },
+   { "photos", IFACE "Photos" },
+diff --git a/src/daemon/meson.build b/src/daemon/meson.build
+index 77abd54..fcaa190 100644
+--- a/src/daemon/meson.build
++++ b/src/daemon/meson.build
+@@ -80,7 +80,7 @@ if enable_tuta and python3.found() and get_option('tuta_helper').endswith('test-
+     args: [files('test-tuta-daemon.py'), goa_daemon, join_paths(get_option('sysconfdir'), 'goa.conf')],
+     # It writes that file, which the other tests' goa-daemons read too.
+     is_parallel: false,
+-    timeout: 120,
++    timeout: 240,
+   )
+ 
+   # The provider's dialog, on an X server of its own: skipped without xvfb-run.
+diff --git a/src/daemon/test-caller-filter.c b/src/daemon/test-caller-filter.c
+index dffb4fc..2cb4ec2 100644
+--- a/src/daemon/test-caller-filter.c
++++ b/src/daemon/test-caller-filter.c
+@@ -349,6 +349,17 @@ handle_remove_from_group (GoaAccountGroup *iface, GDBusMethodInvocation *invocat
+   return TRUE;
+ }
+ 
++#ifdef GOA_TUTA_ENABLED
++static gboolean
++handle_tuta_call (GoaTunaTuta *iface, GDBusMethodInvocation *invocation,
++                  const char *op, const char *params, Fixture *f)
++{
++  g_atomic_int_inc (&f->handled);
++  goa_tuna_tuta_complete_call (iface, invocation, "{}");
++  return TRUE;
++}
++#endif
++
+ /* The interfaces of an account, by their short names. The filter is attached
+  * first, as goa-daemon does, so it covers interfaces that come later.
+  */
+@@ -398,6 +409,13 @@ add_account (Fixture *f, gboolean threaded, const char *first, ...)
+           iface = G_DBUS_INTERFACE_SKELETON (goa_ticketing_skeleton_new ());
+           g_signal_connect (iface, "handle-get-ticket", G_CALLBACK (handle_get_ticket), f);
+         }
++#ifdef GOA_TUTA_ENABLED
++      else if (g_str_equal (name, "TunaTuta"))
++        {
++          iface = G_DBUS_INTERFACE_SKELETON (goa_tuna_tuta_skeleton_new ());
++          g_signal_connect (iface, "handle-call", G_CALLBACK (handle_tuta_call), f);
++        }
++#endif
+       else if (g_str_equal (name, "Mail"))
+         iface = G_DBUS_INTERFACE_SKELETON (goa_mail_skeleton_new ());
+       else if (g_str_equal (name, "Calendar"))
+@@ -494,6 +512,37 @@ test_granted (Fixture *f, gconstpointer unused)
+   assert_refused (f, bare, "PasswordBased", "GetPassword", PASSWORD_ID);
+ }
+ 
++#ifdef GOA_TUTA_ENABLED
++#define TUTA_CALL g_variant_new ("(ss)", "sync", "{}")
++
++/* A Tuta account has no Mail interface: its calls need the mail grant. */
++static void
++test_tuta (Fixture *f, gconstpointer unused)
++{
++  g_autofree char *path = add_account (f, TRUE, "Account", "TunaTuta", NULL);
++  g_autofree char *granted = g_build_filename (f->shipped, "org.example.App.conf", NULL);
++
++  /* A host process. */
++  assert_allowed (f, path, "TunaTuta", "Call", TUTA_CALL);
++
++  /* The id of a granted app, from anybody else. */
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=mail\n");
++  set_signed_app (f, "org.example.App", "org.example.App", IMPOSTOR);
++  assert_refused (f, path, "TunaTuta", "Call", TUTA_CALL);
++  g_assert_cmpint (g_remove (granted), ==, 0);
++
++  set_app (f, "org.example.App");
++  assert_refused (f, path, "TunaTuta", "Call", TUTA_CALL);
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=calendar;contacts;files\n");
++  assert_refused (f, path, "TunaTuta", "Call", TUTA_CALL);
++  grant (f->shipped, "org.example.App", "[Grant]\nFeatures=mail\n");
++  assert_allowed (f, path, "TunaTuta", "Call", TUTA_CALL);
++  /* A caller that cannot be identified. */
++  set_flatpak_info (f, "garbage");
++  assert_refused (f, path, "TunaTuta", "Call", TUTA_CALL);
++}
++#endif
++
+ /* Every method that returns a credential, with both ways GDBus dispatches. */
+ static void
+ test_no_grant (Fixture *f, gconstpointer unused)
+@@ -980,6 +1029,9 @@ main (int argc, char *argv[])
+   ADD ("host", NULL, setup, test_host);
+   ADD ("granted", NULL, setup, test_granted);
+   ADD ("no-grant", NULL, setup, test_no_grant);
++#ifdef GOA_TUTA_ENABLED
++  ADD ("tuta", NULL, setup, test_tuta);
++#endif
+   ADD ("unfiltered", NULL, setup, test_unfiltered);
+   ADD ("group", NULL, setup, test_group);
+   ADD ("unidentified", NULL, setup, test_unidentified);
+diff --git a/src/daemon/test-tuta-daemon.py b/src/daemon/test-tuta-daemon.py
+index 081e4bb..03ca311 100644
+--- a/src/daemon/test-tuta-daemon.py
++++ b/src/daemon/test-tuta-daemon.py
+@@ -27,12 +27,21 @@ import shutil
+ import subprocess
+ import sys
+ import tempfile
++import time
+ import unittest
+ 
+ TOOLS = ("dbus-run-session", "gdbus", "gnome-keyring-daemon")
+ BUS_NAME = "org.gnome.OnlineAccounts"
+ MANAGER = "/org/gnome/OnlineAccounts/Manager"
+ NOT_AUTHORIZED = "org.gnome.OnlineAccounts.Error.NotAuthorized"
++NOT_SUPPORTED = "org.freedesktop.Goa.Error.NotSupported"
++FAILED = "org.freedesktop.Goa.Error.Failed"
++TUTA = f"{BUS_NAME}.TunaTuta"
++# The mail operations of the helper that an app may ask for.
++ALLOWED = ("sync", "search", "message", "messages", "get_mime", "list_labels", "mark_read",
++           "move", "send", "save_draft", "delete_draft", "create_folder", "rename_folder",
++           "delete_folder", "create_label", "update_label", "delete_label", "apply_labels",
++           "delete", "empty_folder", "import")
+ 
+ 
+ def gdbus(path, method, *args):
+@@ -92,7 +101,9 @@ class TutaTestCase(unittest.TestCase):
+         # In every test: the session is in the keyring and nowhere else, and
+         # the daemon has no password to give the helper.
+         self.log.seek(0)
+-        self.assertNotIn("token-", self.log.read())
++        log = self.log.read()
++        self.assertNotIn("token-", log)
++        self.assertNotIn("CRITICAL", log)
+         self.assertNotIn("token-", read_config())
+         for _, request in self.requests():
+             self.assertNotIn("password", request)
+@@ -136,7 +147,15 @@ class TutaTestCase(unittest.TestCase):
+         pairs = ", ".join(f"'{key}': '{value}'" for key, value in details.items())
+         out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "imap_smtp", address, address,
+                    "{'imap-password': <'secret'>}", f"{{{pairs}}}")
+-        return re.search(r"'(/[^']+)'", out).group(1)
++        return self.added(out)
++
++    def added(self, out):
++        """The path of a new account, which is removed after the test: an id
++        is the time and a count of this daemon, so a later test's daemon could
++        give it again."""
++        account = re.search(r"'(/[^']+)'", out).group(1)
++        self.addCleanup(gdbus, account, f"{BUS_NAME}.Account.Remove")
++        return account
+ 
+     def set_fake(self, flag, on=True):
+         path = f"{self.requests_path}.{flag}"
+@@ -151,7 +170,7 @@ class TutaTestCase(unittest.TestCase):
+         session = json.dumps({"login": address, "access_token": token})
+         out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "tuta", address, address,
+                    f"{{'session': <'{session}'>}}", "@a{ss} {}")
+-        return re.search(r"'(/[^']+)'", out).group(1)
++        return self.added(out)
+ 
+     def account_property(self, account, name):
+         out = call(account, "org.freedesktop.DBus.Properties.Get", f"{BUS_NAME}.Account", name)
+@@ -173,6 +192,233 @@ class TutaTestCase(unittest.TestCase):
+ 
+ 
+ class TutaDaemonTest(TutaTestCase):
++    def tuta_call(self, account, op, params="{}"):
++        quote = lambda text: "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
++        return gdbus(account, f"{TUTA}.Call", quote(op), quote(params))
++
++    def tuta_result(self, account, op, params="{}"):
++        result = self.tuta_call(account, op, params)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        return json.loads(re.fullmatch(r"\('(.*)',\)\n", result.stdout).group(1))
++
++    def set_mail_disabled(self, account, disabled):
++        call(account, "org.freedesktop.DBus.Properties.Set", f"{BUS_NAME}.Account",
++             "MailDisabled", "<true>" if disabled else "<false>")
++        self.assertEqual(self.account_property(account, "MailDisabled"),
++                         "true" if disabled else "false")
++
++    def ops(self):
++        return [request["op"] for _, request in self.requests()]
++
++    def assert_refused_call(self, account, op, params="{}", error=NOT_SUPPORTED):
++        before = self.requests()
++        result = self.tuta_call(account, op, params)
++        self.assertNotEqual(result.returncode, 0, result.stdout)
++        self.assertIn(error, result.stderr)
++        self.assertNotIn("token-", result.stderr)
++        self.assertEqual(self.requests(), before)
++
++    def app_requests(self):
++        """The requests without the session checks, which goa-daemon also
++        makes on its own for a new account."""
++        return [(pid, r) for pid, r in self.requests() if r["op"] != "list_labels"]
++
++    def app_ops(self):
++        return [request["op"] for _, request in self.app_requests()]
++
++    def start_call(self, account, op, folder=None):
++        """A call that goes on while the test does more."""
++        params = "{}" if folder is None else json.dumps({"folder": folder})
++        process = subprocess.Popen(
++            ["gdbus", "call", "--session", "--timeout", "60", "--dest", BUS_NAME,
++             "--object-path", account, "--method", f"{TUTA}.Call", op, params],
++            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
++        self.addCleanup(process.communicate)
++        self.addCleanup(process.kill)
++        return process
++
++    def start_slow_call(self, account, seconds, op="send"):
++        """A call that the helper has, and takes its time with."""
++        process = self.start_call(account, op, f"sleep:{seconds}")
++        self.wait_until(lambda: op in self.ops())
++        return process
++
++    def wait_until(self, condition, seconds=10):
++        deadline = time.monotonic() + seconds
++        while not condition():
++            self.assertLess(time.monotonic(), deadline)
++            time.sleep(0.05)
++
++    def finish(self, process):
++        stdout, stderr = process.communicate(timeout=60)
++        self.assertNotIn("token-", stdout + stderr)
++        return process.returncode, stderr
++
++    def test_a_call_may_take_longer_than_the_session_check(self):
++        account = self.add_account("quin")
++        self.assertEqual(self.tuta_result(account, "send", '{"folder": "sleep:12"}'),
++                         {"labels": []})
++        self.assertEqual(self.app_ops(), ["send"])
++
++    def test_removal_does_not_wait_for_calls(self):
++        account = self.add_account("rae")
++        slow = self.start_slow_call(account, 45)
++        queued = [self.start_call(account, "move") for _ in range(3)]
++        time.sleep(1)
++        started = time.monotonic()
++        call(account, f"{BUS_NAME}.Account.Remove")
++        self.assertLess(time.monotonic() - started, 10)
++        self.assertFalse(self.exists(account))
++        for process in [slow, *queued]:
++            returncode, stderr = self.finish(process)
++            self.assertNotEqual(returncode, 0)
++            self.assertIn("being removed", stderr)
++        # The waiting calls never reached a helper.
++        self.assertEqual(self.app_ops(), ["send", "revoke"])
++
++    def test_calls_work_again_after_a_removal_that_failed(self):
++        account = self.add_account("sam")
++        self.set_fake("refuse")
++        slow = self.start_slow_call(account, 45)
++        result = gdbus(account, f"{BUS_NAME}.Account.Remove")
++        self.assertIn("revoke_failed", result.stderr)
++        self.assertNotEqual(self.finish(slow)[0], 0)
++        self.assertEqual(self.tuta_result(account, "list_labels"), {"labels": []})
++        self.set_fake("refuse", False)
++
++    def test_the_session_check_does_not_wait_for_calls(self):
++        account = self.add_account("tam")
++        slow = self.start_slow_call(account, 15)
++        started = time.monotonic()
++        self.assert_session_works(account)
++        self.assertLess(time.monotonic() - started, 10)
++        # The call was not cut off for it.
++        self.assertIsNone(slow.poll())
++        self.assertEqual(self.finish(slow)[0], 0)
++        calls_helper = self.app_requests()[0][0]
++        self.assertNotEqual(self.requests()[-1][0], calls_helper)
++        # With no call going on, the check uses the calls' helper again.
++        self.assert_session_works(account)
++        self.assertEqual(self.requests()[-1][0], calls_helper)
++
++    def test_only_a_few_calls_wait(self):
++        account = self.add_account("uma")
++        slow = self.start_slow_call(account, 8)
++        others = [self.start_call(account, "move") for _ in range(5)]
++        # One runs and three wait: the other two are refused at once.
++        self.wait_until(lambda: sum(p.poll() is not None for p in others) == 2, 6)
++        self.assertIsNone(slow.poll())
++        results = [self.finish(process) for process in others]
++        refused = [stderr for returncode, stderr in results if returncode != 0]
++        self.assertEqual(len(refused), 2)
++        for stderr in refused:
++            self.assertIn("Too many calls", stderr)
++        self.assertEqual(self.finish(slow)[0], 0)
++        self.assertEqual(self.app_ops(), ["send", "move", "move", "move"])
++        self.assertEqual(self.tuta_result(account, "list_labels"), {"labels": []})
++
++    def test_a_waiting_call_reads_the_mail_switch(self):
++        account = self.add_account("val")
++        slow = self.start_slow_call(account, 5)
++        queued = self.start_call(account, "move")
++        time.sleep(1)
++        self.set_mail_disabled(account, True)
++        returncode, stderr = self.finish(queued)
++        self.assertNotEqual(returncode, 0)
++        self.assertIn(NOT_SUPPORTED, stderr)
++        self.assertEqual(self.finish(slow)[0], 0)
++        self.assertEqual(self.app_ops(), ["send"])
++
++    def test_apps_calls_go_through_the_one_helper(self):
++        account = self.add_account("ivy")
++        for op in ALLOWED:
++            self.assertEqual(self.tuta_result(account, op), {"labels": []}, op)
++        self.assertEqual(self.tuta_result(account, "sync", '{"folder": "a/b", "limit": 5}'),
++                         {"labels": []})
++        self.assert_session_works(account)
++        requests = self.requests()
++        self.assertEqual(len({pid for pid, _ in requests}), 1)
++        self.assertEqual(self.ops(), [*ALLOWED, "sync", "list_labels"])
++        _, sync = requests[len(ALLOWED)]
++        self.assertEqual((sync["folder"], sync["limit"]), ("a/b", 5))
++        self.assertEqual(sync["session"]["access_token"], "token-1")
++        # The account has no Mail interface, with which an app would sign in.
++        result = gdbus(account, "org.freedesktop.DBus.Properties.GetAll", f"{BUS_NAME}.Mail")
++        self.assertNotEqual(result.returncode, 0, result.stdout)
++        self.assertIn("No such interface", result.stderr)
++
++    def test_the_first_call_restores_the_session(self):
++        account = self.add_account("jan")
++        self.stop_daemon()
++        self.start_daemon()
++        self.assertEqual(self.tuta_result(account, "list_labels"), {"labels": []})
++        self.assertEqual(self.requests()[-1][1]["session"]["access_token"], "token-1")
++
++    def test_other_operations_and_credentials_are_refused(self):
++        account = self.add_account("kim")
++        for op in ("login", "cancel_sign_in", "revoke", "serve", "watch", "contact_passwords",
++                   "store_contact_passwords", "contacts_sync", "contact_save",
++                   "contact_delete", "calendars", "calendar_events", "SYNC", ""):
++            with self.subTest(op=op):
++                self.assert_refused_call(account, op)
++        for member in ("version", "op", "session", "pending_session", "password"):
++            with self.subTest(member=member):
++                self.assert_refused_call(account, "sync", json.dumps({member: "x"}),
++                                         error=FAILED)
++        for params in ("", "[]", "1", "{"):
++            with self.subTest(params=params):
++                self.assert_refused_call(account, "sync", params,
++                                         error=FAILED)
++
++    def test_no_reply_carries_a_secret(self):
++        account = self.add_account("lee")
++        result = self.tuta_call(account, "sync", '{"folder": "leak"}')
++        self.assertEqual(result.returncode, 0, result.stderr)
++        for secret in ("token-", "session", "password"):
++            self.assertNotIn(secret, result.stdout)
++        self.assertIn("labels", result.stdout)
++
++    def test_a_call_on_a_session_that_ended(self):
++        account = self.add_account("mia")
++        self.set_fake("ended")
++        result = self.tuta_call(account, "sync")
++        self.assertIn(NOT_AUTHORIZED, result.stderr)
++        self.assertNotIn("token-", result.stderr)
++
++    def test_mail_switched_off(self):
++        account = self.add_account("nat")
++        self.assertEqual(self.account_property(account, "MailDisabled"), "false")
++        self.set_mail_disabled(account, True)
++        self.assert_refused_call(account, "sync")
++        # The session is still checked, as without a switch.
++        self.assert_session_works(account)
++        self.stop_daemon()
++        self.start_daemon()
++        self.assertEqual(self.account_property(account, "MailDisabled"), "true")
++        self.assert_refused_call(account, "sync")
++        self.set_mail_disabled(account, False)
++        self.assertEqual(self.tuta_result(account, "list_labels"), {"labels": []})
++        self.set_mail_disabled(account, True)
++        call(account, f"{BUS_NAME}.Account.Remove")
++        self.assertEqual(self.ops()[-1], "revoke")
++        self.assertFalse(self.exists(account))
++
++    def test_mail_that_goa_conf_turns_off_later_is_off(self):
++        account = self.add_account("oda")
++        self.assertEqual(self.tuta_result(account, "list_labels"), {"labels": []})
++        for section in ("tuta", "all"):
++            with self.subTest(section=section):
++                self.write_goa_conf(f"[{section}]\nmail=false\n")
++                self.assert_refused_call(account, "sync")
++                self.assert_session_works(account)
++
++    def test_no_call_after_removal(self):
++        account = self.add_account("pat")
++        self.assertEqual(self.tuta_result(account, "list_labels"), {"labels": []})
++        call(account, f"{BUS_NAME}.Account.Remove")
++        self.assertEqual(self.ops()[-1], "revoke")
++        self.assert_refused_call(account, "sync", error="org.freedesktop.DBus.Error")
++
+     def test_the_keyring_has_only_the_session(self):
+         account = self.add_account("ada")
+         self.assertEqual(self.account_property(account, "ProviderType"), "tuta")
+@@ -248,7 +494,7 @@ class TutaDaemonTest(TutaTestCase):
+                 self.assertIn("Account is disabled", result.stderr)
+                 self.assertEqual(self.account_property(account, "AttentionNeeded"), "false")
+ 
+-    def test_goa_conf_has_no_switch_for_a_tuta_account(self):
++    def test_goa_conf_does_not_stop_the_session_check(self):
+         self.write_goa_conf("[all]\nmail=false\ncalendar=false\ncontacts=false\n")
+         account = self.add_account("gil")
+         self.assert_session_works(account)
+diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
+index bbe66ab..035bb50 100644
+--- a/src/goabackend/goaprovider.c
++++ b/src/goabackend/goaprovider.c
+@@ -1164,11 +1164,10 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
+         }
+     }
+ 
+-  /* A provider without any feature has nothing to switch off (Tuta). Ask the
+-   * class: @features has already lost what goa.conf turns off.
++  /* A Tuta account's session is checked whether or not its mail is on: it
++   * stays open at Tuta either way.
+    */
+-  if (disabled
+-      && (GOA_PROVIDER_GET_CLASS (self)->get_provider_features (self) & ~GOA_PROVIDER_FEATURE_BRANDED) != 0)
++  if (disabled && !g_str_equal (goa_provider_get_provider_type (self), GOA_TUTA_NAME))
+     {
+       g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED, _("Account is disabled"));
+       goto out;
+diff --git a/src/goabackend/goatutaprovider.c b/src/goabackend/goatutaprovider.c
+index 0c44922..58d5707 100644
+--- a/src/goabackend/goatutaprovider.c
++++ b/src/goabackend/goatutaprovider.c
+@@ -14,8 +14,9 @@
+  *   account, which checks the session on EnsureCredentials.
+  * - Removing the account closes the session at Tuta. If that fails, goa-daemon
+  *   keeps the account, so that removing it can be tried again.
+- *
+- * The account has no interface yet: nothing can use it but goa-daemon.
++ * - Apps use the account's mail through org.gnome.OnlineAccounts.TunaTuta,
++ *   whose one method runs an allowed operation on that helper. There is no
++ *   org.gnome.OnlineAccounts.Mail: no app can sign in to Tuta itself.
+  *
+  * TunaOS addition (tuna-os/ohio#399); not in upstream GOA.
+  */
+@@ -37,6 +38,12 @@
+  * D-Bus call.
+  */
+ #define DAEMON_TIMEOUT_MS (10 * 1000)
++/* An app's operation gets as long as tuta-helper gives it: 90 seconds, and
++ * the time to start. Cutting off a send that then succeeds would send it twice.
++ */
++#define APP_TIMEOUT_MS (100 * 1000)
++/* One call of an account's apps runs, and the others wait for it. */
++#define MAX_APP_CALLS 4
+ 
+ struct _GoaTutaProvider
+ {
+@@ -74,7 +81,8 @@ get_provider_group (GoaProvider *provider)
+ static GoaProviderFeatures
+ get_provider_features (GoaProvider *provider)
+ {
+-  return GOA_PROVIDER_FEATURE_BRANDED;
++  return GOA_PROVIDER_FEATURE_BRANDED |
++         GOA_PROVIDER_FEATURE_MAIL;
+ }
+ 
+ static GIcon *
+@@ -87,30 +95,53 @@ get_provider_icon (GoaProvider *provider,
+ /* ---------------------------------------------------------------------------------------------------- */
+ /* goa-daemon's side */
+ 
+-/* The helper of one account. It is never freed, since another thread may be
+- * using it; account ids are not used twice.
++/* What goa-daemon keeps for one account. It is never freed, since another
++ * thread may be using it; account ids are not used twice.
+  */
++typedef struct
++{
++  GoaTutaHelper *helper;        /* the one that stays running */
++  GMutex use;                   /* held while using it */
++
++  /* Under accounts_lock: */
++  GCancellable *removal;        /* cancelled while the account is removed */
++  guint n_removals;
++  guint n_calls;                /* calls of apps, running or waiting */
++} AccountState;
++
++static GMutex accounts_lock;
++
+ static GoaTutaHelper *
+-get_account_helper (GoaObject *object)
++new_daemon_helper (GoaObject *object)
+ {
+-  static GMutex lock;
+-  static GHashTable *helpers;
+   GoaAccount *account = goa_object_peek_account (object);
+-  const char *id = goa_account_get_id (account);
+-  GoaTutaHelper *helper;
+-
+-  g_mutex_lock (&lock);
+-  if (helpers == NULL)
+-    helpers = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+-  helper = g_hash_table_lookup (helpers, id);
+-  if (helper == NULL)
++  GoaTutaHelper *helper = goa_tuta_helper_new (GOA_TUTA_HELPER, goa_account_get_identity (account));
++
++  goa_tuta_helper_set_timeout (helper, DAEMON_TIMEOUT_MS);
++  return helper;
++}
++
++static AccountState *
++get_account_state (GoaObject *object)
++{
++  static GHashTable *states;
++  const char *id = goa_account_get_id (goa_object_peek_account (object));
++  AccountState *state;
++
++  g_mutex_lock (&accounts_lock);
++  if (states == NULL)
++    states = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++  state = g_hash_table_lookup (states, id);
++  if (state == NULL)
+     {
+-      helper = goa_tuta_helper_new (GOA_TUTA_HELPER, goa_account_get_identity (account));
+-      goa_tuta_helper_set_timeout (helper, DAEMON_TIMEOUT_MS);
+-      g_hash_table_insert (helpers, g_strdup (id), helper);
++      state = g_new0 (AccountState, 1);
++      state->helper = new_daemon_helper (object);
++      g_mutex_init (&state->use);
++      state->removal = g_cancellable_new ();
++      g_hash_table_insert (states, g_strdup (id), state);
+     }
+-  g_mutex_unlock (&lock);
+-  return helper;
++  g_mutex_unlock (&accounts_lock);
++  return state;
+ }
+ 
+ /* The session in the keyring, or NULL. */
+@@ -126,17 +157,16 @@ lookup_session (GoaProvider   *provider,
+   return session;
+ }
+ 
++/* Restores on helper the account's session in the keyring. */
+ static gboolean
+-ensure_credentials_sync (GoaProvider   *provider,
+-                         GoaObject     *object,
+-                         int           *out_expires_in,
+-                         GCancellable  *cancellable,
+-                         GError       **error)
++restore_session (GoaProvider    *provider,
++                 GoaObject      *object,
++                 GoaTutaHelper  *helper,
++                 GCancellable   *cancellable,
++                 GError        **error)
+ {
+   g_autofree char *session = NULL;
+-  g_autoptr(JsonObject) result = NULL;
+   g_autoptr(GError) local_error = NULL;
+-  GoaTutaHelper *helper;
+ 
+   session = lookup_session (provider, object, cancellable, &local_error);
+   if (session == NULL)
+@@ -145,17 +175,54 @@ ensure_credentials_sync (GoaProvider   *provider,
+       return FALSE;
+     }
+ 
+-  helper = get_account_helper (object);
+   /* The keyring has the newest session: signing in again changes it. */
+-  if (goa_tuta_helper_restore_session (helper, session, &local_error))
++  return goa_tuta_helper_restore_session (helper, session, error);
++}
++
++/* Turns a GoaTutaHelper error into the one a D-Bus caller gets. */
++static void
++set_goa_error (GError **error,
++               GError  *tuta_error)
++{
++  int code = g_error_matches (tuta_error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED)
++             || g_error_matches (tuta_error, GOA_ERROR, GOA_ERROR_NOT_AUTHORIZED)
++             ? GOA_ERROR_NOT_AUTHORIZED : GOA_ERROR_FAILED;
++
++  g_set_error_literal (error, GOA_ERROR, code, tuta_error->message);
++}
++
++static gboolean
++ensure_credentials_sync (GoaProvider   *provider,
++                         GoaObject     *object,
++                         int           *out_expires_in,
++                         GCancellable  *cancellable,
++                         GError       **error)
++{
++  g_autoptr(GoaTutaHelper) second = NULL;
++  g_autoptr(JsonObject) result = NULL;
++  g_autoptr(GError) local_error = NULL;
++  AccountState *state = get_account_state (object);
++  GoaTutaHelper *helper = state->helper;
++  gboolean shared;
++
++  /* An app's call may take minutes, and goa-daemon checks one account at a
++   * time: while the helper is in use, a second one checks the session, and
++   * then goes.
++   */
++  shared = g_mutex_trylock (&state->use);
++  if (shared)
++    goa_tuta_helper_set_timeout (helper, DAEMON_TIMEOUT_MS);
++  else
++    helper = second = new_daemon_helper (object);
++
++  if (restore_session (provider, object, helper, cancellable, &local_error))
+     result = goa_tuta_helper_call (helper, "list_labels", NULL, cancellable, &local_error);
++  if (shared)
++    g_mutex_unlock (&state->use);
+ 
+   if (result == NULL)
+     {
+-      int code = g_error_matches (local_error, GOA_TUTA_ERROR, GOA_TUTA_ERROR_NOT_AUTHORIZED)
+-                 ? GOA_ERROR_NOT_AUTHORIZED : GOA_ERROR_FAILED;
+-
+-      g_set_error_literal (error, GOA_ERROR, code, local_error->message);
++      set_goa_error (error, local_error);
+       return FALSE;
+     }
+ 
+@@ -173,7 +240,8 @@ remove_account_thread (GTask        *task,
+ {
+   g_autofree char *session = NULL;
+   g_autoptr(GError) error = NULL;
+-  GoaTutaHelper *helper;
++  AccountState *state = get_account_state (task_data);
++  gboolean signed_out;
+ 
+   /* Without a session there is nothing to close. */
+   session = lookup_session (source, task_data, cancellable, &error);
+@@ -184,20 +252,45 @@ remove_account_thread (GTask        *task,
+       return;
+     }
+ 
+-  helper = get_account_helper (task_data);
+-  if (!goa_tuta_helper_restore_session (helper, session, &error))
++  /* Do not wait for apps: cancel the running call, which frees the helper,
++   * and refuse the waiting ones and new ones.
++   */
++  g_mutex_lock (&accounts_lock);
++  state->n_removals++;
++  g_cancellable_cancel (state->removal);
++  g_mutex_unlock (&accounts_lock);
++
++  g_mutex_lock (&state->use);
++  goa_tuta_helper_set_timeout (state->helper, DAEMON_TIMEOUT_MS);
++  if (!goa_tuta_helper_restore_session (state->helper, session, &error))
+     {
+       g_warning ("No Tuta session to close: %s", error->message);
++      g_clear_error (&error);
++      signed_out = TRUE;
++    }
++  else
++    {
++      signed_out = goa_tuta_helper_revoke (state->helper, cancellable, &error);
++    }
++  g_mutex_unlock (&state->use);
++
++  if (signed_out)
++    {
+       g_task_return_boolean (task, TRUE);
+       return;
+     }
+ 
+-  if (goa_tuta_helper_revoke (helper, cancellable, &error))
+-    g_task_return_boolean (task, TRUE);
+-  else
+-    g_task_return_new_error (task, GOA_ERROR, GOA_ERROR_FAILED,
+-                             _("Could not sign out at Tuta, so the account was not removed: %s"),
+-                             error->message);
++  /* The account stays, so apps may use it again. */
++  g_mutex_lock (&accounts_lock);
++  if (--state->n_removals == 0)
++    {
++      g_object_unref (state->removal);
++      state->removal = g_cancellable_new ();
++    }
++  g_mutex_unlock (&accounts_lock);
++  g_task_return_new_error (task, GOA_ERROR, GOA_ERROR_FAILED,
++                           _("Could not sign out at Tuta, so the account was not removed: %s"),
++                           error->message);
+ }
+ 
+ static void
+@@ -222,6 +315,208 @@ remove_account_finish (GoaProvider   *provider,
+   return g_task_propagate_boolean (G_TASK (result), error);
+ }
+ 
++/* ---------------------------------------------------------------------------------------------------- */
++/* What apps do with the account: org.gnome.OnlineAccounts.TunaTuta */
++
++/* The mail operations of the helper. Every other one is refused: sign-in and
++ * the session are goa-daemon's, and the rest is not offered yet.
++ */
++static const char * const mail_ops[] = {
++  "sync", "search", "message", "messages", "get_mime", "list_labels",
++  "mark_read", "move", "send", "save_draft", "delete_draft",
++  "create_folder", "rename_folder", "delete_folder",
++  "create_label", "update_label", "delete_label", "apply_labels",
++  "delete", "empty_folder", "import",
++  NULL
++};
++
++static gboolean
++is_mail_enabled (GoaAccount *account)
++{
++  g_autoptr(GKeyFile) goa_conf = goa_util_open_goa_conf ();
++
++  return !goa_account_get_mail_disabled (account)
++         && goa_util_provider_feature_is_enabled (goa_conf, GOA_TUTA_NAME,
++                                                  GOA_PROVIDER_FEATURE_MAIL);
++}
++
++static gboolean
++check_mail_enabled (GoaAccount  *account,
++                    GError     **error)
++{
++  if (is_mail_enabled (account))
++    return TRUE;
++  g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED,
++                       "Mail is switched off for this account");
++  return FALSE;
++}
++
++/* Runs one operation on the account's helper, after the calls before it. */
++static JsonObject *
++run_in_turn (GoaObject   *object,
++             const char  *op,
++             JsonObject  *params,
++             GError     **error)
++{
++  g_autoptr(GoaProvider) provider = goa_provider_get_for_provider_type (GOA_TUTA_NAME);
++  g_autoptr(GCancellable) removal = NULL;
++  g_autoptr(GError) local_error = NULL;
++  AccountState *state = get_account_state (object);
++  JsonObject *result = NULL;
++  gboolean full;
++
++  g_mutex_lock (&accounts_lock);
++  removal = g_object_ref (state->removal);
++  full = state->n_calls >= MAX_APP_CALLS;
++  if (!full)
++    state->n_calls++;
++  g_mutex_unlock (&accounts_lock);
++  if (full)
++    {
++      g_set_error_literal (error, GOA_ERROR, GOA_ERROR_FAILED,
++                           "Too many calls are waiting for this account. Try again later");
++      return NULL;
++    }
++
++  g_mutex_lock (&state->use);
++  /* The switch may have changed while the call waited. */
++  if (!g_cancellable_is_cancelled (removal)
++      && check_mail_enabled (goa_object_peek_account (object), &local_error))
++    {
++      goa_tuta_helper_set_timeout (state->helper, APP_TIMEOUT_MS);
++      if (restore_session (provider, object, state->helper, removal, &local_error))
++        result = goa_tuta_helper_call (state->helper, op, params, removal, &local_error);
++    }
++  g_mutex_unlock (&state->use);
++
++  g_mutex_lock (&accounts_lock);
++  state->n_calls--;
++  g_mutex_unlock (&accounts_lock);
++
++  if (result != NULL)
++    return result;
++  if (g_cancellable_is_cancelled (removal))
++    g_set_error_literal (error, GOA_ERROR, GOA_ERROR_FAILED,
++                         "The account is being removed");
++  else if (g_error_matches (local_error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED))
++    g_propagate_error (error, g_steal_pointer (&local_error));
++  else
++    set_goa_error (error, local_error);
++  return NULL;
++}
++
++/* The result of one operation, as JSON, or NULL. */
++static char *
++call_mail (GoaObject   *object,
++           const char  *op,
++           const char  *params,
++           GError     **error)
++{
++  const char *secrets[] = { "session", "pending_session", "password" };
++  g_autoptr(JsonNode) node = NULL;
++  g_autoptr(JsonObject) result = NULL;
++  g_autoptr(JsonNode) result_node = NULL;
++
++  if (!check_mail_enabled (goa_object_peek_account (object), error))
++    return NULL;
++  if (!g_strv_contains (mail_ops, op))
++    {
++      g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED,
++                           "Not a mail operation of a Tuta account");
++      return NULL;
++    }
++  node = json_from_string (params, NULL);
++  if (node == NULL || !JSON_NODE_HOLDS_OBJECT (node))
++    {
++      g_set_error_literal (error, GOA_ERROR, GOA_ERROR_FAILED,
++                           "The parameters are not a JSON object");
++      return NULL;
++    }
++
++  result = run_in_turn (object, op, json_node_get_object (node), error);
++  if (result == NULL)
++    return NULL;
++
++  /* No mail operation replies with these. Should one, the app gets none. */
++  for (guint i = 0; i < G_N_ELEMENTS (secrets); i++)
++    json_object_remove_member (result, secrets[i]);
++  result_node = json_node_init_object (json_node_alloc (), result);
++  return json_to_string (result_node, FALSE);
++}
++
++/* Runs in a worker thread: the helper takes its time. The caller filter has
++ * let the caller through.
++ */
++static gboolean
++on_handle_call (GoaTunaTuta           *iface,
++                GDBusMethodInvocation *invocation,
++                const char            *op,
++                const char            *params,
++                gpointer               user_data)
++{
++  g_autoptr(GDBusObject) object = g_dbus_interface_dup_object (G_DBUS_INTERFACE (iface));
++  g_autofree char *result = NULL;
++  GError *error = NULL;
++
++  if (object == NULL)
++    g_set_error_literal (&error, GOA_ERROR, GOA_ERROR_FAILED, "The account is gone");
++  else
++    result = call_mail (GOA_OBJECT (object), op, params, &error);
++
++  if (result == NULL)
++    g_dbus_method_invocation_take_error (invocation, error);
++  else
++    goa_tuna_tuta_complete_call (iface, invocation, result);
++  return TRUE;
++}
++
++static gboolean
++build_object (GoaProvider         *provider,
++              GoaObjectSkeleton   *object,
++              GKeyFile            *key_file,
++              const char          *group,
++              GDBusConnection     *connection,
++              gboolean             just_added,
++              GError             **error)
++{
++  g_autoptr(GoaAccount) account = NULL;
++  g_autoptr(GDBusInterface) iface = NULL;
++  g_autoptr(GKeyFile) goa_conf = NULL;
++  gboolean mail_enabled;
++
++  if (!GOA_PROVIDER_CLASS (goa_tuta_provider_parent_class)->build_object (provider, object, key_file, group,
++                                                                          connection, just_added, error))
++    return FALSE;
++
++  iface = g_dbus_object_get_interface (G_DBUS_OBJECT (object), "org.gnome.OnlineAccounts.TunaTuta");
++  if (iface == NULL)
++    {
++      g_autoptr(GoaTunaTuta) tuta = goa_tuna_tuta_skeleton_new ();
++
++      g_dbus_interface_skeleton_set_flags (G_DBUS_INTERFACE_SKELETON (tuta),
++                                           G_DBUS_INTERFACE_SKELETON_FLAGS_HANDLE_METHOD_INVOCATIONS_IN_THREAD);
++      g_signal_connect (tuta, "handle-call", G_CALLBACK (on_handle_call), NULL);
++      g_dbus_object_skeleton_add_interface (G_DBUS_OBJECT_SKELETON (object),
++                                            G_DBUS_INTERFACE_SKELETON (tuta));
++    }
++
++  if (just_added)
++    {
++      account = goa_object_get_account (GOA_OBJECT (object));
++      goa_conf = goa_util_open_goa_conf ();
++      /* On unless it was switched off: AddAccount gives no MailEnabled key. */
++      mail_enabled = goa_util_provider_feature_is_enabled (goa_conf, GOA_TUTA_NAME, GOA_PROVIDER_FEATURE_MAIL)
++                     && (!g_key_file_has_key (key_file, group, "MailEnabled", NULL)
++                         || g_key_file_get_boolean (key_file, group, "MailEnabled", NULL));
++      goa_account_set_mail_disabled (account, !mail_enabled);
++      g_signal_connect (account, "notify::mail-disabled",
++                        G_CALLBACK (goa_util_account_notify_property_cb),
++                        (gpointer) "MailEnabled");
++    }
++
++  return TRUE;
++}
++
+ /* ---------------------------------------------------------------------------------------------------- */
+ /* The dialog */
+ 
+@@ -685,6 +980,7 @@ goa_tuta_provider_class_init (GoaTutaProviderClass *klass)
+   provider_class->get_provider_group      = get_provider_group;
+   provider_class->get_provider_features   = get_provider_features;
+   provider_class->get_provider_icon       = get_provider_icon;
++  provider_class->build_object            = build_object;
+   provider_class->add_account             = add_account;
+   provider_class->refresh_account         = refresh_account;
+   provider_class->remove_account          = remove_account;
+diff --git a/src/goabackend/test-tuta-helper.py b/src/goabackend/test-tuta-helper.py
+index 56f9fdb..47609b2 100755
+--- a/src/goabackend/test-tuta-helper.py
++++ b/src/goabackend/test-tuta-helper.py
+@@ -69,6 +69,9 @@ def answer(request):
+     folder = request.get("folder")
+     if folder == "crash":
+         sys.exit(1)
++    # "sleep:N" takes N seconds, as a long sync or send does.
++    if folder is not None and folder.startswith("sleep:"):
++        time.sleep(float(folder.split(":")[1]))
+     if folder == "hang":
+         time.sleep(60)
+     if folder == "garbage":
+@@ -77,6 +80,10 @@ def answer(request):
+         return {"error": {"code": "session_revoked"}}
+     if folder == "throttled":
+         return {"error": {"code": "rate_limited"}}
++    # What no app may see, should a reply ever carry it.
++    if folder == "leak":
++        return {"result": {"labels": [], "session": session, "pending_session": session,
++                           "password": PASSWORD}}
+     return {"result": {"labels": []}}
+ 
+ 

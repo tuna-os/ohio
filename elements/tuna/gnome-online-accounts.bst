@@ -108,6 +108,13 @@
 # - 0026 lets 0023 send Tuta's own mail domains to 0025's provider, only in a
 #   build that has it (#399), and opens its dialog with the address filled in.
 #   It goes into the fork with them.
+# - 0027 lets apps use the mail of 0025's account (#399): the
+#   org.gnome.OnlineAccounts.TunaTuta interface, whose one method runs an
+#   allowed mail operation on the account's helper, so that no app gets the
+#   session. A sandboxed app needs a mail grant (0014), and the account gets
+#   a mail switch. All of it is off in the image with 0025: no meson option,
+#   no interface. It needs 0014 and 0025. Ohio's own until it lands in the
+#   fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
