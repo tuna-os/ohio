@@ -8,6 +8,9 @@
 #     answers, rather than timing out after 120 s;
 #   - GeoClue admits Tuna's shell as its location agent;
 #   - NetworkManager loads every device plugin (no "undefined symbol");
+#   - avahi is the only mDNS stack: it is active and warns of no other,
+#     systemd-resolved's mDNS is off, and the system's own .local name
+#     resolves through nss-mdns;
 #   - the initramfs carries early CPU microcode, mei_gsc_proxy and the
 #     wireless regulatory database, and the kernel loaded regulatory.db;
 #   - pam_oo7 logs nothing about the password when gdm-password
@@ -124,6 +127,62 @@ if journal -u NetworkManager.service | grep -q 'undefined symbol'; then fail "Ne
 for factory in NMWwanFactory NMBluezManager; do
     if printf '%s\n' "$plugins" | grep -q "Loaded device plugin: $factory"; then ok "loaded $factory"; else fail "$factory did not load"; fi
 done
+
+echo "mDNS"
+# avahi is the only mDNS stack (elements/bluefin/network.bst), and .local
+# names resolve through nss-mdns (elements/bluefin/nsswitch-sss.bst).
+if [ ! -e /usr/lib/systemd/resolved.conf.d/ohio-mdns.conf ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates ohio-mdns.conf"
+    else
+        fail "resolved.conf.d/ohio-mdns.conf is not installed"
+    fi
+else
+    state=""
+    for _ in $(seq 1 10); do
+        state=$(systemctl is-active avahi-daemon.service 2>/dev/null || true)
+        [ "$state" = active ] && break
+        sleep 2
+    done
+    if [ "$state" = active ]; then ok "avahi-daemon.service is active"; else fail "avahi-daemon.service is ${state:-unknown}"; fi
+    # avahi logs its start, so an empty journal means it could not be read.
+    avahi_log=$(journal -u avahi-daemon.service || true)
+    stacks=$(printf '%s\n' "$avahi_log" | grep -E 'Detected another IPv[46] mDNS stack' || true)
+    if [ -z "$avahi_log" ]; then
+        fail "no avahi-daemon.service journal for this boot"
+    elif [ -n "$stacks" ]; then
+        fail "avahi detected another mDNS stack:"
+        printf '%s\n' "$stacks" | sed 's/^/    | /'
+    else
+        ok "avahi detected no other mDNS stack this boot"
+    fi
+    resolved=$(timeout 10 resolvectl mdns 2>&1 || true)
+    if printf '%s\n' "$resolved" | grep -Eq '^Global: no[[:space:]]*$' &&
+       ! printf '%s\n' "$resolved" | grep -Eq '^Link .*: yes[[:space:]]*$'; then
+        ok "systemd-resolved's mDNS is off globally and on every link"
+    else
+        fail "systemd-resolved's mDNS is not off:"
+        printf '%s\n' "$resolved" | sed 's/^/    | /'
+    fi
+    # avahi renames the host on a conflict, so ask it for the name each time.
+    fqdn=""; module_addr=""; hosts_addr=""
+    for _ in $(seq 1 10); do
+        fqdn=$(timeout 10 busctl --system call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostNameFqdn 2>/dev/null |
+            sed -n 's/^s "\(.*\)"$/\1/p')
+        if [ -n "$fqdn" ]; then
+            module_addr=$(timeout 10 getent -s hosts:mdns4_minimal ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }')
+            hosts_addr=$(timeout 10 getent ahostsv4 "$fqdn" | awk 'NR == 1 { print $1 }')
+            [ -n "$module_addr" ] && [ -n "$hosts_addr" ] && break
+        fi
+        sleep 2
+    done
+    if [ -z "$fqdn" ]; then
+        fail "avahi gave no host name over D-Bus"
+    else
+        if [ -n "$module_addr" ]; then ok "nss-mdns resolves $fqdn to $module_addr"; else fail "nss-mdns does not resolve $fqdn"; fi
+        if [ -n "$hosts_addr" ]; then ok "the hosts line resolves $fqdn to $hosts_addr"; else fail "the hosts line does not resolve $fqdn"; fi
+    fi
+fi
 
 echo "Enterprise login clients (#116)"
 # realmd cannot install packages on a bootc image, so the Kerberos client
