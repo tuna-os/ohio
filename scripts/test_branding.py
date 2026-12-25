@@ -29,6 +29,20 @@ WALLPAPER_URI = "'file:///usr/share/backgrounds/tunaos/tunaos-default.jpg'"
 ALBACORE_SHA256 = "01f96d5dfba7c2570937eadc71de12388ca11ddf927031786fdbfb0d7b48ea2c"
 
 
+def fastfetch_config() -> dict:
+    text = (GENERATED / "rootfs/etc/xdg/fastfetch/config.jsonc").read_text()
+    return json.loads(re.sub(r"^\s*//.*$", "", text, flags=re.MULTILINE))
+
+
+def fastfetch_output() -> str:
+    """The os and custom lines `fastfetch --pipe -l none` prints for the rendered config."""
+    config = fastfetch_config()
+    pretty = re.search(r'(?m)^PRETTY_NAME="?(.*?)"?$', (GENERATED / "os-release").read_text())[1]
+    return "\n".join(
+        m["key"] + config["display"]["separator"] + m["format"].replace("{pretty-name}", pretty)
+        for m in config["modules"] if isinstance(m, dict) and m["type"] in ("os", "custom"))
+
+
 def element(name: str) -> str:
     # Plain text: CI's Python has no YAML parser, and these are substring checks.
     return (ROOT / "elements" / name).read_text()
@@ -116,8 +130,7 @@ class BrandingSourceTests(unittest.TestCase):
 
     def test_fastfetch_is_tunaos_layout_without_bluefin_aliases(self):
         env = branding_env()
-        config = json.loads(re.sub(r"^\s*//.*$", "", (GENERATED / "rootfs/etc/xdg/fastfetch/config.jsonc").read_text(),
-                                   flags=re.MULTILINE))
+        config = fastfetch_config()
         self.assertEqual(config["logo"]["source"], f"/usr/share/tunaos/fastfetch/{env['SIBLING_ID']}.txt")
         self.assertEqual(config["logo"]["color"]["1"], "38;2;" + env["SIBLING_ACCENT_RGB"].replace(",", ";"))
         system = next(m for m in config["modules"] if isinstance(m, dict) and m["type"] == "os")
@@ -211,8 +224,7 @@ class RuntimeCheckTests(unittest.TestCase):
         self.write(f"usr/share/plymouth/themes/{theme}/{theme}.plymouth", "")
         for icons in ("icons/hicolor/scalable/apps", "pixmaps"):
             self.write(f"usr/share/{icons}/{self.env['TUNAOS_PROJECT_ID']}.svg", "")
-        self.stub("fastfetch", f"system    {self.env['SIBLING_NAME']}  ·  part of {self.env['TUNAOS_PROJECT_NAME']}\n"
-                  f"built on  {self.env['SIBLING_BASE']}")
+        self.stub("fastfetch", fastfetch_output())
         self.bootc_status(rollback=True)
         self.booted_entry = self.entry("boot/efi", "new", self.env["SIBLING_NAME"], self.BOOTED)
 
@@ -260,6 +272,14 @@ class RuntimeCheckTests(unittest.TestCase):
         self.assertIn("TUNAOS_BRANDING_OK", self.verdict())
         self.assertEqual(old.read_text(), before)
         self.assertEqual(issue.read_text(), self.GENERIC_BANNER)
+
+    def test_fastfetch_without_the_base_or_the_project_fails(self):
+        output = fastfetch_output()
+        for gone in (self.env["SIBLING_BASE"], f"part of {self.env['TUNAOS_PROJECT_NAME']}"):
+            with self.subTest(missing=gone):
+                self.assertIn(gone, output)
+                self.stub("fastfetch", output.replace(gone, ""))
+                self.assert_failed("fastfetch")
 
     def ostree_entry_only(self) -> None:
         shutil.rmtree(self.root / "boot/efi")
