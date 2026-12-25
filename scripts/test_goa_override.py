@@ -205,6 +205,17 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertRegex(patch, r"(?m)^\+ +goa_account_set_group \(account, ")
         self.assertIn("# - 0021 ", ELEMENT.read_text())
 
+    def test_discovery_names_icloud_only_when_it_is_built(self) -> None:
+        # Apple's mail domains (#396). Without the provider, discovery must
+        # not name it.
+        patch = next(PATCHES.glob("0022-*.patch")).read_text()
+        self.assertRegex(patch, r"(?m)^\+#ifdef GOA_ICLOUD_ENABLED\n\+  if \(is_icloud \(discovery->domain\)\)$")
+        self.assertIn('+  const char *apple[] = { "icloud.com", "me.com", "mac.com", NULL };\n', patch)
+        # The account group plans the provider that discovery names (#360).
+        self.assertIn('+  else if (g_strcmp0 (discovery->provider, "icloud") == 0)\n', patch)
+        self.assertIn('+  g_test_add_func ("/account-group/plan-icloud", test_plan_icloud);\n', patch)
+        self.assertIn("# - 0022 ", ELEMENT.read_text())
+
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
         # Published images have no OAuth mail provider; the live check of the
         # sign-in needs one (#387).
@@ -249,12 +260,12 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
             self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
 
-    def test_build_options_are_declared_under_options(self) -> None:
-        # An option below the top-level "(?):" list joins its last condition,
-        # and BuildStream then refuses to load the project at all.
+    def test_the_build_options_are_declared_under_options(self) -> None:
+        # A merge once moved an option below the top-level condition, and
+        # BuildStream then refused to load the project.
         project = (ROOT / "project.conf").read_text()
-        options = re.search(r"(?ms)^options:\n(.*?)(?=^\S)", project)[1]
-        for name in ("goa_mail_oauth", "goa_icloud"):
+        options = re.split(r"(?m)^(?=[^\s#])", project.split("\noptions:\n")[1])[0]
+        for name in ("goa_mail_oauth", "goa_icloud", "aurora"):
             self.assertIn(f"\n  {name}:\n", options)
 
     def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
@@ -392,23 +403,38 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn("# - 0017 ", ELEMENT.read_text())
 
     def test_the_tuta_provider_is_not_in_the_image(self) -> None:
-        patch = next(PATCHES.glob("0022-*.patch")).read_text()
+        patch = next(PATCHES.glob("0023-*.patch")).read_text()
         self.assertIn("+option('tuta', type: 'boolean', value: false,", patch)
         self.assertIn('+  return g_strdup (_("Tuta (unofficial)"));\n', patch)
         element = ELEMENT.read_text()
-        self.assertIn("# - 0022 ", element)
+        self.assertIn("# - 0023 ", element)
         options = "\n".join(line for line in element.splitlines() if not line.startswith("#"))
         self.assertNotIn("tuta", options)
 
     def test_nothing_at_run_time_chooses_the_tuta_helper(self) -> None:
         # It gets the password.
-        patch = next(PATCHES.glob("0022-*.patch")).read_text()
+        patch = next(PATCHES.glob("0023-*.patch")).read_text()
         provider = patch.split("diff --git a/src/goabackend/goatutaprovider.c ")[1].split("\ndiff --git ")[0]
         self.assertNotIn("getenv", provider)
         self.assertNotIn("g_settings", provider)
         self.assertEqual(
             re.findall(r"goa_tuta_helper_new \((\w+)", provider), ["GOA_TUTA_HELPER"] * 3
         )
+
+    def test_goa_conf_still_turns_accounts_off(self) -> None:
+        # The check for accounts without switches is in every build, the
+        # image too: it must not look at the features that goa.conf filtered.
+        patch = next(PATCHES.glob("0023-*.patch")).read_text()
+        self.assertIn(
+            "+      && (GOA_PROVIDER_GET_CLASS (self)->get_provider_features (self)"
+            " & ~GOA_PROVIDER_FEATURE_BRANDED) != 0)\n",
+            patch,
+        )
+        # The daemon test of it writes goa.conf, so the test build has a
+        # sysconfdir of its own, and nothing else runs meanwhile.
+        script = (ROOT / "scripts/goa-provider-test.sh").read_text()
+        self.assertIn('--sysconfdir="$work/etc"', script)
+        self.assertIn("\n+    is_parallel: false,\n", patch)
 
     def test_ci_runs_the_sign_in_tests(self) -> None:
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()

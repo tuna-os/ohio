@@ -86,7 +86,12 @@
 #   fills from its Group key. No dialog uses the logic yet, so only its test
 #   builds it; `just test-goa-providers` runs it. It needs 0012. Not in the
 #   fork yet: add it to tuna/3.58 before the next export.
-# - 0022 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
+# - 0022 makes 0012's library name the iCloud provider ("icloud") for
+#   icloud.com, me.com and mac.com addresses, and only in a build that has
+#   0020's provider (#396), and 0021's account group plan that provider in
+#   place of the OAuth mail one. It needs 0012, 0020 and 0021, and goes into
+#   the fork with them. Nothing calls it yet.
+# - 0023 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
 #   the meson option tuta. The option is off by default and stays off here,
 #   and there is no tuta-helper in the image; `just test-goa-providers` turns
 #   it on for its goa-daemon test, with a fake helper. Offering the unofficial

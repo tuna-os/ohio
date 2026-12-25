@@ -17,8 +17,16 @@ is removed. If that fails, the account and its credentials are kept: for
 this provider only, goa-daemon returns the error of remove_account().
 
 An account of this provider has no feature to switch off, so
-EnsureCredentials no longer takes such an account for a disabled one.
-Every other provider has a feature.
+EnsureCredentials no longer takes such an account for a disabled one. It
+asks the provider class which features it has, not what goa.conf leaves
+of them: an account that goa.conf turns off stays disabled. Every other
+provider has a feature.
+
+The dialog drops the code field and its text when the address is no
+longer the one that the code was asked for.
+
+The goa-daemon test writes the goa.conf of its build, so a build for it
+needs a sysconfdir of its own; otherwise those cases are skipped.
 
 The helper's path is fixed at build time (tuta_helper, by default in
 libexecdir). The goa-daemon test is registered only when it is the fake
@@ -38,14 +46,14 @@ Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
  meson_options.txt                  |   2 +
  po/POTFILES.in                     |   1 +
  src/daemon/goadaemon.c             |  10 +
- src/daemon/meson.build             |  10 +
- src/daemon/test-tuta-daemon.py     | 238 +++++++++++
- src/goabackend/goaprovider.c       |   9 +-
- src/goabackend/goatutaprovider.c   | 666 +++++++++++++++++++++++++++++
+ src/daemon/meson.build             |  13 +
+ src/daemon/test-tuta-daemon.py     | 281 ++++++++++++
+ src/goabackend/goaprovider.c       |  12 +-
+ src/goabackend/goatutaprovider.c   | 677 +++++++++++++++++++++++++++++
  src/goabackend/goatutaprovider.h   |  22 +
  src/goabackend/meson.build         |   8 +-
  src/goabackend/test-tuta-helper.py |   5 +-
- 11 files changed, 976 insertions(+), 4 deletions(-)
+ 11 files changed, 1036 insertions(+), 4 deletions(-)
  create mode 100644 src/daemon/test-tuta-daemon.py
  create mode 100644 src/goabackend/goatutaprovider.c
  create mode 100644 src/goabackend/goatutaprovider.h
@@ -121,10 +129,10 @@ index efb4cad..da4f686 100644
      }
  
 diff --git a/src/daemon/meson.build b/src/daemon/meson.build
-index 9b9dea6..b226837 100644
+index 9b9dea6..2f7e27f 100644
 --- a/src/daemon/meson.build
 +++ b/src/daemon/meson.build
-@@ -61,6 +61,16 @@ if enable_icloud and python3.found()
+@@ -61,6 +61,19 @@ if enable_icloud and python3.found()
    )
  endif
  
@@ -133,7 +141,10 @@ index 9b9dea6..b226837 100644
 +  test(
 +    'tuta-daemon',
 +    python3,
-+    args: [files('test-tuta-daemon.py'), goa_daemon],
++    # The second path is GOA_CONF_FILENAME, as src/goabackend builds it.
++    args: [files('test-tuta-daemon.py'), goa_daemon, join_paths(get_option('sysconfdir'), 'goa.conf')],
++    # It writes that file, which the other tests' goa-daemons read too.
++    is_parallel: false,
 +    timeout: 120,
 +  )
 +endif
@@ -143,10 +154,10 @@ index 9b9dea6..b226837 100644
    'test-caller-filter',
 diff --git a/src/daemon/test-tuta-daemon.py b/src/daemon/test-tuta-daemon.py
 new file mode 100644
-index 0000000..8fb4d4f
+index 0000000..beb70bb
 --- /dev/null
 +++ b/src/daemon/test-tuta-daemon.py
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,281 @@
 +#!/usr/bin/env python3
 +"""A Tuta account in goa-daemon, against a fake tuta-helper.
 +
@@ -156,7 +167,10 @@ index 0000000..8fb4d4f
 +test-tuta-helper.py, as its tuta_helper. The sign-in protocol is covered by
 +test-tuta-helper.c; the dialog needs GTK and has no test here.
 +
-+Usage: test-tuta-daemon.py GOA_DAEMON
++The goa.conf cases write GOA_CONF, the path goa-daemon was built to read.
++They are skipped unless the build's sysconfdir is a directory of its own.
++
++Usage: test-tuta-daemon.py GOA_DAEMON GOA_CONF
 +Exits with 77 (skipped) when dbus-run-session, gdbus or gnome-keyring-daemon
 +is not installed.
 +"""
@@ -255,6 +269,27 @@ index 0000000..8fb4d4f
 +        with open(self.requests_path) as f:
 +            return [(line["pid"], line["request"]) for line in map(json.loads, f)]
 +
++    def write_goa_conf(self, text):
++        if not os.path.isabs(GOA_CONF) or GOA_CONF.startswith("/etc/"):
++            self.skipTest("the build reads the system's goa.conf")
++        os.makedirs(os.path.dirname(GOA_CONF), exist_ok=True)
++        with open(GOA_CONF, "w") as f:
++            f.write(text)
++        self.addCleanup(lambda: os.path.exists(GOA_CONF) and os.unlink(GOA_CONF))
++
++    def add_mail_account(self, user):
++        """An IMAP account whose server refuses every connection."""
++        address = f"{user}@mail.example"
++        details = {"EmailAddress": address, "Name": user, "Enabled": "true",
++                   "ImapHost": "127.0.0.1:1", "ImapUserName": user,
++                   "ImapUseSsl": "false", "ImapUseTls": "false",
++                   "SmtpHost": "127.0.0.1:1", "SmtpUseAuth": "false",
++                   "SmtpUseSsl": "false", "SmtpUseTls": "false"}
++        pairs = ", ".join(f"'{key}': '{value}'" for key, value in details.items())
++        out = call(MANAGER, f"{BUS_NAME}.Manager.AddAccount", "imap_smtp", address, address,
++                   "{'imap-password': <'secret'>}", f"{{{pairs}}}")
++        return re.search(r"'(/[^']+)'", out).group(1)
++
 +    def set_fake(self, flag, on=True):
 +        path = f"{self.requests_path}.{flag}"
 +        if on:
@@ -350,6 +385,24 @@ index 0000000..8fb4d4f
 +        self.assertFalse(self.exists(account))
 +        self.assertIsNone(keyring_secret(account))
 +
++    def test_an_account_that_goa_conf_turns_off_is_not_checked(self):
++        # The check for accounts without switches must not take an account
++        # that the administrator turned off for one of them.
++        for section in ("imap_smtp", "all"):
++            with self.subTest(section=section):
++                self.write_goa_conf(f"[{section}]\nmail=false\n")
++                account = self.add_mail_account(f"fay-{section}")
++                result = self.ensure_credentials(account)
++                self.assertNotEqual(result.returncode, 0, result.stdout)
++                self.assertIn("Account is disabled", result.stderr)
++                self.assertEqual(self.account_property(account, "AttentionNeeded"), "false")
++
++    def test_goa_conf_has_no_switch_for_a_tuta_account(self):
++        self.write_goa_conf("[all]\nmail=false\ncalendar=false\ncontacts=false\n")
++        account = self.add_account("gil")
++        self.assert_session_works(account)
++        self.assertIn("list_labels", [request["op"] for _, request in self.requests()])
++
 +
 +def run_in_private_session():
 +    missing = [tool for tool in TOOLS if shutil.which(tool) is None]
@@ -365,12 +418,13 @@ index 0000000..8fb4d4f
 +        os.mkdir(env["XDG_RUNTIME_DIR"], 0o700)
 +        for name in ("DISPLAY", "WAYLAND_DISPLAY"):
 +            env.pop(name, None)
-+        return subprocess.run(["dbus-run-session", "--", sys.executable, __file__, DAEMON],
++        return subprocess.run(["dbus-run-session", "--", sys.executable, __file__, DAEMON, GOA_CONF],
 +                              env=env).returncode
 +
 +
 +if __name__ == "__main__":
 +    DAEMON = os.path.abspath(sys.argv.pop(1))
++    GOA_CONF = sys.argv.pop(1)
 +    if "GOA_TEST_PRIVATE_SESSION" not in os.environ:
 +        sys.exit(run_in_private_session())
 +    keyring = subprocess.Popen(
@@ -386,7 +440,7 @@ index 0000000..8fb4d4f
 +        keyring.terminate()
 +        keyring.wait()
 diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
-index 8756033..ea765e2 100644
+index 8756033..2c53806 100644
 --- a/src/goabackend/goaprovider.c
 +++ b/src/goabackend/goaprovider.c
 @@ -34,6 +34,9 @@
@@ -399,17 +453,20 @@ index 8756033..ea765e2 100644
  #ifdef GOA_MAIL_OAUTH_ENABLED
  #include "goamailoauthprovider.h"
  #endif
-@@ -1068,7 +1071,8 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
+@@ -1068,7 +1071,11 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
          }
      }
  
 -  if (disabled)
-+  /* An account without any feature has nothing to switch off (Tuta). */
-+  if (disabled && (features & ~GOA_PROVIDER_FEATURE_BRANDED) != 0)
++  /* A provider without any feature has nothing to switch off (Tuta). Ask the
++   * class: @features has already lost what goa.conf turns off.
++   */
++  if (disabled
++      && (GOA_PROVIDER_GET_CLASS (self)->get_provider_features (self) & ~GOA_PROVIDER_FEATURE_BRANDED) != 0)
      {
        g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED, _("Account is disabled"));
        goto out;
-@@ -1213,6 +1217,9 @@ static struct
+@@ -1213,6 +1220,9 @@ static struct
  #ifdef GOA_ICLOUD_ENABLED
    { GOA_ICLOUD_NAME, goa_icloud_provider_get_type },
  #endif
@@ -421,10 +478,10 @@ index 8756033..ea765e2 100644
  #endif
 diff --git a/src/goabackend/goatutaprovider.c b/src/goabackend/goatutaprovider.c
 new file mode 100644
-index 0000000..1fae969
+index 0000000..010f162
 --- /dev/null
 +++ b/src/goabackend/goatutaprovider.c
-@@ -0,0 +1,666 @@
+@@ -0,0 +1,677 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -745,7 +802,18 @@ index 0000000..1fae969
 +                   && gtk_editable_get_text (GTK_EDITABLE (data->password))[0] != '\0';
 +
 +  if (gtk_widget_get_visible (data->code_group))
-+    ready = ready && gtk_editable_get_text (GTK_EDITABLE (data->code))[0] != '\0';
++    {
++      /* The code was asked for another account: this one may want none. */
++      if (g_strcmp0 (data->helper_email, address) != 0)
++        {
++          gtk_widget_set_visible (data->code_group, FALSE);
++          gtk_editable_set_text (GTK_EDITABLE (data->code), "");
++        }
++      else
++        {
++          ready = ready && gtk_editable_get_text (GTK_EDITABLE (data->code))[0] != '\0';
++        }
++    }
 +
 +  goa_provider_dialog_set_state (data->dialog, ready ? GOA_DIALOG_READY : GOA_DIALOG_IDLE);
 +}

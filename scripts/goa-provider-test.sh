@@ -79,8 +79,10 @@ if ! grep -qxF '#undef GOA_TUTA_ENABLED' "$work/image/config.h"; then
     exit 1
 fi
 
-# The Tuta helper is the fake one: the tests must not reach Tuta.
+# The Tuta helper is the fake one: the tests must not reach Tuta. Their goa.conf
+# cases write to the build's sysconfdir, so it has one of its own.
 meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth=true -Dicloud=true \
+    --sysconfdir="$work/etc" \
     -Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"
 meson compile -C "$work/build"
 # A name that matches no test fails, so none can vanish unnoticed.
