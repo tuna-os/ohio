@@ -1254,6 +1254,20 @@ class GdmFallbackSessionTests(unittest.TestCase):
         self.assertIn("FallbackSession=tuna", (ROOT / "files/tuna/custom.conf").read_text())
 
 
+class RunaSessionTests(unittest.TestCase):
+    """Runa is an extra session; the default one stays the GTK shell's."""
+
+    def test_runa_adds_a_session_without_replacing_the_default(self) -> None:
+        runa = (ROOT / "elements/tuna/runa.bst").read_text()
+        self.assertIn('wayland-sessions/runa.desktop"', runa)
+        self.assertNotIn("wayland-sessions/tuna.desktop", runa)
+        self.assertIn(
+            'wayland-sessions/tuna.desktop"',
+            (ROOT / "elements/tuna/tuna-desktop.bst").read_text(),
+        )
+        self.assertIn("- tuna/runa.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+
+
 class DockFavouritesTests(unittest.TestCase):
     """The dock names only apps the image installs (#124)."""
 

@@ -17,6 +17,7 @@
 #     authenticates (scripts/pam-auth-check.py runs that stack);
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
+#   - the experimental Runa session is installed beside the default one;
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
@@ -378,6 +379,17 @@ for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwait
     got=$(fc-match -f '%{family[0]}' "$generic")
     if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
 done
+
+echo "Runa session"
+# An extra session to pick at login (elements/tuna/runa.bst). The proof's own
+# session is the default one, so this checks only that Runa is installed.
+if [ -x /usr/bin/runa-tuna ] && [ -f /usr/share/wayland-sessions/runa.desktop ]; then
+    ok "the Runa session is installed"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates Runa"
+else
+    fail "the Runa session is not installed"
+fi
 
 echo "Tuna dock"
 # Ohio ships Tuna's built-in Dash to Dock on (files/dconf/09-tuna-dock), as
