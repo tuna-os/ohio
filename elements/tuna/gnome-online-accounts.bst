@@ -90,8 +90,9 @@
 #   fork yet: add it to tuna/3.58 before the next export.
 # - 0022 makes 0012's library name the iCloud provider ("icloud") for
 #   icloud.com, me.com and mac.com addresses, and only in a build that has
-#   0020's provider (#396). It goes into the fork with 0012 and 0020. Nothing
-#   calls it yet.
+#   0020's provider (#396), and 0021's account group plan that provider in
+#   place of the OAuth mail one. It needs 0012, 0020 and 0021, and goes into
+#   the fork with them. Nothing calls it yet.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in

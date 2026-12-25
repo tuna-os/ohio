@@ -211,6 +211,9 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         patch = next(PATCHES.glob("0022-*.patch")).read_text()
         self.assertRegex(patch, r"(?m)^\+#ifdef GOA_ICLOUD_ENABLED\n\+  if \(is_icloud \(discovery->domain\)\)$")
         self.assertIn('+  const char *apple[] = { "icloud.com", "me.com", "mac.com", NULL };\n', patch)
+        # The account group plans the provider that discovery names (#360).
+        self.assertIn('+  else if (g_strcmp0 (discovery->provider, "icloud") == 0)\n', patch)
+        self.assertIn('+  g_test_add_func ("/account-group/plan-icloud", test_plan_icloud);\n', patch)
         self.assertIn("# - 0022 ", ELEMENT.read_text())
 
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:

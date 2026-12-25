@@ -111,9 +111,7 @@ option.
 
 The provider uses an app-specific password, not Apple's own sign-in for mail
 apps. [Apple](https://support.apple.com/en-us/121539) describes authorization
-for supported apps and app-specific passwords otherwise. A web search on
-2026-12-25 found no published way for a project to apply, which does not show
-that none exists.
+for supported apps and app-specific passwords otherwise.
 
 ```bash
 export BUILD_IMAGE_TAG=goa-icloud           # keeps it apart from ohio:latest

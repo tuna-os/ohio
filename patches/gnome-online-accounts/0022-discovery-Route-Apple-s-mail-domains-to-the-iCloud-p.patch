@@ -11,6 +11,9 @@ Only a build with the meson option icloud does this: without it those
 addresses have no provider, so the library never names one that is not
 there.
 
+The account group (0021) plans an "icloud" member for that provider, in
+place of the OAuth mail one, with the provider's fixed hosts.
+
 This is a library change: nothing calls goa_discover() yet.
 
 Upstream-Status: Inappropriate [for the TunaOS account group, carried only here]
@@ -18,11 +21,43 @@ Exit: drop it with 0012, when GOA has its own discovery from an address.
 
 Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- src/goabackend/goadiscovery.c   | 21 +++++++++++++++++++
- src/goabackend/goadiscovery.h   |  9 ++++----
- src/goabackend/test-discovery.c | 37 +++++++++++++++++++++++++++++++++
- 3 files changed, 63 insertions(+), 4 deletions(-)
+ src/goabackend/goaaccountgroup.c    | 12 ++++++++++++
+ src/goabackend/goadiscovery.c       | 21 +++++++++++++++++++++
+ src/goabackend/goadiscovery.h       |  9 +++++----
+ src/goabackend/test-account-group.c | 16 ++++++++++++++++
+ src/goabackend/test-discovery.c     | 37 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 91 insertions(+), 4 deletions(-)
 
+diff --git a/src/goabackend/goaaccountgroup.c b/src/goabackend/goaaccountgroup.c
+index 6e1295f..e83e5ea 100644
+--- a/src/goabackend/goaaccountgroup.c
++++ b/src/goabackend/goaaccountgroup.c
+@@ -10,6 +10,7 @@
+ #include "config.h"
+ 
+ #include "goaaccountgroup.h"
++#include "goaicloud.h"
+ 
+ struct _GoaAccountGroup
+ {
+@@ -86,6 +87,17 @@ goa_account_group_new (const GoaDiscovery *discovery)
+       add_host (hosts, "graph.microsoft.com");
+       add_member (self, "ms_graph", hosts);
+     }
++  else if (g_strcmp0 (discovery->provider, "icloud") == 0)
++    {
++      GPtrArray *hosts = g_ptr_array_new ();
++
++      /* Fixed by the provider, whatever discovery found. */
++      add_host (hosts, GOA_ICLOUD_IMAP_HOST);
++      add_host (hosts, GOA_ICLOUD_SMTP_HOST);
++      add_url_host (hosts, GOA_ICLOUD_CALDAV_URI);
++      add_url_host (hosts, GOA_ICLOUD_CARDDAV_URI);
++      add_member (self, "icloud", hosts);
++    }
+   else if (mail != NULL && mail->imap != NULL && mail->smtp != NULL && mail->issuer != NULL)
+     {
+       const GoaDiscoveryDav *davs[] = { discovery->calendar, discovery->contacts };
 diff --git a/src/goabackend/goadiscovery.c b/src/goabackend/goadiscovery.c
 index b134113..b224a09 100644
 --- a/src/goabackend/goadiscovery.c
@@ -82,6 +117,40 @@ index 5c4efa8..30e2a08 100644
     */
    const char         *provider;      /* nullable, static */
  
+diff --git a/src/goabackend/test-account-group.c b/src/goabackend/test-account-group.c
+index 2cbd6e0..26ec2c3 100644
+--- a/src/goabackend/test-account-group.c
++++ b/src/goabackend/test-account-group.c
+@@ -210,6 +210,21 @@ test_plan (void)
+   assert_plan (&found, "ms_graph=login.microsoftonline.com,graph.microsoft.com;");
+ }
+ 
++static void
++test_plan_icloud (void)
++{
++  GoaDiscovery found = everything;
++
++  /* iCloud takes the mail services, found or not. */
++  found.provider = "icloud";
++  assert_plan (&found,
++               "matrix=matrix.example.org,auth.example.org;"
++               "icloud=imap.mail.me.com,smtp.mail.me.com,caldav.icloud.com,contacts.icloud.com;"
++               "owncloud=cloud.example.org;");
++  found = (GoaDiscovery) { .address = ADDRESS, .provider = "icloud" };
++  assert_plan (&found, "icloud=imap.mail.me.com,smtp.mail.me.com,caldav.icloud.com,contacts.icloud.com;");
++}
++
+ static void
+ test_nothing_before_confirmation (void)
+ {
+@@ -401,6 +416,7 @@ main (int argc, char **argv)
+   g_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func ("/account-group/plan", test_plan);
++  g_test_add_func ("/account-group/plan-icloud", test_plan_icloud);
+   g_test_add_func ("/account-group/nothing-before-confirmation", test_nothing_before_confirmation);
+   g_test_add_func ("/account-group/create", test_create);
+   g_test_add_data_func ("/account-group/failed-member", GINT_TO_POINTER (G_IO_ERROR_FAILED),
 diff --git a/src/goabackend/test-discovery.c b/src/goabackend/test-discovery.c
 index 89e3158..cd74561 100644
 --- a/src/goabackend/test-discovery.c
