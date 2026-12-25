@@ -216,3 +216,8 @@ depends:
       # x86_64 only: the aarch64 kernel enables neither vmwgfx nor VMCI, so
       # display auto-resize, the reason to ship it, cannot work there yet.
       - bluefin/open-vm-tools.bst
+# Apple Silicon: firmware handoff and the Stage 2 boot chain.
+- aurora == true:
+    depends:
+      (>):
+      - aurora/system.bst
