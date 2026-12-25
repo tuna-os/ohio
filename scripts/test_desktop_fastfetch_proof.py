@@ -57,8 +57,9 @@ case "$FAKE_DISPLAY" in
 esac
 [ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
 # FAKE_KEYRING=1: the keyring prompt covers the desktop until Escape.
+# tesseract reads nothing at all from that dimmed screen (runs 51716182993 and
+# 51721703318).
 if [ "${FAKE_KEYRING:-0}" = 1 ] && ! grep -qx "monitor sendkey esc" "$FAKE_DIR/calls"; then
-    printf '%s\n' "An application wants access to the keyring \"Login\", but it" "is locked" "Cancel Unlock"
     exit 0
 fi
 [ "$lit" = 1 ] && echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH" || echo "Display output is not active."
@@ -137,14 +138,13 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("fastfetch read back from the desktop (attempt 1)", r.stdout)
 
-    def test_cancels_the_keyring_prompt_that_covers_the_terminal(self):
+    def test_cancels_a_keyring_prompt_that_ocr_cannot_read(self):
         r = self.run_proof(keyring="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("cancelling the keyring prompt", r.stdout)
         self.assertEqual(self.calls.count("monitor sendkey esc"), 1)
 
-    def test_sends_no_escape_without_a_keyring_prompt(self):
-        r = self.run_proof(shown_at=3)
+    def test_sends_no_escape_when_the_terminal_reads_back_at_once(self):
+        r = self.run_proof()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("monitor sendkey esc", self.calls)
 
