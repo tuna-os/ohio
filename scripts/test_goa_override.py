@@ -230,18 +230,49 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
             self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
 
-    def test_the_test_scripts_read_the_images_options_only(self) -> None:
-        # Not those of the goa_mail_oauth branch, or the check that the image
-        # has no OAuth mail provider would test the wrong build.
-        for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
-            script = (ROOT / "scripts" / name).read_text()
-            command = re.search(r"(?m)^mapfile -t options < <\((sed .*)\)$", script)
-            self.assertIsNotNone(command, name)
-            result = subprocess.run(
-                ["bash", "-c", f'element=$1; {command[1]}', "bash", str(ELEMENT)],
-                text=True, capture_output=True, check=True,
+    def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
+        """Runs the lines of a test script that read the meson options."""
+        script = (ROOT / "scripts" / name).read_text()
+        reader = re.search(r"(?ms)^# The element's options\b.*?^done$", script)
+        self.assertIsNotNone(reader, name)
+        with tempfile.NamedTemporaryFile("w", suffix=".bst") as copy:
+            copy.write(element)
+            copy.flush()
+            return subprocess.run(
+                ["bash", "-c", f'set -euo pipefail; element=$1\n{reader[0]}\nprintf "%s\\n" "${{options[@]}}"',
+                 "bash", copy.name],
+                text=True, capture_output=True,
             )
-            self.assertEqual(result.stdout, "-Dkerberos=true\n", name)
+
+    def test_the_test_scripts_read_the_images_options_only(self) -> None:
+        # With the element's variables resolved, and not those of a test build
+        # branch: or the check that the image leaves a provider out would test
+        # the wrong build.
+        element = ELEMENT.read_text()
+        off = "\n  goa-icloud: 'false'\n"
+        self.assertIn(off, element)
+        for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
+            for icloud, text in (("false", element), ("true", element.replace(off, "\n  goa-icloud: 'true'\n"))):
+                result = self.read_options(name, text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"-Dkerberos=true\n-Dicloud={icloud}\n", name)
+
+    def test_the_test_scripts_refuse_an_option_they_cannot_read(self) -> None:
+        # A skipped option would build with meson's default instead.
+        element = ELEMENT.read_text()
+        line = "\n    -Dicloud=%{goa-icloud}\n"
+        self.assertIn(line, element)
+        broken = {
+            "unknown variable": element.replace(line, "\n    -Dicloud=%{other}\n"),
+            "no default": element.replace("\n  goa-icloud: 'false'\n", "\n"),
+            "two on a line": element.replace(line, "\n    -Dicloud=true -Dman=true\n"),
+            "deeper": element.replace(line, "\n      -Dicloud=true\n"),
+        }
+        for name in ("goa-provider-test.sh", "goa-patched-source.sh"):
+            for case, text in broken.items():
+                result = self.read_options(name, text)
+                self.assertNotEqual(result.returncode, 0, f"{name}: {case}")
+                self.assertIn("cannot read", result.stderr, f"{name}: {case}")
 
     def test_sandboxed_apps_get_credentials_by_grant_only(self) -> None:
         # The caller filter (#361). Its own tests cover what it decides; this

@@ -25,7 +25,18 @@ element=$root/elements/tuna/gnome-online-accounts.bst
 
 path=$(sed -n 's/^  url: gnome_downloads://p' "$element")
 sha256=$(sed -n 's/^  ref: //p' "$element")
-mapfile -t options < <(sed -n 's/^    \(-D[a-z0-9_]*=[a-z]*\)$/\1/p' "$element")
+# The element's options for the image: its default meson-local, with the
+# defaults of the variables in it. An option left out would build with meson's
+# default, so every line must be readable.
+goa_icloud=$(sed -n "s/^  goa-icloud: '\([a-z]*\)'$/\1/p" "$element")
+mapfile -t options < <(sed -n '/^  meson-local: >-$/,/^  [^ ]/s/^    //p' "$element" |
+    sed "s/%{goa-icloud}/$goa_icloud/")
+for option in "${options[@]}"; do
+    if ! [[ $option =~ ^-D[a-z0-9_]+=[a-z]+$ ]]; then
+        echo "cannot read the meson option '$option' in $element" >&2
+        exit 1
+    fi
+done
 if [ -z "$path" ] || [ -z "$sha256" ] || [ "${#options[@]}" -eq 0 ]; then
     echo "could not read the release and options from $element" >&2
     exit 1

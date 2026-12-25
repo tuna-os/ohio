@@ -38,15 +38,21 @@ Assisted-by: Claude Code
  meson_options.txt                  |   2 +
  po/POTFILES.in                     |   2 +
  src/daemon/meson.build             |   9 +
- src/daemon/test-icloud-daemon.py   | 226 ++++++++++++++
- src/goabackend/goaicloud.c         | 139 +++++++++
- src/goabackend/goaicloud.h         |  36 +++
- src/goabackend/goaicloudprovider.c | 614 +++++++++++++++++++++++++++++++++++++
+ src/daemon/test-icloud-daemon.py   | 226 +++++++++++
+ src/goabackend/goaicloud.c         | 145 +++++++
+ src/goabackend/goaicloud.h         |  37 ++
+ src/goabackend/goaicloudprovider.c | 619 +++++++++++++++++++++++++++++
  src/goabackend/goaicloudprovider.h |  26 ++
  src/goabackend/goaprovider.c       |   6 +
  src/goabackend/meson.build         |  16 +
- src/goabackend/test-icloud.c       | 196 ++++++++++++
- 12 files changed, 1278 insertions(+)
+ src/goabackend/test-icloud.c       | 212 ++++++++++
+ 12 files changed, 1306 insertions(+)
+ create mode 100755 src/daemon/test-icloud-daemon.py
+ create mode 100644 src/goabackend/goaicloud.c
+ create mode 100644 src/goabackend/goaicloud.h
+ create mode 100644 src/goabackend/goaicloudprovider.c
+ create mode 100644 src/goabackend/goaicloudprovider.h
+ create mode 100644 src/goabackend/test-icloud.c
 
 diff --git a/meson.build b/meson.build
 index 316f9b6..18869e8 100644
@@ -352,10 +358,10 @@ index 0000000..191ed57
 +        keyring.wait()
 diff --git a/src/goabackend/goaicloud.c b/src/goabackend/goaicloud.c
 new file mode 100644
-index 0000000..618e965
+index 0000000..894c1ba
 --- /dev/null
 +++ b/src/goabackend/goaicloud.c
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,145 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -495,12 +501,18 @@ index 0000000..618e965
 +
 +  return FALSE;
 +}
++
++char *
++goa_icloud_dup_dialog_account (const char *address)
++{
++  return address != NULL ? g_markup_escape_text (address, -1) : NULL;
++}
 diff --git a/src/goabackend/goaicloud.h b/src/goabackend/goaicloud.h
 new file mode 100644
-index 0000000..e53292e
+index 0000000..a58d18f
 --- /dev/null
 +++ b/src/goabackend/goaicloud.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -528,6 +540,7 @@ index 0000000..e53292e
 +gboolean  goa_icloud_address_is_valid   (const char    *address);
 +char     *goa_icloud_dup_imap_user_name (const char    *address);
 +char     *goa_icloud_dup_check_uri      (const char    *test_uri);
++char     *goa_icloud_dup_dialog_account (const char    *address);
 +gboolean  goa_icloud_check_sync         (const char    *uri,
 +                                         const char    *address,
 +                                         const char    *password,
@@ -539,10 +552,10 @@ index 0000000..e53292e
 +#endif /* __GOA_ICLOUD_H__ */
 diff --git a/src/goabackend/goaicloudprovider.c b/src/goabackend/goaicloudprovider.c
 new file mode 100644
-index 0000000..5f74479
+index 0000000..1a4f13b
 --- /dev/null
 +++ b/src/goabackend/goaicloudprovider.c
-@@ -0,0 +1,614 @@
+@@ -0,0 +1,619 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -865,8 +878,13 @@ index 0000000..5f74479
 +  GoaProviderDialog *dialog = data->dialog;
 +  GtkWidget *group;
 +  GtkWidget *link;
++  g_autofree char *account = NULL;
 +
-+  goa_provider_dialog_add_page (dialog, _("iCloud"), _("Mail, calendar and contacts"));
++  if (data->object != NULL)
++    account = goa_icloud_dup_dialog_account (goa_account_get_identity (goa_object_peek_account (data->object)));
++
++  goa_provider_dialog_add_page (dialog, _("iCloud"),
++                                account != NULL ? account : _("Mail, calendar and contacts"));
 +
 +  group = goa_provider_dialog_add_group (dialog, NULL);
 +  if (data->object == NULL)
@@ -1214,7 +1232,7 @@ index 979fdc3..8756033 100644
    { GOA_MAIL_OAUTH_NAME, goa_mail_oauth_provider_get_type },
  #endif
 diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
-index a1ae466..a602765 100644
+index 9f68c85..35a3cc1 100644
 --- a/src/goabackend/meson.build
 +++ b/src/goabackend/meson.build
 @@ -104,6 +104,10 @@ if enable_mail_oauth
@@ -1249,10 +1267,10 @@ index a1ae466..a602765 100644
    'test-discovery',
 diff --git a/src/goabackend/test-icloud.c b/src/goabackend/test-icloud.c
 new file mode 100644
-index 0000000..4ec7eee
+index 0000000..2ca1539
 --- /dev/null
 +++ b/src/goabackend/test-icloud.c
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,212 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright © 2026 TunaOS contributors
@@ -1292,6 +1310,21 @@ index 0000000..4ec7eee
 +  /* Apple: IMAP takes the name part, SMTP the whole address. */
 +  user = goa_icloud_dup_imap_user_name (ADDRESS);
 +  g_assert_cmpstr (user, ==, "johnappleseed");
++}
++
++/* The dialog that asks again says for which account: there may be two. It
++ * reads the description as markup.
++ */
++static void
++test_dialog_account (void)
++{
++  g_autofree char *plain = goa_icloud_dup_dialog_account (ADDRESS);
++  g_autofree char *escaped = goa_icloud_dup_dialog_account ("a&<b@icloud.com");
++
++  g_assert_cmpstr (plain, ==, ADDRESS);
++  g_assert_cmpstr (escaped, ==, "a&amp;&lt;b@icloud.com");
++  /* A new account has no address yet. */
++  g_assert_null (goa_icloud_dup_dialog_account (NULL));
 +}
 +
 +typedef struct
@@ -1443,6 +1476,7 @@ index 0000000..4ec7eee
 +{
 +  g_test_init (&argc, &argv, NULL);
 +  g_test_add_func ("/icloud/addresses", test_addresses);
++  g_test_add_func ("/icloud/dialog-account", test_dialog_account);
 +  g_test_add_func ("/icloud/check/accepted", test_accepted);
 +  g_test_add_func ("/icloud/check/refused", test_refused);
 +  g_test_add_func ("/icloud/check/other-answers", test_other_answers);
