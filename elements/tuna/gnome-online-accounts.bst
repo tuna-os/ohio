@@ -71,7 +71,11 @@
 #   There is no provider and no helper in the image. Offering the unofficial
 #   SDK is a maintainer's decision, after a security review. Ohio's own until
 #   it lands in the fork, as 0010.
-# - 0019 adds an iCloud provider (#396): one app-specific password for mail,
+# - 0019 makes 0012's library name the Microsoft 365 provider ("ms_graph")
+#   for outlook.com, hotmail.com and live.com addresses, and for domains
+#   whose preferred MX host is Exchange Online's (#395). It needs 0012 and
+#   goes into the fork with it. Nothing calls it yet.
+# - 0020 adds an iCloud provider (#396): one app-specific password for mail,
 #   calendar and contacts, behind the meson option icloud. The option is off
 #   by default and stays off here until a real Apple Account has been checked;
 #   `just test-goa-providers` turns it on for its tests, and the project option
