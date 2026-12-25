@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Fri, 25 Dec 2026 14:30:00 +0000
+Subject: [PATCH] goabackend: Send Tuta's addresses to the Tuta provider
+
+"Accounts by Address" now offers the unofficial Tuta provider for
+tuta.com, tutanota.com, tutanota.de, tutamail.com, tuta.io and
+keemail.me, and opens its dialog with the address filled in. It needs no
+DNS for that. A custom Tuta domain is not recognised.
+
+The list is the official client's TUTA_MAIL_ADDRESS_DOMAINS, as
+tuta-unofficial-sdk copies it (crates/tuta-unofficial-sdk/src/send.rs).
+The only host is app.tuta.com, the SDK's TUTA_URL.
+
+Only a build with the meson option tuta does this.
+
+Upstream-Status: Inappropriate [for the address provider, carried only in TunaOS]
+Exit: drop it together with the address or the Tuta provider.
+
+Assisted-by: Claude Code
+---
+ src/daemon/test-address-dialog.py  | 18 ++++++++++++++++++
+ src/goabackend/goaaddressplan.c    |  3 +++
+ src/goabackend/goadiscovery.c      | 11 +++++++++++
+ src/goabackend/goatutaprovider.c   | 16 ++++++++++++++++
+ src/goabackend/test-address-plan.c |  6 ++++++
+ src/goabackend/test-discovery.c    | 18 ++++++++++++++++++
+ 6 files changed, 72 insertions(+)
+
+diff --git a/src/daemon/test-address-dialog.py b/src/daemon/test-address-dialog.py
+index c38ff81..0ae789c 100644
+--- a/src/daemon/test-address-dialog.py
++++ b/src/daemon/test-address-dialog.py
+@@ -589,6 +589,24 @@ class AddressDialogTest(unittest.TestCase):
+         self.do("close")
+         self.wait_for_page("Not added")
+ 
++    def test_tuta_address(self):
++        dump = self.find_services("alice@tuta.com")
++        if "true" not in gdbus(MANAGER, "Manager.IsSupportedProvider", "tuta").stdout:
++            # Looked up like any other address.
++            self.assertEqual(dump["switches"], {})
++            self.assertNotEqual(self.internet.contacted, [])
++            return
++        self.assertEqual(self.internet.contacted, [])
++        self.assertEqual(list(dump["switches"]), ["Tuta (unofficial)"])
++        self.assertIn("app.tuta.com", dump["switches"]["Tuta (unofficial)"]["subtitle"])
++        self.do("press Continue")
++        dump = self.wait(lambda dump: dump["title"] != "Add Accounts by Address" and dump["entries"])
++        self.assertIn({"text": "alice@tuta.com", "editable": False}, dump["entries"].values())
++        self.assertFalse(dump["buttons"]["Sign In"])
++        self.assertEqual(self.internet.contacted, [])
++        self.do("close")
++        self.wait_for_page("Not added")
++
+     def test_google_mail_server(self):
+         dump = self.find_services("alice@workspace.example.org")
+         self.assertEqual(list(dump["switches"]), ["Google"])
+diff --git a/src/goabackend/goaaddressplan.c b/src/goabackend/goaaddressplan.c
+index 848e325..73e5249 100644
+--- a/src/goabackend/goaaddressplan.c
++++ b/src/goabackend/goaaddressplan.c
+@@ -36,6 +36,8 @@ static const struct
+   { GOA_MS_GRAPH_NAME, "Microsoft 365", N_("Email, calendar, contacts and files"), "login.microsoftonline.com" },
+   { GOA_ICLOUD_NAME, "iCloud", N_("Email, calendar and contacts"),
+     "caldav.icloud.com contacts.icloud.com imap.mail.me.com smtp.mail.me.com" },
++  /* The only server a Tuta account signs in to: TUTA_URL of the SDK. */
++  { GOA_TUTA_NAME, "Tuta (unofficial)", N_("Not made or supported by Tuta"), "app.tuta.com" },
+ };
+ 
+ /* Lower case, ASCII, and without the dot of the DNS root. */
+@@ -77,6 +79,7 @@ goa_address_kind_of_provider (const char *provider_type)
+     { GOA_GOOGLE_NAME, GOA_ADDRESS_KIND_MAIL },
+     { GOA_MS_GRAPH_NAME, GOA_ADDRESS_KIND_MAIL },
+     { GOA_ICLOUD_NAME, GOA_ADDRESS_KIND_MAIL },
++    { GOA_TUTA_NAME, GOA_ADDRESS_KIND_MAIL },
+     { GOA_OWNCLOUD_NAME, GOA_ADDRESS_KIND_NEXTCLOUD },
+   };
+ 
+diff --git a/src/goabackend/goadiscovery.c b/src/goabackend/goadiscovery.c
+index 25f9d3e..61db6ff 100644
+--- a/src/goabackend/goadiscovery.c
++++ b/src/goabackend/goadiscovery.c
+@@ -1128,6 +1128,17 @@ static const struct
+   { "me.com",         NULL,                          GOA_ICLOUD_NAME },
+   { "mac.com",        NULL,                          GOA_ICLOUD_NAME },
+ #endif
++#ifdef GOA_TUTA_ENABLED
++  /* The official client's TUTA_MAIL_ADDRESS_DOMAINS. A domain of one's own
++   * there is not recognised.
++   */
++  { "tuta.com",       NULL,                          GOA_TUTA_NAME },
++  { "tutanota.com",   NULL,                          GOA_TUTA_NAME },
++  { "tutanota.de",    NULL,                          GOA_TUTA_NAME },
++  { "tutamail.com",   NULL,                          GOA_TUTA_NAME },
++  { "tuta.io",        NULL,                          GOA_TUTA_NAME },
++  { "keemail.me",     NULL,                          GOA_TUTA_NAME },
++#endif
+ };
+ 
+ const char *
+diff --git a/src/goabackend/goatutaprovider.c b/src/goabackend/goatutaprovider.c
+index 010f162..0c44922 100644
+--- a/src/goabackend/goatutaprovider.c
++++ b/src/goabackend/goatutaprovider.c
+@@ -367,6 +367,21 @@ create_account_details_ui (AccountData *data)
+   goa_provider_dialog_set_state (dialog, GOA_DIALOG_IDLE);
+ }
+ 
++/* The address that the person already typed. The server is always Tuta's. */
++static void
++fill_address (GoaProvider *provider,
++              AccountData *data)
++{
++  const char *address = goa_provider_get_prefill (provider, GOA_PREFILL_ADDRESS);
++
++  if (address == NULL)
++    return;
++
++  gtk_editable_set_text (GTK_EDITABLE (data->address), address);
++  gtk_editable_set_editable (GTK_EDITABLE (data->address), FALSE);
++  gtk_widget_grab_focus (data->password);
++}
++
+ static void
+ sign_in_thread (GTask        *task,
+                 gpointer      source,
+@@ -545,6 +560,7 @@ add_account (GoaProvider         *provider,
+   g_task_set_task_data (task, data, account_data_free);
+ 
+   create_account_details_ui (data);
++  fill_address (provider, data);
+   g_signal_connect_object (data->dialog, "notify::state",
+                            G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
+   goa_provider_task_run_in_dialog (task, data->dialog);
+diff --git a/src/goabackend/test-address-plan.c b/src/goabackend/test-address-plan.c
+index e89d1b8..473c1b4 100644
+--- a/src/goabackend/test-address-plan.c
++++ b/src/goabackend/test-address-plan.c
+@@ -232,6 +232,12 @@ test_routed (void)
+                   "caldav.icloud.com contacts.icloud.com imap.mail.me.com smtp.mail.me.com", TRUE);
+   assert_prefill (services, 0, GOA_PREFILL_ADDRESS, "alice@icloud.com");
+ 
++  g_ptr_array_unref (services);
++  services = goa_address_plan ("alice@tuta.com", GOA_TUTA_NAME, NULL, has_provider, NULL);
++  g_assert_cmpuint (services->len, ==, 1);
++  assert_service (services, 0, GOA_ADDRESS_KIND_MAIL, "tuta", "app.tuta.com", TRUE);
++  assert_prefill (services, 0, GOA_PREFILL_ADDRESS, "alice@tuta.com");
++
+   /* A domain of one's own with Google's mail servers may have a chat server. */
+   g_ptr_array_unref (services);
+   services = plan (&discovery, GOA_GOOGLE_NAME, NULL);
+diff --git a/src/goabackend/test-discovery.c b/src/goabackend/test-discovery.c
+index d1dae79..eb7c89f 100644
+--- a/src/goabackend/test-discovery.c
++++ b/src/goabackend/test-discovery.c
+@@ -1639,6 +1639,12 @@ test_microsoft_others (Fixture       *f,
+ #define ICLOUD NULL
+ #endif
+ 
++#ifdef GOA_TUTA_ENABLED
++#define TUTA "tuta"
++#else
++#define TUTA NULL
++#endif
++
+ /* The whole domain, and never one that only looks like it. */
+ static void
+ test_provider_for_domain (void)
+@@ -1660,6 +1666,17 @@ test_provider_for_domain (void)
+     { "icloud.com", ICLOUD },
+     { "me.com", ICLOUD },
+     { "mac.com", ICLOUD },
++    { "tuta.com", TUTA },
++    { "tutanota.com", TUTA },
++    { "tutanota.de", TUTA },
++    { "tutamail.com", TUTA },
++    { "tuta.io", TUTA },
++    { "keemail.me", TUTA },
++    { "KeeMail.me.", TUTA },
++    { "tuta.de", NULL },
++    { "nottuta.com", NULL },
++    { "mail.tutanota.de", NULL },
++    { "tuta.com.example.org", NULL },
+     { "example.org", NULL },
+     { "mail.gmail.com", NULL },
+     { "notgmail.com", NULL },
+@@ -1702,6 +1719,7 @@ test_provider_for_mail_server (Fixture       *f,
+     { "outlook.com", NULL, NULL },
+     { "gmail.com", NULL, NULL },
+     { "mx01.mail.icloud.com", NULL, NULL },
++    { "mail.tutanota.de", NULL, NULL },
+     { "", NULL, NULL },      /* RFC 7505: no mail at all */
+   };
+ 

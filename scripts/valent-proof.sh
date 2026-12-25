@@ -132,7 +132,7 @@ valent_wait() {
 valent_activate || { echo "::error::Valent's Activate call failed"; exit 1; }
 valent_wait || { echo "::error::Valent did not start"; exit 1; }
 # Workaround: Valent can disconnect from the bus on the first call, without
-# replying. Tracked in a follow-up issue of tuna-os/ohio#257's repository;
+# replying. Tracked in https://github.com/tuna-os/ohio/issues/391;
 # remove this retry once that is fixed.
 answered=""
 for attempt in 1 2 3; do

@@ -417,6 +417,19 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         options = "\n".join(line for line in element.splitlines() if not line.startswith("#"))
         self.assertNotIn("tuta", options)
 
+    def test_tuta_addresses_need_the_tuta_provider(self) -> None:
+        # Tuta's own mail domains (#399). A build without the provider must
+        # not name it, and the only server shown is Tuta's.
+        patch = next(PATCHES.glob("0026-*.patch")).read_text()
+        table = re.search(r'\n\+#ifdef GOA_TUTA_ENABLED\n((?:\+  .*\n)+)\+#endif\n', patch)
+        self.assertIsNotNone(table)
+        self.assertEqual(
+            re.findall(r'\{ "([^"]+)", +NULL, +GOA_TUTA_NAME \}', table[1]),
+            ["tuta.com", "tutanota.com", "tutanota.de", "tutamail.com", "tuta.io", "keemail.me"],
+        )
+        self.assertIn('N_("Not made or supported by Tuta"), "app.tuta.com" },\n', patch)
+        self.assertIn("# - 0026 ", ELEMENT.read_text())
+
     def test_nothing_at_run_time_chooses_the_tuta_helper(self) -> None:
         # It gets the password.
         patch = next(PATCHES.glob("0025-*.patch")).read_text()
