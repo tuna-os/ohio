@@ -1,0 +1,29 @@
+Accept "built on" on its own fastfetch line in the branding check
+
+The rendered fastfetch config prints the project attribution in the os line and
+the base in a separate "built on" module. The check still required both on one
+line, so every image failed with failed=fastfetch.
+
+Upstream-Status: Pending
+Upstream: https://github.com/tuna-os/tunaOS/issues/6216
+# Exit: Delete this patch when branding/tunaos.pin includes the fix.
+
+diff --git a/rootfs/usr/libexec/tunaos/verify-sibling-branding b/rootfs/usr/libexec/tunaos/verify-sibling-branding
+index 595d00a..3e18e36 100755
+--- a/rootfs/usr/libexec/tunaos/verify-sibling-branding
++++ b/rootfs/usr/libexec/tunaos/verify-sibling-branding
+@@ -138,10 +138,12 @@ check_fastfetch() {
+ 	out="$(HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CONFIG_DIRS="${R}/etc/xdg" \
+ 		fastfetch --pipe -l none 2>&1 || true)"
+ 	rm -rf "$home"
+-	if [[ "$out" == *"${SIBLING_NAME}"*"part of ${TUNAOS_PROJECT_NAME}, built on ${SIBLING_BASE}"* ]]; then
++	# The base has its own module, so fastfetch prints it on its own line,
++	# after the "built on" key and the separator.
++	if [[ "$out" =~ "${SIBLING_NAME}".*"part of ${TUNAOS_PROJECT_NAME}".*"built on"[[:space:]]+"${SIBLING_BASE}" ]]; then
+ 		pass fastfetch "names ${SIBLING_NAME}, part of ${TUNAOS_PROJECT_NAME}"
+ 	else
+-		fail fastfetch "output does not name '${SIBLING_NAME}' and 'part of ${TUNAOS_PROJECT_NAME}': $(printf '%s' "$out" | grep -m1 -i 'part of\|system' | tr -d '\033')"
++		fail fastfetch "output does not name '${SIBLING_NAME}', 'part of ${TUNAOS_PROJECT_NAME}' and 'built on ${SIBLING_BASE}': $(printf '%s' "$out" | grep -m1 -i 'part of\|system' | tr -d '\033')"
+ 	fi
+ }
+ 

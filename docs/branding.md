@@ -106,7 +106,9 @@ resolve to the same app.
   albacore's bytes, the accent is the record's, plain `fastfetch` draws the
   art and `<name> · part of <project>`, `verify-sibling-branding`
   passes, and `xdg-terminal-exec` picks
-  Blueshell. `scripts/desktop-fastfetch-proof.sh` then waits up to 10
+  Blueshell. A pull request installs `:testing`, so there, when the installed
+  `verify-sibling-branding` fails, the pull request's copy judges the same
+  system; every other run judges only the installed one. `scripts/desktop-fastfetch-proof.sh` then waits up to 10
   minutes for the first-boot preinstall of Blueshell, opens it through
   `xdg-terminal-exec`, reads fastfetch back by OCR and checks that the
   `org.tunaos.blueshell` Flatpak is running. Automatic login leaves the login

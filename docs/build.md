@@ -329,10 +329,10 @@ modify the same Quick Settings controls.
 
 Ohio ships TunaOS's fastfetch layout, not Common's: `tuna/branding.bst`
 installs Ohio's config (Ohio's name as a two-tone lettermark, then
-`Ohio · part of TunaOS, built on GNOME OS`), and `bluefin/common.bst` *removes*
-Common's `ublue-fastfetch` aliases. See [branding.md](branding.md) for the
-current arrangement and its proofs. Do not reintroduce Common's fastfetch
-layout or snapshot its icons/colors in tests.
+`Ohio · part of TunaOS`, with `built on GNOME OS` as its own entry), and
+`bluefin/common.bst` *removes* Common's `ublue-fastfetch` aliases. See
+[branding.md](branding.md) for the current arrangement and its proofs. Do not
+reintroduce Common's fastfetch layout or snapshot its icons/colors in tests.
 
 The install-date record the layout reads is still written by the inherited
 Common machinery: Common's install-date line reads

@@ -227,7 +227,8 @@ jobs:
         # starts on the session bus with its device model.
         id: valent
         # Also after a failed plain test (a desktop or branding proof), so the
-        # run still collects Valent's coredump (#391).
+        # run still collects Valent's coredump (#391). The proof prints it only
+        # when Valent drops a call.
         if: ${{ !cancelled() && (steps.plain_test.outcome == 'success' || steps.plain_test.outcome == 'failure') }}
         env:
           PLAIN_OUTCOME: ${{ steps.plain_test.outcome }}

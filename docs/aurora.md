@@ -16,7 +16,8 @@ BST_FLAGS="-o arch aarch64 -o aurora true" just bst build oci/bluefin.bst
 | `aurora/linux.bst` | Kernel, modules, device trees, built with LLVM and Rust (uses `aurora/bindgen.bst`) |
 | `aurora/mesa.bst`, `aurora/mesa-default.bst` | Mesa with the `aurora` (AGX) Gallium and Vulkan drivers in `GL/default` |
 | `aurora/aura.bst`, `aurora/uboot.bst` | `/usr/lib/aurora-boot/aura.bin` and `u-boot-nodtb.bin` |
-| `aurora/boot-chain.bst` | The two above and `aurora-update-boot` |
+| `aurora/update-aura.bst` | Aurora's `update-aura` and the front that reads a bootc system, run at each boot |
+| `aurora/boot-chain.bst` | The three above |
 | `aurora/firmware.bst` | Extracts the Mac's own firmware from the ESP at boot; driver blacklist and kernel argument |
 | `aurora/initramfs-module.bst` | The `generate-initramfs` module for the above and Apple storage, keyboard and display |
 | `aurora/system.bst` | What an image adds to its package list: firmware and boot chain |
@@ -33,15 +34,28 @@ The image is not an installer. Stage 1 and the partition layout come from
 Aurora's installer, run from macOS. `bootc` then has to install onto the Linux
 partition while keeping the Aurora ESP, `vendorfw/` included.
 
-Nothing updates the ESP automatically. After a kernel, aura or U-Boot change:
+## Updating boot.bin
+
+Stage 2 (`m1n1/boot.bin`: aura, the kernel's device trees and U-Boot) follows
+the image. At each boot `aurora-stage2-commit.service` commits a pending trial
+and then runs `update-aura` from the deployment that booted. `update-aura` is
+Aurora's own updater with every one of its checks: trial boot, device-tree ABI,
+aura and U-Boot downgrades, atomic replacement. The front in
+`files/aurora/bootbin` only changes what it reads, one kernel per bootc
+deployment (composefs or ostree), and adds refusals. It never creates a
+`boot.bin`; Aurora's installer does that.
 
 ```sh
-sudo aurora-update-boot --install /path/to/esp   # keeps m1n1/boot.bin.old
+sudo update-aura            # the same run, by hand
+sudo update-aura --check
 ```
 
-This composes Stage 2 only. It has none of the trial boot, version or
-device-tree ABI checks of Aurora's `update-aura`, and it refuses chips that
-need `boot-ctxr.bin`.
+When the updater refuses (`journalctl -u aurora-stage2-commit`), the old
+`boot.bin` stays. One case is expected: the ESP holds an aura or a U-Boot newer
+than the image's, until the image catches up.
+
+`aurora/update-aura.bst` takes the updater from Aurora's package, pinned by
+digest. Bump it with `aurora/aura.bst` and `aurora/uboot.bst` from one release.
 
 ## Using it from another image repository
 
@@ -68,7 +82,7 @@ with its own initramfs generator has to install the same files itself.
 
 Nothing here has booted on a Mac. CI builds the parts on arm64 and checks the
 initramfs contents; it does not test hardware, Stage 2, the firmware handoff, or
-the GPU driver.
+the GPU driver. No `boot.bin` written by this image's updater has booted a Mac.
 
 ## Full image
 
