@@ -100,10 +100,10 @@ index 9651173..07e1d5b 100644
  src/goabackend/goaimapsmtpprovider.c
  src/goabackend/goakerberosprovider.c
 diff --git a/src/daemon/goadaemon.c b/src/daemon/goadaemon.c
-index 08f9feb..4f39a0b 100644
+index efb4cad..da4f686 100644
 --- a/src/daemon/goadaemon.c
 +++ b/src/daemon/goadaemon.c
-@@ -1410,6 +1410,16 @@ remove_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data
+@@ -1414,6 +1414,16 @@ remove_account_cb (GObject *source_object, GAsyncResult *res, gpointer user_data
                   error->message,
                   g_quark_to_string (error->domain),
                   error->code);
@@ -1120,7 +1120,7 @@ index 0000000..5f64851
 +
 +#endif /* __GOA_TUTA_PROVIDER_H__ */
 diff --git a/src/goabackend/meson.build b/src/goabackend/meson.build
-index 35a3cc1..8937bfd 100644
+index 7d637b5..61f6c47 100644
 --- a/src/goabackend/meson.build
 +++ b/src/goabackend/meson.build
 @@ -108,6 +108,10 @@ if enable_icloud
@@ -1134,9 +1134,9 @@ index 35a3cc1..8937bfd 100644
  libgoa_backend = shared_library(
    goa_backend_api_name,
    libgoa_backend_sources,
-@@ -174,8 +178,8 @@ test_discovery = executable(
+@@ -186,8 +190,8 @@ test_account_group = executable(
  )
- test('discovery', test_discovery, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
+ test('account-group', test_account_group, env: ['G_DEBUG=fatal-warnings'], timeout: 120)
  
 -# The client of the unofficial Tuta SDK's helper, against a fake helper. No
 -# provider uses it yet, so only its test builds it.

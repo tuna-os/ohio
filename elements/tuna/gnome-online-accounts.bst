@@ -80,7 +80,13 @@
 #   goa_icloud for a test image that must not be published (docs/build.md).
 #   evolution-data-server knows the type through Ohio's patch to it.
 #   Ohio's own until it lands in the fork, as 0010.
-# - 0021 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
+# - 0021 adds the logic of an account group (#360): the plan of one
+#   address's accounts from 0012's discovery, adding and removing them one at
+#   a time, and the read-only Group property of an account, which goa-daemon
+#   fills from its Group key. No dialog uses the logic yet, so only its test
+#   builds it; `just test-goa-providers` runs it. It needs 0012. Not in the
+#   fork yet: add it to tuna/3.58 before the next export.
+# - 0022 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
 #   the meson option tuta. The option is off by default and stays off here,
 #   and there is no tuta-helper in the image; `just test-goa-providers` turns
 #   it on for its goa-daemon test, with a fake helper. Offering the unofficial

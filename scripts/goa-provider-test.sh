@@ -6,11 +6,12 @@
 # BuildStream does, and runs the protocol tests of the Matrix provider, of the
 # OAuth mail sign-in and of the iCloud provider, which bring their own fake
 # servers, of discovery from an address, which also brings a fake DNS resolver
-# (and needs glib-networking), and of the Tuta helper's client and provider,
-# which bring a fake helper (and need python3). The OAuth mail, iCloud and Tuta
-# providers are off in the image; they are on here, for their goa-daemon tests.
-# Only the source download needs the network; set GOA_TARBALL to use a local
-# copy.
+# (and needs glib-networking), of the Tuta helper's client and provider, which
+# bring a fake helper (and need python3), of the account group's logic, and of
+# goa-daemon's Nextcloud and Group handling against a fake server. The OAuth
+# mail, iCloud and Tuta providers are off in the image; they are on here, for
+# their goa-daemon tests. Only the source download needs the network; set
+# GOA_TARBALL to use a local copy.
 #
 # Needs a C compiler, meson, ninja, gettext and the development files of
 # GLib, D-Bus, GTK 4, libadwaita, GCR 4, json-glib, Kerberos, keyutils,
@@ -83,7 +84,7 @@ meson setup "$work/build" "$work/src" --prefix=/usr "${options[@]}" -Dmail_oauth
     -Dtuta=true -Dtuta_helper="$work/src/src/goabackend/test-tuta-helper.py"
 meson compile -C "$work/build"
 # A name that matches no test fails, so none can vanish unnoticed.
-meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon
+meson test -C "$work/build" --print-errorlogs discovery matrix-auth icloud icloud-daemon mail-oauth mail-oauth-daemon tuta-helper tuta-daemon account-group nextcloud-remove
 
 # Meson counts a skipped test as a success.
 if grep -q '"result": "SKIP"' "$work/build/meson-logs/testlog.json"; then
