@@ -230,6 +230,14 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
             self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
 
+    def test_build_options_are_declared_under_options(self) -> None:
+        # An option below the top-level "(?):" list joins its last condition,
+        # and BuildStream then refuses to load the project at all.
+        project = (ROOT / "project.conf").read_text()
+        options = re.search(r"(?ms)^options:\n(.*?)(?=^\S)", project)[1]
+        for name in ("goa_mail_oauth", "goa_icloud"):
+            self.assertIn(f"\n  {name}:\n", options)
+
     def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
         """Runs the lines of a test script that read the meson options."""
         script = (ROOT / "scripts" / name).read_text()
