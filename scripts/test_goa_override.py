@@ -192,6 +192,14 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         script = (ROOT / "scripts/goa-provider-test.sh").read_text()
         self.assertIn("'#undef GOA_ICLOUD_ENABLED' \"$work/image/config.h\"", script)
 
+    def test_discovery_names_icloud_only_when_it_is_built(self) -> None:
+        # Apple's mail domains (#396). Without the provider, discovery must
+        # not name it.
+        patch = next(PATCHES.glob("0021-*.patch")).read_text()
+        self.assertRegex(patch, r"(?m)^\+#ifdef GOA_ICLOUD_ENABLED\n\+  if \(is_icloud \(discovery->domain\)\)$")
+        self.assertIn('+  const char *apple[] = { "icloud.com", "me.com", "mac.com", NULL };\n', patch)
+        self.assertIn("# - 0021 ", ELEMENT.read_text())
+
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
         # Published images have no OAuth mail provider; the live check of the
         # sign-in needs one (#387).

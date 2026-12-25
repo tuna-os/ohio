@@ -82,6 +82,10 @@
 #   goa_icloud for a test image that must not be published (docs/build.md).
 #   evolution-data-server knows the type through Ohio's patch to it.
 #   Ohio's own until it lands in the fork, as 0010.
+# - 0021 makes 0012's library name the iCloud provider ("icloud") for
+#   icloud.com, me.com and mac.com addresses, and only in a build that has
+#   0020's provider (#396). It goes into the fork with 0012 and 0020. Nothing
+#   calls it yet.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
