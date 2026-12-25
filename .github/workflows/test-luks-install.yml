@@ -28,6 +28,10 @@ on:
   # promote-stable.yml gates :stable on this test of its exact candidate.
   workflow_call:
     inputs:
+      candidate_sha:
+        description: 'Candidate testing commit whose scripts check the payload'
+        type: string
+        default: ''
       payload_ref:
         description: 'Candidate OCI ref, pinned by digest'
         type: string
@@ -68,6 +72,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Empty outside a promotion: the event's default commit.
+          ref: ${{ inputs.candidate_sha }}
 
       - name: Select candidate payload
         if: inputs.payload_ref != ''

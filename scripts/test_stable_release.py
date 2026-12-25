@@ -383,6 +383,42 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("build-iso.yml@${{ github.ref }}", BUILD_ISO.read_text())
 
 
+@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "git and bash are required")
+class GateCheckoutTests(unittest.TestCase):
+    """A candidate soaks while testing moves on, so its gates run its own proofs."""
+
+    def test_an_older_candidate_is_gated_with_its_own_proofs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@t",
+                     "-c", "commit.gpgsign=false", *args],
+                    check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(proof):
+                Path(directory, "proof.sh").write_text(proof)
+                git("add", "proof.sh")
+                git("commit", "-qm", "proof")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            candidate = commit("true\n")
+            head = commit("false # requires a feature the candidate predates\n")
+            promote = PROMOTE.read_text()
+            for job, workflow in (("plain", PLAIN_E2E), ("plain-nvidia", PLAIN_E2E),
+                                  ("luks", LUKS_E2E), ("luks-nvidia", LUKS_E2E)):
+                with self.subTest(job=job):
+                    call = promote.split(f"\n  {job}:\n", 1)[1].split("\n\n", 1)[0]
+                    gate = workflow.read_text().split(f"\n  {job.split('-')[0]}-e2e:\n", 1)[1]
+                    checkout = gate.split("      - name: Checkout\n", 1)[1].split("\n\n", 1)[0]
+                    passed = "candidate_sha: ${{ needs.candidate.outputs.sha }}" in call
+                    used = "ref: ${{ inputs.candidate_sha }}" in checkout
+                    git("checkout", "-q", candidate if passed and used else head)
+                    self.assertEqual(
+                        subprocess.run(["bash", "proof.sh"], cwd=directory).returncode, 0,
+                        f"{job} runs testing head's proofs against an older candidate")
+
+
 def upload_artifact_names(text):
     """Return each upload-artifact step's ``name:`` value (line-based, no regex)."""
     lines = text.splitlines()

@@ -68,11 +68,12 @@ both `ohio` and `ohio-nvidia`, refuses to move `:stable` backwards on either,
 and runs the full gates on both exact digests: live ISO build and boot, plain
 install, LUKS install. Only when all six gates pass does skopeo copy each
 digest to `:stable` and `:stable-YYYYMMDD`, followed by both stable ISO builds
-(kept as Actions artifacts; nothing goes to R2). A failed gate moves nothing. The gates
-are the install workflows as they are on `testing` now, so a candidate built
-before a new proof landed can fail that proof; the newer build that carries
-the fix becomes the candidate once it has soaked. Its run name
-carries the commit, which is how failures are counted.
+(kept as Actions artifacts; nothing goes to R2). A failed gate moves nothing. Each gate
+checks out the candidate's commit, so its scripts and ISO recipes match the
+image even when `testing` has added proofs since. The workflow steps themselves
+still come from `testing`: add a new check inside a script the gate already
+runs, or make a new step skip a candidate whose commit does not have it. The run
+name carries the commit, which is how failures are counted.
 
 The soak is 12 hours of wall-clock time after the build was signed, not a
 second gate pass: the full gates take about 2.5 hours of ISO builds and VM
