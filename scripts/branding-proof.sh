@@ -22,8 +22,10 @@
 #
 # OHIO_BRANDING_PROOF=optional skips the assertions, with a warning, when the
 # installed payload predates Ohio's branding (a pull request installs
-# :testing). Needs sshpass, socat and imagemagick on the host, and passwordless
-# sudo for the user (desktop-proof-prepare.sh).
+# :testing). Because of that, when the installed verify-sibling-branding fails
+# there, this checkout's copy of it judges the same system, so a pull request
+# can fix the check itself. Needs sshpass, socat and imagemagick on the host,
+# and passwordless sudo for the user (desktop-proof-prepare.sh).
 set -euo pipefail
 
 PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT_DIR=${5:?}
@@ -57,11 +59,21 @@ if ! "${SSH[@]}" test -r /usr/share/tunaos/sibling-branding.env; then
     exit 1
 fi
 
+PR_CHECKER=
+if [ "${OHIO_BRANDING_PROOF:-required}" = optional ]; then
+    PR_CHECKER=/tmp/ohio-pr-verify-sibling-branding
+    if ! "${SSH[@]}" "cat >$PR_CHECKER" \
+        <"$(dirname "$0")/../files/branding/generated/rootfs/usr/libexec/tunaos/verify-sibling-branding"; then
+        echo "::warning::could not copy this checkout's verify-sibling-branding; only the installed one counts"
+        PR_CHECKER=
+    fi
+fi
+
 # The checks run on the guest, as the session's user, so they read the same
 # dconf databases and PATH the session does. Only verify-sibling-branding runs
 # as root.
 # shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" 'bash -s' >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+"${SSH[@]}" "PR_CHECKER=$PR_CHECKER bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 fails=0
@@ -144,6 +156,10 @@ if grep -qi 'projectbluefin' /usr/lib/os-release; then fail "os-release names pr
 # no entry is readable. </dev/null keeps sudo from reading the rest of this
 # script.
 if verdict=$(sudo -n /usr/libexec/tunaos/verify-sibling-branding </dev/null 2>&1); then ok "$(printf '%s\n' "$verdict" | tail -1)"
+elif [ -n "${PR_CHECKER:-}" ] && checkout_verdict=$(sudo -n bash "$PR_CHECKER" </dev/null 2>&1); then
+    printf '%s\n' "$verdict" | sed 's/^/    | /'
+    echo "  note: the installed check fails; this checkout's copy passes on the same system"
+    ok "$(printf '%s\n' "$checkout_verdict" | tail -1)"
 else printf '%s\n' "$verdict" | sed 's/^/    | /'; fail "$(printf '%s\n' "$verdict" | tail -1)"; fi
 
 if [ "$fails" -eq 0 ]; then echo "OHIO_BRANDING_OK wallpaper=$WALLPAPER accent=${SIBLING_GNOME_ACCENT} terminal=org.tunaos.blueshell.desktop"
