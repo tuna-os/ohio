@@ -205,6 +205,17 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertRegex(patch, r"(?m)^\+ +goa_account_set_group \(account, ")
         self.assertIn("# - 0021 ", ELEMENT.read_text())
 
+    def test_discovery_names_icloud_only_when_it_is_built(self) -> None:
+        # Apple's mail domains (#396). Without the provider, discovery must
+        # not name it.
+        patch = next(PATCHES.glob("0022-*.patch")).read_text()
+        self.assertRegex(patch, r"(?m)^\+#ifdef GOA_ICLOUD_ENABLED\n\+  if \(is_icloud \(discovery->domain\)\)$")
+        self.assertIn('+  const char *apple[] = { "icloud.com", "me.com", "mac.com", NULL };\n', patch)
+        # The account group plans the provider that discovery names (#360).
+        self.assertIn('+  else if (g_strcmp0 (discovery->provider, "icloud") == 0)\n', patch)
+        self.assertIn('+  g_test_add_func ("/account-group/plan-icloud", test_plan_icloud);\n', patch)
+        self.assertIn("# - 0022 ", ELEMENT.read_text())
+
     def test_only_the_test_build_option_turns_the_mail_oauth_provider_on(self) -> None:
         # Published images have no OAuth mail provider; the live check of the
         # sign-in needs one (#387).
@@ -248,6 +259,14 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         for path in callers:
             self.assertNotIn(b"mail_oauth", path.read_bytes(), path)
             self.assertNotIn(b"goa_icloud", path.read_bytes(), path)
+
+    def test_the_build_options_are_declared_under_options(self) -> None:
+        # A merge once moved an option below the top-level condition, and
+        # BuildStream then refused to load the project.
+        project = (ROOT / "project.conf").read_text()
+        options = re.split(r"(?m)^(?=[^\s#])", project.split("\noptions:\n")[1])[0]
+        for name in ("goa_mail_oauth", "goa_icloud", "aurora"):
+            self.assertIn(f"\n  {name}:\n", options)
 
     def read_options(self, name: str, element: str) -> subprocess.CompletedProcess:
         """Runs the lines of a test script that read the meson options."""
