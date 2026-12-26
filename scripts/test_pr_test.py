@@ -10,7 +10,10 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
+import textwrap
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -20,7 +23,9 @@ from scripts import live_iso, pr_test
 
 DIGEST = "sha256:" + "a" * 64
 IMAGE = "ghcr.io/projectbluefin/dakota"
-BST_CI_REVISION = "259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665"
+BST_CI_REVISION = "58289b7c7db53a46039c4f3abd9ee483be69b5b2"
+ROOT = Path(__file__).resolve().parents[1]
+BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build-ohio.yml"
 
 
 class IsoChanged(unittest.TestCase):
@@ -37,7 +42,7 @@ class IsoChanged(unittest.TestCase):
 
 class BuildWorkflowRegression(unittest.TestCase):
     def test_bst_ci_workflows_use_the_reviewed_revision(self) -> None:
-        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        workflows = ROOT / ".github" / "workflows"
         references = [
             revision
             for path in workflows.glob("*.yml")
@@ -50,12 +55,112 @@ class BuildWorkflowRegression(unittest.TestCase):
         self.assertTrue(references)
         self.assertEqual(set(references), {BST_CI_REVISION})
 
-    def test_build_workflow_does_not_pass_unsupported_input(self) -> None:
-        workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "build-ohio.yml"
-        self.assertIsNone(
-            re.search(r"(?m)^\s*prune_public_cached\s*:", workflow.read_text()),
-            "build-ohio.yml passes the unsupported prune_public_cached input",
+    def test_other_bst_ci_pins_use_the_reviewed_revision(self) -> None:
+        for path, pattern in (
+            (".github/workflows/test.yml", r"(?m)^  BST_CI_REF: (\S+)$"),
+            ("scripts/cas-restore-stream.sh", r"(?m)^BST_CI_COMMIT=(\S+)$"),
+        ):
+            self.assertEqual(re.findall(pattern, (ROOT / path).read_text()), [BST_CI_REVISION], path)
+
+    def test_prune_input_is_off_by_default(self) -> None:
+        dispatch = re.search(r"(?ms)^  workflow_dispatch:\n(.*?)^\S", BUILD_WORKFLOW.read_text())
+        self.assertIsNotNone(dispatch)
+        declared = re.search(r"(?m)^      prune_public_cached:\n((?:        .*\n)+)", dispatch[1])
+        self.assertIsNotNone(declared, "build-ohio.yml has no prune_public_cached dispatch input")
+        self.assertRegex(declared[1], r"(?m)^        type: boolean$")
+        self.assertRegex(declared[1], r"(?m)^        default: false$")
+
+    def test_both_invocations_pass_the_prune_input(self) -> None:
+        _, jobs = BUILD_WORKFLOW.read_text().split("\njobs:\n")
+        # [preamble, name, body, name, body, ...]
+        parts = re.split(r"(?m)^  ([\w-]+):$", jobs)
+        passed = {
+            name: values
+            for name, body in zip(parts[1::2], parts[2::2])
+            if (values := re.findall(r"(?m)^\s*prune_public_cached\s*:\s*(.*?)\s*$", body))
+        }
+        # The schedule has no inputs, so the expression is false there.
+        # Both, because build_final restores both CAS sets into one cache: an
+        # unpruned one would bring back the shared blobs the other left out.
+        value = ["${{ inputs.prune_public_cached || false }}"]
+        self.assertEqual(passed, {"multirunner": value, "multirunner-nvidia": value})
+
+
+@unittest.skipUnless(shutil.which("jq"), "the restore step needs jq")
+class RestoreTags(unittest.TestCase):
+    """Runs build_final's restore step with a stub for cas-restore-stream.sh."""
+
+    BASE = "ghcr.io/tuna-os/ohio/cache-ohio"
+    NVIDIA = "ghcr.io/tuna-os/ohio/cache-ohio-nvidia"
+
+    def restore(self, present: tuple[str, ...] = (), **env: str) -> tuple[list[str], str]:
+        """Return the refs the step tried, in order, and its output."""
+        step = re.search(
+            r"(?ms)^      - name: Restore the core and chunk CAS\n.*?^        run: \|\n(.*?)^(?=      \S)",
+            BUILD_WORKFLOW.read_text(),
         )
+        self.assertIsNotNone(step)
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "scripts" / "cas-restore-stream.sh"
+            stub.parent.mkdir()
+            stub.write_text('#!/bin/sh\necho "$1" >> tried\ngrep -qxF "$1" present\n')
+            stub.chmod(0o755)
+            (Path(tmp) / "present").write_text("".join(f"{ref}\n" for ref in present))
+            (Path(tmp) / "tried").touch()
+            done = subprocess.run(
+                ["bash", "-e", "-c", textwrap.dedent(step[1])],
+                cwd=tmp, text=True, capture_output=True, check=True,
+                env={
+                    "PATH": os.environ["PATH"], "HOME": tmp, "GITHUB_REPOSITORY": "tuna-os/Ohio",
+                    "IMAGE_NAME": "ohio", "NVIDIA_IMAGE_NAME": "ohio-nvidia",
+                    "COMPLETE_BASE": "", "COMPLETE_NVIDIA": "true",
+                    "MATRIX_KEYS": '["c0"]', "CACHE_KEYS": '{"c0": "k0"}',
+                    "CORE_TAG": "latest", "CACHE_TAG": "latest",
+                    "MATRIX_KEYS_NVIDIA": '["n0"]', "CACHE_KEYS_NVIDIA": '{"n0": "m0"}',
+                    "CORE_TAG_NVIDIA": "latest", "CACHE_TAG_NVIDIA": "latest",
+                    **env,
+                },
+            )
+            return (Path(tmp) / "tried").read_text().split(), done.stdout
+
+    def test_default_branch_tries_the_exact_key_then_latest(self) -> None:
+        tried, output = self.restore()
+        self.assertEqual(tried, [f"{self.BASE}-core:latest", f"{self.BASE}-c0:k0", f"{self.BASE}-c0:latest"])
+        self.assertIn("::warning::core CAS unavailable for base", output)
+        self.assertIn("::warning::no CAS for base c0", output)
+
+    def test_chunk_without_a_key_uses_the_rolling_tags(self) -> None:
+        self.assertEqual(self.restore(CACHE_KEYS="{}")[0], [f"{self.BASE}-core:latest", f"{self.BASE}-c0:latest"])
+        self.assertEqual(self.restore(CACHE_KEYS="{}", CACHE_TAG="ref-1")[0], [
+            f"{self.BASE}-core:ref-1", f"{self.BASE}-core:latest",
+            f"{self.BASE}-c0:ref-1", f"{self.BASE}-c0:latest"])
+
+    def test_other_ref_tries_its_own_tags_first(self) -> None:
+        self.assertEqual(self.restore(CACHE_TAG="ref-1")[0], [
+            f"{self.BASE}-core:ref-1", f"{self.BASE}-core:latest",
+            f"{self.BASE}-c0:ref-1-k0", f"{self.BASE}-c0:ref-1", f"{self.BASE}-c0:k0", f"{self.BASE}-c0:latest"])
+
+    def test_own_checkpoint_wins_over_the_default_branchs_exact_key(self) -> None:
+        present = (f"{self.BASE}-core:ref-1", f"{self.BASE}-c0:ref-1", f"{self.BASE}-c0:k0")
+        tried, _ = self.restore(present, CACHE_TAG="ref-1")
+        self.assertEqual(tried[-1], f"{self.BASE}-c0:ref-1")
+        self.assertNotIn(f"{self.BASE}-c0:k0", tried)
+
+    def test_first_archive_found_ends_the_search(self) -> None:
+        present = (f"{self.BASE}-core:ref-1", f"{self.BASE}-c0:ref-1-k0")
+        tried, output = self.restore(present, CACHE_TAG="ref-1")
+        self.assertEqual(tried, list(present))
+        self.assertNotIn("::warning::", output)
+
+    def test_exact_core_tag_is_used_as_is(self) -> None:
+        tried, _ = self.restore(CORE_TAG="ref-1-core", CACHE_TAG="ref-1", MATRIX_KEYS="[]")
+        self.assertEqual(tried, [f"{self.BASE}-core:ref-1-core"])
+
+    def test_each_variant_uses_its_own_tags(self) -> None:
+        tried, _ = self.restore(COMPLETE_BASE="true", COMPLETE_NVIDIA="", CACHE_TAG="ref-1", CACHE_TAG_NVIDIA="ref-2")
+        self.assertEqual(tried, [
+            f"{self.NVIDIA}-core:ref-2", f"{self.NVIDIA}-core:latest", f"{self.NVIDIA}-n0:ref-2-m0",
+            f"{self.NVIDIA}-n0:ref-2", f"{self.NVIDIA}-n0:m0", f"{self.NVIDIA}-n0:latest"])
 
 
 class Names(unittest.TestCase):

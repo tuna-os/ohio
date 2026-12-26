@@ -46,6 +46,10 @@ on:
         description: 'Number of parallel dependency chunks'
         type: string
         default: '10'
+      prune_public_cached:
+        description: "Experimental: leave publicly cached artifacts out of both images' CAS archives (tuna-os/bst-ci#152)"
+        type: boolean
+        default: false
 
 env:
   # Names the cache-ohio-* CAS artifacts on GHCR (the target is still
@@ -72,7 +76,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@58289b7c7db53a46039c4f3abd9ee483be69b5b2  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -130,6 +134,11 @@ jobs:
       # it needs instead of every stage archive (brussels #414: final job
       # 57 -> 36 min).
       element_cache: true
+      # Off on the schedule, which has no inputs. Both invocations must pass
+      # the same value: build_final restores both CAS sets into one cache, so
+      # an unpruned set would bring back the shared blobs the other left out
+      # (tuna-os/bst-ci#152).
+      prune_public_cached: ${{ inputs.prune_public_cached || false }}
 
   # The NVIDIA closure, planned the same way under its own cache namespace
   # (cache-ohio-nvidia-*). The two invocations run in parallel and share
@@ -138,7 +147,7 @@ jobs:
   # elements (driver, modules) are extra work. build_final restores both
   # CAS sets and builds both targets in one session.
   multirunner-nvidia:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@259a0db34ce2eb83c7dc692ed27a0d0a5cdc3665  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@58289b7c7db53a46039c4f3abd9ee483be69b5b2  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
     permissions:
       contents: read
       packages: write
@@ -169,6 +178,7 @@ jobs:
       plan_from_remotes: true
       plan_strategy: single_owner
       element_cache: true
+      prune_public_cached: ${{ inputs.prune_public_cached || false }}
 
   build_final:
     needs: [multirunner, multirunner-nvidia]
@@ -265,12 +275,25 @@ jobs:
           # The core archive's tag: its cache key when an earlier run built
           # the same core and this run skipped it (bst-ci#168), else latest.
           CORE_TAG: ${{ needs.multirunner.outputs.core_tag || 'latest' }}
+          # The rolling tag this run's archives have: latest on the default
+          # branch, ref-<hash> on any other ref.
+          CACHE_TAG: ${{ needs.multirunner.outputs.cache_tag || 'latest' }}
           MATRIX_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.matrix_keys }}
           CACHE_KEYS_NVIDIA: ${{ needs.multirunner-nvidia.outputs.cache_keys }}
           CORE_TAG_NVIDIA: ${{ needs.multirunner-nvidia.outputs.core_tag || 'latest' }}
+          CACHE_TAG_NVIDIA: ${{ needs.multirunner-nvidia.outputs.cache_tag || 'latest' }}
         run: |
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          # restore_first <repo> <tag>...: restore the first tag that works.
+          restore_first() {
+            local repo="$1" tag
+            shift
+            for tag in "$@"; do
+              if scripts/cas-restore-stream.sh "${repo}:${tag}"; then return 0; fi
+            done
+            return 1
+          }
           # Restore both variants' CAS into the one local cache build_final
           # builds from: the base namespace, then the NVIDIA namespace.
           for variant in base nvidia; do
@@ -284,22 +307,31 @@ jobs:
               KEYS="$MATRIX_KEYS"
               CACHE="$CACHE_KEYS"
               TAG="$CORE_TAG"
+              SCOPE="$CACHE_TAG"
             else
               BASE="ghcr.io/${REPO_LOWER}/cache-${NVIDIA_IMAGE_NAME}"
               KEYS="$MATRIX_KEYS_NVIDIA"
               CACHE="$CACHE_KEYS_NVIDIA"
               TAG="$CORE_TAG_NVIDIA"
+              SCOPE="$CACHE_TAG_NVIDIA"
             fi
-            scripts/cas-restore-stream.sh "${BASE}-core:${TAG}" \
+            # A run on another ref restores its own archives first, then the
+            # default branch's.
+            core_tags=("$TAG")
+            if [ "$TAG" = latest ] && [ "$SCOPE" != latest ]; then core_tags=("$SCOPE" latest); fi
+            restore_first "${BASE}-core" "${core_tags[@]}" \
               || echo "::warning::core CAS unavailable for ${variant}; build_final rebuilds it"
             echo "$KEYS" | jq -r '.[]' | while read -r chunk; do
               CACHE_KEY=$(echo "$CACHE" | jq -r --arg c "$chunk" '.[$c] // empty')
-              if { [ -n "$CACHE_KEY" ] && scripts/cas-restore-stream.sh "${BASE}-${chunk}:${CACHE_KEY}"; } \
-                 || scripts/cas-restore-stream.sh "${BASE}-${chunk}:latest"; then
-                :
-              else
-                echo "::warning::no CAS for ${variant} ${chunk}; build_final rebuilds it"
+              tags=()
+              if [ "$SCOPE" != latest ]; then
+                if [ -n "$CACHE_KEY" ]; then tags+=("${SCOPE}-${CACHE_KEY}"); fi
+                tags+=("$SCOPE")
               fi
+              if [ -n "$CACHE_KEY" ]; then tags+=("$CACHE_KEY"); fi
+              tags+=(latest)
+              restore_first "${BASE}-${chunk}" "${tags[@]}" \
+                || echo "::warning::no CAS for ${variant} ${chunk}; build_final rebuilds it"
               df -h /
             done
           done
