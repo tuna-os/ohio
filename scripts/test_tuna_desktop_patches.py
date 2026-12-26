@@ -38,14 +38,13 @@ class TunaDesktopPatchTests(unittest.TestCase):
             )
             self.assertRegex(text, r"\nExit: ", patch.name)
 
-    def test_extension_migration_settles_before_watching_or_reloading(self) -> None:
+    def test_dimming_waits_for_scanout_in_the_shared_queue(self) -> None:
         text = "".join(p.read_text() for p in self.patches())
         for symbol in (
-            "fn start_watching_and_reload(",
-            "fn should_reload_on_key(",
-            "fn apply_gnome_migration(",
-            "fn migration_ignores_bookkeeping_key_and_updates_list_before_flag(",
-            "fn migration_without_user_gnome_selection_preserves_image_defaults(",
+            "pub const CONNECTOR_DISABLED",
+            "fn dimming_pending(",
+            "fn retry_after_scanout(",
+            "fn only_a_waiting_dimming_change_holds_back_reconciliation(",
         ):
             self.assertIn(symbol, text)
 

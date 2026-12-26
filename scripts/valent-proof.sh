@@ -95,29 +95,78 @@ set -e
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 gsettings get org.tuna.shell.extensions enabled-extensions | grep -q org.tuna.extensions.Valent ||
     { echo "::error::Valent's extension is not enabled by default"; exit 1; }
+# Parse the reply, never grep it: gdbus prints GVariant text, whose quoting
+# depends on the strings in it, and List's entries hold nested objects.
+valent_state() {
+    python3 -I -c '
+import ast, json, sys
+rows = json.loads(ast.literal_eval(sys.stdin.read().strip())[0])
+row = next(r for r in rows if r.get("id") == "org.tuna.extensions.Valent")
+print("state={} error={}".format(row.get("state"), row.get("error")))
+' 2>/dev/null
+}
 for _ in $(seq 1 30); do
-    list=$(gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
-        --method org.tuna.Shell.Extensions.List 2>/dev/null || true)
-    printf '%s' "$list" | grep -q '"id":"org.tuna.extensions.Valent"[^}]*"state":"running"' && break
+    state=$(gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.List 2>/dev/null | valent_state || true)
+    [[ $state == "state=running "* ]] && break
     sleep 2
 done
-printf '%s' "$list" | grep -q '"id":"org.tuna.extensions.Valent"[^}]*"state":"running"' ||
-    { echo "::error::the shell is not running Valent's extension: $list"; exit 1; }
-# Start Valent as the tile would, and see it come up on the bus.
-gdbus call --session --dest org.tunaos.valent --object-path /org/tunaos/valent \
-    --method org.freedesktop.Application.Activate '{}' >/dev/null ||
-    { echo "::error::Valent's Activate call failed"; exit 1; }
-for _ in $(seq 1 30); do
+[[ $state == "state=running "* ]] ||
+    { echo "::error::the shell is not running Valent's extension: ${state:-no Valent entry in the Extensions list}"; exit 1; }
+valent_activate() {
+    gdbus call --session --dest org.tunaos.valent --object-path /org/tunaos/valent \
+        --method org.freedesktop.Application.Activate '{}' >/dev/null
+}
+valent_on_bus() {
     gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-        --method org.freedesktop.DBus.NameHasOwner org.tunaos.valent | grep -q true && break
-    sleep 1
+        --method org.freedesktop.DBus.NameHasOwner org.tunaos.valent | grep -q true
+}
+valent_wait() {
+    for _ in $(seq 1 30); do
+        valent_on_bus && return 0
+        sleep 1
+    done
+    return 1
+}
+# Start Valent as the tile would, and see it come up on the bus.
+valent_activate || { echo "::error::Valent's Activate call failed"; exit 1; }
+valent_wait || { echo "::error::Valent did not start"; exit 1; }
+# Workaround: Valent can disconnect from the bus on the first call, without
+# replying. Tracked in https://github.com/tuna-os/ohio/issues/391;
+# remove this retry once that is fixed.
+answered=""
+for attempt in 1 2 3; do
+    if [ "$attempt" -gt 1 ]; then
+        # A failed restart shows as a failed attempt below.
+        valent_on_bus || { valent_activate && valent_wait; } || true
+    fi
+    if gdbus call --session --dest org.tunaos.valent --object-path /org/tunaos/valent \
+        --method org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null; then
+        answered=$attempt
+        break
+    fi
+    # Before the diagnostics: systemd-coredump needs a moment.
+    sleep 3
+    # Unfiltered: GLib criticals, backtrace frames and dbus or Flatpak
+    # messages do not all name Valent.
+    echo "GetManagedObjects attempt ${attempt} of 3 failed; user journal tail:"
+    journalctl --user --boot --no-pager --lines=300 2>/dev/null || true
+    # The cause: a crash's backtrace, under whatever name it was dumped.
+    echo "Coredumps, and the latest one if anything crashed:"
+    { sudo -n coredumpctl --no-pager list 2>/dev/null ||
+        coredumpctl --no-pager list 2>&1; } | tail -n 20 || true
+    { sudo -n coredumpctl -1 --no-pager info 2>/dev/null ||
+        coredumpctl -1 --no-pager info 2>&1; } | head -n 300 || true
+    echo "System journal lines about coredumps, OOM kills or segfaults:"
+    { sudo -n journalctl --system --boot --no-pager 2>/dev/null ||
+        journalctl --system --boot --no-pager 2>/dev/null; } |
+        grep -iE 'coredump|dumped core|out of memory|oom[-_ ]?(kill|reap)|segfault' | tail -n 50 || true
+    echo "Installed Valent:"
+    flatpak info org.tunaos.valent 2>&1 || true
 done
-gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-    --method org.freedesktop.DBus.NameHasOwner org.tunaos.valent | grep -q true ||
-    { echo "::error::Valent did not start"; exit 1; }
-gdbus call --session --dest org.tunaos.valent --object-path /org/tunaos/valent \
-    --method org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null ||
-    { echo "::error::Valent's device model did not answer"; exit 1; }
+[ -n "$answered" ] || { echo "::error::Valent's device model did not answer"; exit 1; }
+[ "$answered" -eq 1 ] ||
+    echo "::warning::Valent dropped the first call; its device model answered on attempt ${answered}"
 # Background portal autostart (Valent's xdp plugin): report it.
 if [ -e "$HOME/.config/autostart/org.tunaos.valent.desktop" ]; then
     echo "Valent requested autostart through the Background portal"

@@ -12,6 +12,12 @@ config:
   options:
     arch: '%{arch}'
     x86_64_v3: false
+    # Compile inside each element's own sandbox. Compiler-level remote
+    # execution makes buildbox-casd start a second sandbox per source file,
+    # which limits the whole execution host to about one compile a second.
+    # passthrough also keeps build sandboxes from writing compile results into
+    # the shared action cache, unlike upload-local-build. See docs/ci.md.
+    recc: passthrough
     (?):
     - arch == 'x86_64' and x86_64_v3:
         x86_64_v3: true
@@ -32,6 +38,10 @@ config:
     # Ohio: GNOME Online Accounts with the Matrix provider and the PKCE fix
     # carried from tuna-os/gnome-online-accounts (see the element)
     core-deps/gnome-online-accounts.bst: tuna/gnome-online-accounts.bst
+
+    # Ohio: evolution-data-server that sets up accounts of GNOME Online
+    # Accounts' OAuth mail provider (see the element)
+    core-deps/evolution-data-server.bst: tuna/evolution-data-server.bst
 
     # Ohio: GTK with GdkContentProvider:sensitive, so GTK password managers
     # can keep copies out of clipboard history (see the element)
@@ -71,6 +81,8 @@ config:
     (?):
     - secure_boot_signing == true:
         gnomeos/initramfs/signed-modules.bst: bluefin/signed-modules.bst
+    - aurora == true:
+        oci/initramfs/deps.bst: aurora/initramfs-deps.bst
 
     plugins/buildstream-plugins.bst: plugins/buildstream-plugins.bst
     plugins/buildstream-plugins-community.bst: plugins/buildstream-plugins-community.bst

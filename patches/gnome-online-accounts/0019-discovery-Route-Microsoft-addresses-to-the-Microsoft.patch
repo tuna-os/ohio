@@ -1,0 +1,259 @@
+From 60281adb4d78a8fee60fe2fe44fa89f77a169c37 Mon Sep 17 00:00:00 2001
+From: hive-lite <hive-lite@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 00:01:56 +0000
+Subject: [PATCH] discovery: Route Microsoft addresses to the Microsoft 365
+ provider
+
+goa_discover() now names the provider that hosts an address: "ms_graph"
+for outlook.com, hotmail.com and live.com, and for a company domain whose
+preferred MX host is under mail.protection.outlook.com. Every other
+address has none.
+
+The MX record is untrusted, as DNS is. It only picks the provider, and
+that provider's sign-in server is fixed, so a forged record cannot send
+anyone anywhere but to Microsoft.
+
+This is a library change: nothing calls goa_discover() yet.
+
+Upstream-Status: Inappropriate [for the TunaOS account group, carried only here]
+Exit: drop it with 0012, when GOA has its own discovery from an address.
+
+Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/goabackend/goadiscovery.c   | 49 +++++++++++++++++
+ src/goabackend/goadiscovery.h   |  7 +++
+ src/goabackend/test-discovery.c | 97 ++++++++++++++++++++++++++++++++-
+ 3 files changed, 151 insertions(+), 2 deletions(-)
+
+diff --git a/src/goabackend/goadiscovery.c b/src/goabackend/goadiscovery.c
+index a1a479c..b134113 100644
+--- a/src/goabackend/goadiscovery.c
++++ b/src/goabackend/goadiscovery.c
+@@ -1099,6 +1099,53 @@ discover_srv (GoaDiscovery *discovery,
+     srv_dav (discovery, GOA_DISCOVERY_SERVICE_CONTACTS, resolver, "carddavs", "/.well-known/carddav", cancellable);
+ }
+ 
++/* ---------------------------------------------------------------------------------------------------- */
++/* Microsoft */
++
++/* Whether Microsoft hosts the mail of @domain: one of its own consumer
++ * domains, or a company's whose preferred MX host is Exchange Online's.
++ */
++static gboolean
++is_microsoft (GResolver    *resolver,
++              const char   *domain,
++              GCancellable *cancellable)
++{
++  const char *personal[] = { "outlook.com", "hotmail.com", "live.com", NULL };
++  g_autoptr(GError) error = NULL;
++  guint16 best = G_MAXUINT16;
++  gboolean found = FALSE;
++  GList *records;
++
++  if (g_strv_contains (personal, domain))
++    return TRUE;
++
++  records = g_resolver_lookup_records (resolver, domain, G_RESOLVER_RECORD_MX, cancellable, &error);
++  if (error != NULL)
++    g_debug ("No MX record for %s: %s", domain, error->message);
++
++  for (GList *l = records; l != NULL; l = l->next)
++    {
++      g_autofree char *host = NULL;
++      const char *exchange;
++      guint16 preference;
++      gboolean microsoft;
++
++      g_variant_get (l->data, "(q&s)", &preference, &exchange);
++      host = normalize_host (exchange);
++      microsoft = host != NULL && host_is_under (host, "mail.protection.outlook.com");
++
++      /* The lowest number is preferred; a backup MX does not count. */
++      if (preference < best)
++        found = microsoft;
++      else if (preference == best)
++        found = found || microsoft;
++      best = MIN (best, preference);
++    }
++  free_records (records);
++
++  return found;
++}
++
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
+ /* Each source fills in the services that the ones before it did not name. */
+@@ -1221,6 +1268,8 @@ goa_discover (SoupSession   *session,
+   note_error (discovery, GOA_DISCOVERY_SERVICE_MATRIX, matrix_error);
+   discover_groupware (discovery, session, resolver, cancellable);
+   discover_nextcloud (discovery, session, cancellable);
++  if (is_microsoft (resolver, discovery->domain, cancellable))
++    discovery->provider = GOA_MS_GRAPH_NAME;
+ 
+   if (g_cancellable_set_error_if_cancelled (cancellable, error))
+     return NULL;
+diff --git a/src/goabackend/goadiscovery.h b/src/goabackend/goadiscovery.h
+index ce1e854..5c4efa8 100644
+--- a/src/goabackend/goadiscovery.h
++++ b/src/goabackend/goadiscovery.h
+@@ -75,6 +75,13 @@ typedef struct
+   char               *address;
+   char               *domain;        /* ASCII, lower case */
+ 
++  /* The type of the GOA provider that hosts this address, or NULL: only
++   * Microsoft's "ms_graph" is known. A company's comes from its MX record,
++   * which is as untrusted as the rest. It only picks the provider, whose
++   * sign-in server is fixed.
++   */
++  const char         *provider;      /* nullable, static */
++
+   GoaDiscoveryMatrix *matrix;        /* nullable: not found */
+   GoaDiscoveryMail   *mail;          /* nullable: not found */
+   GoaDiscoveryDav    *calendar;      /* nullable: not found */
+diff --git a/src/goabackend/test-discovery.c b/src/goabackend/test-discovery.c
+index 48d7873..89e3158 100644
+--- a/src/goabackend/test-discovery.c
++++ b/src/goabackend/test-discovery.c
+@@ -64,6 +64,7 @@ struct _FakeResolver
+   GResolver parent_instance;
+   GHashTable *srv;       /* "_imaps._tcp.example.org" -> GList of GSrvTarget */
+   GHashTable *txt;       /* name -> GList of GVariant (as) */
++  GHashTable *mx;        /* name -> GList of GVariant (qs) */
+   gboolean broken;       /* every lookup fails, as when DNS is down */
+   gboolean asked_srv;
+ };
+@@ -108,9 +109,10 @@ fake_resolver_lookup_records (GResolver            *resolver,
+                               GError              **error)
+ {
+   FakeResolver *self = FAKE_RESOLVER (resolver);
+-  GList *records = g_hash_table_lookup (self->txt, rrname);
++  GList *records;
+ 
+-  g_assert_cmpint (record_type, ==, G_RESOLVER_RECORD_TXT);
++  g_assert_true (record_type == G_RESOLVER_RECORD_TXT || record_type == G_RESOLVER_RECORD_MX);
++  records = g_hash_table_lookup (record_type == G_RESOLVER_RECORD_MX ? self->mx : self->txt, rrname);
+   if (fake_resolver_fails (self, records != NULL, rrname, error))
+     return NULL;
+   return g_list_copy_deep (records, (GCopyFunc) (void *) g_variant_ref, NULL);
+@@ -177,6 +179,11 @@ fake_resolver_finalize (GObject *object)
+     g_list_free_full (list, (GDestroyNotify) g_variant_unref);
+   g_hash_table_unref (self->txt);
+ 
++  g_hash_table_iter_init (&iter, self->mx);
++  while (g_hash_table_iter_next (&iter, NULL, &list))
++    g_list_free_full (list, (GDestroyNotify) g_variant_unref);
++  g_hash_table_unref (self->mx);
++
+   G_OBJECT_CLASS (fake_resolver_parent_class)->finalize (object);
+ }
+ 
+@@ -200,6 +207,7 @@ fake_resolver_init (FakeResolver *self)
+ {
+   self->srv = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+   self->txt = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++  self->mx = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+ }
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+@@ -1544,6 +1552,87 @@ test_failures_are_separate (Fixture       *f,
+   }
+ }
+ 
++static void
++add_mx (Fixture    *f,
++        const char *domain,
++        guint16     preference,
++        const char *exchange)
++{
++  GList *records = g_hash_table_lookup (f->resolver->mx, domain);
++
++  records = g_list_append (records, g_variant_ref_sink (g_variant_new ("(qs)", preference, exchange)));
++  g_hash_table_insert (f->resolver->mx, g_strdup (domain), records);
++}
++
++static void
++assert_provider (Fixture    *f,
++                 const char *address,
++                 const char *provider)
++{
++  g_autoptr(GoaDiscovery) discovery = discover (f, address);
++
++  g_assert_cmpstr (discovery->provider, ==, provider);
++}
++
++/* Microsoft's own domains need no DNS. */
++static void
++test_microsoft_personal (Fixture       *f,
++                         gconstpointer  data)
++{
++  f->resolver->broken = TRUE;
++  assert_provider (f, "alice@outlook.com", "ms_graph");
++  assert_provider (f, "alice@HotMail.com", "ms_graph");
++  assert_provider (f, "alice@live.com.", "ms_graph");
++}
++
++static void
++test_microsoft_company (Fixture       *f,
++                        gconstpointer  data)
++{
++  add_mx (f, "example.org", 10, "Example-ORG.mail.protection.outlook.com.");
++  assert_provider (f, "alice@example.org", "ms_graph");
++}
++
++/* The order of the answer says nothing: the preference does. */
++static void
++test_microsoft_preference (Fixture       *f,
++                           gconstpointer  data)
++{
++  add_mx (f, "example.org", 20, "example-org.mail.protection.outlook.com");
++  add_mx (f, "example.org", 10, "mx.example.org");
++  assert_provider (f, "alice@example.org", NULL);
++
++  add_mx (f, "broken.org", 20, "mx.broken.org");
++  add_mx (f, "broken.org", 10, "broken-org.mail.protection.outlook.com");
++  assert_provider (f, "bob@broken.org", "ms_graph");
++}
++
++static void
++test_microsoft_others (Fixture       *f,
++                       gconstpointer  data)
++{
++  const char *hosts[] = {
++    "mx.example.org",
++    "evilmail.protection.outlook.com",
++    "mail.protection.outlook.com.example.net",
++    "example-org.mail.protection.outlook.co",
++    "protection.outlook.com",
++    "outlook.com",
++    "",
++  };
++
++  assert_provider (f, "alice@example.org", NULL);
++  assert_provider (f, "alice@outlook.com.example.org", NULL);
++  assert_provider (f, "alice@notoutlook.com", NULL);
++  for (gsize i = 0; i < G_N_ELEMENTS (hosts); i++)
++    {
++      g_list_free_full (g_hash_table_lookup (f->resolver->mx, "example.org"), (GDestroyNotify) g_variant_unref);
++      g_hash_table_remove (f->resolver->mx, "example.org");
++      add_mx (f, "example.org", 10, hosts[i]);
++      assert_provider (f, "alice@example.org", NULL);
++    }
++}
++
+ /* The certificate has broken.org but not *.broken.org. */
+ static void
+ test_bad_certificate (Fixture       *f,
+@@ -1606,6 +1695,10 @@ main (int    argc,
+   ADD ("redirects", test_redirects);
+   ADD ("pacc/digest", test_pacc_digest);
+   ADD ("pacc/refusals", test_pacc_refusals);
++  ADD ("microsoft/personal", test_microsoft_personal);
++  ADD ("microsoft/company", test_microsoft_company);
++  ADD ("microsoft/preference", test_microsoft_preference);
++  ADD ("microsoft/others", test_microsoft_others);
+   g_test_add_func ("/discovery/pacc/old-tls", test_pacc_old_tls);
+   ADD ("pacc/old-tls/subprocess", test_pacc_old_tls_subprocess);
+   ADD ("autoconfig/host", test_autoconfig);
+-- 
+2.56.1
+

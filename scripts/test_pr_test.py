@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -30,7 +31,8 @@ BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build-ohio.yml"
 class IsoChanged(unittest.TestCase):
     def test_iso_sources_count(self) -> None:
         for path in ("elements/iso/live.bst", "files/live-iso/build.py", "patches/btrfs-progs/0001-x.patch",
-                     "scripts/iso_smoke_boot.py", "scripts/live_iso.py", "scripts/pr_test.py"):
+                     "scripts/iso_smoke_boot.py", "scripts/live_iso.py", "scripts/pr_test.py",
+                     "scripts/iso_install_test.py", "scripts/iso_install_guest.py"):
             self.assertTrue(pr_test.iso_changed(["README.md", path]), path)
 
     def test_other_changes_do_not(self) -> None:
@@ -206,6 +208,21 @@ class Rotation(unittest.TestCase):
     def test_empty_bucket_is_noop(self) -> None:
         self.assertEqual(pr_test.rotation_moves(set(), "dakota-live-testing.iso"), ([], []))
 
+    def test_rotates_stable_iso_without_touching_testing_isos(self) -> None:
+        present = {
+            "bluefin-stable-x86_64.iso", "bluefin-stable-x86_64.iso-CHECKSUM",
+            "bluefin-stable-x86_64-backup-1.iso", "bluefin-stable-x86_64-backup-1.iso-CHECKSUM",
+            "bluefin-testing-x86_64.iso", "bluefin-testing-x86_64-backup-1.iso",
+        }
+        moves, deletes = pr_test.rotation_moves(present, "bluefin-stable-x86_64.iso")
+        self.assertEqual(moves, [
+            ("bluefin-stable-x86_64-backup-1.iso", "bluefin-stable-x86_64-backup-2.iso"),
+            ("bluefin-stable-x86_64-backup-1.iso-CHECKSUM", "bluefin-stable-x86_64-backup-2.iso-CHECKSUM"),
+            ("bluefin-stable-x86_64.iso", "bluefin-stable-x86_64-backup-1.iso"),
+            ("bluefin-stable-x86_64.iso-CHECKSUM", "bluefin-stable-x86_64-backup-1.iso-CHECKSUM"),
+        ])
+        self.assertEqual(deletes, [])
+
 
 class MetadataProblem(unittest.TestCase):
     good = {"manifest_digest": DIGEST, "image_reference": f"{IMAGE}:pr-1", "esp_mb": 256}
@@ -230,6 +247,7 @@ class Upload(unittest.TestCase):
     def test_rclone_needs_all_three_credentials(self) -> None:
         full = {"R2_ACCESS_KEY": "k", "R2_SECRET_KEY": "s", "R2_ENDPOINT": "https://e"}
         self.assertEqual(pr_test.rclone_environment(full)["RCLONE_CONFIG_R2_ACCESS_KEY_ID"], "k")
+        self.assertEqual(pr_test.rclone_environment(full)["RCLONE_CONFIG_R2_NO_HEAD"], "true")
         for missing in full:
             self.assertIsNone(pr_test.rclone_environment({**full, missing: ""}))
 
@@ -272,6 +290,91 @@ class Upload(unittest.TestCase):
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM.pem",
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso",
         ])
+
+    def test_torrent_command_uses_projectbluefin_dev_webseed_and_trackers(self) -> None:
+        command = pr_test.torrent_command("bluefin-testing-x86_64.iso", "2026-12-10")
+        self.assertEqual(command[0], "mktorrent")
+        for tracker in pr_test.TORRENT_TRACKERS:
+            self.assertIn(tracker, command)
+        self.assertEqual(len(pr_test.TORRENT_TRACKERS), 11)
+        self.assertIn("https://projectbluefin.dev/bluefin-testing-x86_64.iso", command)
+        self.assertNotIn("https://download.projectbluefin.io/bluefin-testing-x86_64.iso", command)
+        piece_flag = command.index("-l")
+        self.assertEqual(command[piece_flag:piece_flag + 2], ["-l", "22"])
+        self.assertEqual(command[-3:], ["-o", "bluefin-testing-x86_64.iso.torrent", "bluefin-testing-x86_64.iso"])
+
+    def test_upload_rotate_with_torrent_uploads_torrent_after_iso(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = Path(tmp) / "bluefin-testing-x86_64.iso"
+            iso.write_bytes(b"iso")
+            torrent = iso.with_name("bluefin-testing-x86_64.iso.torrent")
+            torrent_checksum = iso.with_name("bluefin-testing-x86_64.iso.torrent-CHECKSUM")
+            calls: list[tuple[list[str], dict]] = []
+
+            def fake_run(cmd: list[str], **kwargs):
+                calls.append((cmd, kwargs))
+                if cmd[0] == "mktorrent":
+                    torrent.write_bytes(b"torrent")
+                return mock.Mock(stdout="")
+
+            env = {"R2_ACCESS_KEY": "k", "R2_SECRET_KEY": "s", "R2_ENDPOINT": "https://e"}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(pr_test, "run", side_effect=fake_run), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(pr_test.main(["upload-iso", "--iso", str(iso), "--rotate", "--torrent"]), 0)
+
+            self.assertTrue(torrent_checksum.exists())
+            self.assertEqual(
+                torrent_checksum.read_text(encoding="utf-8"),
+                f"{hashlib.sha256(b'torrent').hexdigest()}  bluefin-testing-x86_64.iso.torrent\n",
+            )
+
+        mktorrent_calls = [(cmd, kw) for cmd, kw in calls if cmd[0] == "mktorrent"]
+        self.assertEqual(len(mktorrent_calls), 1)
+        self.assertEqual(mktorrent_calls[0][1].get("cwd"), iso.parent)
+        uploaded = [cmd[-1] for cmd, _ in calls if cmd[:2] == ["rclone", "copyto"]]
+        self.assertEqual(uploaded, [
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM.sigstore.json",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM.sig",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM.pem",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso.torrent-CHECKSUM",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso.torrent",
+        ])
+
+
+class IsoComment(unittest.TestCase):
+    """The pull request comment offers the ISOs a run built, and says
+    nothing about ISOs when it built none."""
+    NOTES = [pr_test.iso_note("dakota-nvidia-pr-7.iso", 6 << 30, "b" * 64),
+             pr_test.iso_note("dakota-pr-7.iso", 5 << 30, "a" * 64)]
+
+    def test_a_note_names_the_download(self) -> None:
+        self.assertEqual(self.NOTES[1], {"name": "dakota-pr-7.iso", "url": "https://projectbluefin.dev/dakota-pr-7.iso",
+                                         "size": "5.00 GiB", "sha256": "a" * 64})
+
+    def test_no_iso_no_section(self) -> None:
+        self.assertEqual(pr_test.iso_section([]), "")
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(pr_test.main(["iso-section", "--notes", str(Path(tmp) / "missing")]), 0)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_each_iso_is_a_row_with_link_size_and_checksum(self) -> None:
+        section = pr_test.iso_section(self.NOTES)
+        self.assertTrue(section.startswith("### Live ISO ready\n"))
+        self.assertIn(f"| [dakota-pr-7.iso](https://projectbluefin.dev/dakota-pr-7.iso) | 5.00 GiB | `{'a' * 64}` |", section)
+        self.assertLess(section.index("dakota-nvidia-pr-7.iso"), section.index("[dakota-pr-7.iso]"))
+        self.assertIn("sha256sum -c dakota-nvidia-pr-7.iso-CHECKSUM", section)
+        self.assertIn("deleted automatically when this PR closes", section)
+
+    def test_the_notes_are_read_from_the_folder_the_job_downloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for note in self.NOTES:
+                (Path(tmp) / f"{note['name']}.json").write_text(json.dumps(note))
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(pr_test.main(["iso-section", "--notes", tmp]), 0)
+        self.assertEqual(out.getvalue(), pr_test.iso_section(self.NOTES))
 
 
 class LiveIso(unittest.TestCase):

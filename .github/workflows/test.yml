@@ -45,6 +45,9 @@ jobs:
       bst: ${{ steps.classify.outputs.bst }}
       just: ${{ steps.classify.outputs.just }}
       gvfs: ${{ steps.classify.outputs.gvfs }}
+      eds: ${{ steps.classify.outputs.eds }}
+      goa: ${{ steps.classify.outputs.goa }}
+      goa_filter: ${{ steps.classify.outputs.goa_filter }}
     steps:
       - name: List changed files
         id: list
@@ -91,7 +94,7 @@ jobs:
           set -euo pipefail
           all=$ALL
           shell=false yaml=false workflows=false renovate=false bst=false
-          just=false gvfs=false
+          just=false gvfs=false eds=false goa=false goa_filter=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in .github/workflows/test.yml) all=true ;; esac
@@ -102,11 +105,14 @@ jobs:
             case "$f" in *.bst) bst=true ;; esac
             case "$f" in Justfile|iso.justfile|*.just) just=true ;; esac
             case "$f" in patches/gvfs/*|elements/tuna/gvfs-google-drive.bst|scripts/gvfs-google-drive-test.sh) gvfs=true ;; esac
+            case "$f" in patches/evolution-data-server/*|elements/tuna/evolution-data-server.bst|scripts/eds-oauth-origin-test.sh|scripts/eds-mail-oauth-test.sh|scripts/testdata/evolution-data-server/*) eds=true ;; esac
+            case "$f" in patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst|scripts/goa-provider-test.sh) goa=true ;; esac
+            case "$f" in patches/gnome-online-accounts/*|elements/tuna/gnome-online-accounts.bst|scripts/goa-patched-source.sh|scripts/goa-caller-filter-test.sh|scripts/goa-caller-filter-flatpak-test.sh) goa_filter=true ;; esac
           done < "$CHANGED"
 
           if [ "$all" = true ]; then
             shell=true yaml=true workflows=true renovate=true bst=true
-            just=true gvfs=true
+            just=true gvfs=true eds=true goa=true goa_filter=true
           fi
 
           {
@@ -117,6 +123,9 @@ jobs:
             echo "bst=$bst"
             echo "just=$just"
             echo "gvfs=$gvfs"
+            echo "eds=$eds"
+            echo "goa=$goa"
+            echo "goa_filter=$goa_filter"
           } | tee -a "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
 
   shellcheck:
@@ -294,3 +303,149 @@ jobs:
 
       - name: Build the backend and run its mock-server tests
         run: scripts/gvfs-google-drive-test.sh
+
+  # The sign-in code Ohio adds to GNOME Online Accounts, against fake servers.
+  # The OAuth mail sign-in is not in the image yet, so nothing else covers it.
+  goa-providers:
+    name: GNOME Online Accounts sign-in
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.goa == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential dbus-daemon gettext gnome-keyring \
+            libadwaita-1-dev libdbus-1-dev libgcr-4-dev libglib2.0-bin \
+            libglib2.0-dev libgtk-4-dev libjson-glib-dev \
+            libkeyutils-dev libkrb5-dev librest-dev libsecret-1-dev \
+            libsoup-3.0-dev libxml2-dev meson ninja-build pkgconf \
+            xauth xvfb
+
+      - name: Build and run the sign-in tests
+        run: scripts/goa-provider-test.sh
+
+  # Where evolution-data-server sends the access token of an OAuth mail
+  # account (#371): a security boundary, tested against fake servers. The
+  # account type is not in the image yet, so nothing else covers it.
+  eds-oauth-origins:
+    name: evolution-data-server OAuth origins
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.eds == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential cmake gettext glib-networking gperf \
+            libglib2.0-bin libglib2.0-dev libgoa-1.0-dev libical-dev \
+            libicu-dev libjson-glib-dev libkrb5-dev libnspr4-dev \
+            libnss3-dev libsecret-1-dev libsoup-3.0-dev libsqlite3-dev \
+            libxml2-dev ninja-build openssl pkgconf uuid-dev zlib1g-dev
+
+      - name: Build and run the origin tests
+        run: scripts/eds-oauth-origin-test.sh
+
+  # The SASL OAUTHBEARER mechanism Ohio adds to evolution-data-server, against
+  # fake IMAP and SMTP servers, and which accounts use it (#372).
+  eds-mail-oauth:
+    name: evolution-data-server mail sign-in
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.eds == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential cmake gettext glib-networking gperf \
+            gsettings-desktop-schemas libglib2.0-bin libglib2.0-dev \
+            libgoa-1.0-dev libical-dev libicu-dev \
+            libjson-glib-dev libnspr4-dev libnss3-dev libsecret-1-dev \
+            libsoup-3.0-dev libsqlite3-dev libxml2-dev ninja-build openssl \
+            pkgconf uuid-dev zlib1g-dev
+
+      - name: Build the mail parts and run their sign-in tests
+        run: scripts/eds-mail-oauth-test.sh
+
+  # Which accounts a sandboxed app gets credentials for (#361): a security
+  # boundary, tested on a private bus with a fake /proc.
+  goa-caller-filter:
+    name: GNOME Online Accounts caller filter
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.goa_filter == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential dbus gettext gnupg gpgv libadwaita-1-dev \
+            libdbus-1-dev libgcr-4-dev libglib2.0-dev libgtk-4-dev \
+            libjson-glib-dev libkeyutils-dev libkrb5-dev librest-dev \
+            libsecret-1-dev libsoup-3.0-dev libxml2-dev meson ninja-build \
+            pkgconf
+
+      - name: Build goa-daemon and run the caller filter tests
+        run: scripts/goa-caller-filter-test.sh
+
+  # The same boundary with nothing imitated: the published Lifafa Flatpak, in
+  # its sandbox, asks the patched goa-daemon for the secrets of fake accounts.
+  goa-caller-filter-flatpak:
+    name: GNOME Online Accounts caller filter (Flatpak)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.goa_filter == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies and Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            bubblewrap build-essential dbus dbus-daemon flatpak gettext \
+            gnome-keyring gnupg gpgv libadwaita-1-dev libdbus-1-dev \
+            libgcr-4-dev libglib2.0-bin libglib2.0-dev libgtk-4-dev \
+            libjson-glib-dev libkeyutils-dev libkrb5-dev librest-dev \
+            libsecret-1-dev libsecret-tools libsoup-3.0-dev libxml2-dev \
+            meson ninja-build pkgconf xdg-dbus-proxy
+
+      - name: Let Flatpak create its sandbox
+        # Ubuntu's AppArmor policy can keep unprivileged programs from using
+        # user namespaces, which Flatpak's sandbox needs. Relax that one
+        # setting, on this disposable runner only, and only if it is in the way.
+        run: |
+          set -euo pipefail
+          probe=(bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev true)
+          if ! "${probe[@]}"; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            "${probe[@]}"
+          fi
+
+      - name: Run the published Lifafa against goa-daemon
+        run: scripts/goa-caller-filter-flatpak-test.sh

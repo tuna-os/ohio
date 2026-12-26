@@ -44,9 +44,34 @@ read -r verb path
 echo "monitor $verb $path" >>"$FAKE_DIR/calls"
 [ "$verb" != screendump ] || : >"$path"
 ''',
-    "convert": 'for out; do :; done; : >"$out"\n',
-    "tesseract": 'echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH"\n',
-    "sudo": 'exec "$@"\n',
+    # The copy remembers how it was made, for the tesseract stub.
+    "convert": 'for out; do :; done; echo "$*" >"$out"\n',
+    # The terminal shows from screendump number FAKE_SHOWN_AT on.
+    # FAKE_DISPLAY=idle: off unless a key came right before the screendump;
+    # FAKE_DISPLAY=off: no key brings it back. keyring: the login keyring's
+    # prompt covers the terminal until Enter; stuck-keyring: until Escape.
+    # tesseract reads nothing from that dark dialog unless the image is
+    # thresholded (run 51659164810's screenshots).
+    "tesseract": r'''
+lit=1
+case "$FAKE_DISPLAY" in
+    idle) tail -n 2 "$FAKE_DIR/calls" | grep -qx "monitor sendkey ctrl" || lit=0 ;;
+    off) lit=0 ;;
+    keyring) key=ret ;;
+    stuck-keyring) key=esc ;;
+esac
+if [ -n "${key:-}" ] && ! grep -qx "monitor sendkey $key" "$FAKE_DIR/calls"; then
+    grep -qs -- -threshold "$1" &&
+        printf '%s\n' "Authentication required" "access to the keyring Login, but it" "is locked"
+    exit 0
+fi
+[ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
+[ "$lit" = 1 ] && echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH" || echo "Display output is not active."
+''',
+    "identify": 'echo "Geometry: stub image state"\n',
+    "loginctl": 'echo "LockedHint=no"\n',
+    "coredumpctl": 'echo "no coredumps"\n',
+    "sudo": '[ "$1" != -n ] || shift\nexec "$@"\n',
     "journalctl": 'echo "preinstall journal"\n',
     "pgrep": "exit 1\n",
     "sleep": "exit 0\n",
@@ -54,7 +79,8 @@ echo "monitor $verb $path" >>"$FAKE_DIR/calls"
 
 
 class DesktopFastfetchProof(unittest.TestCase):
-    def run_proof(self, declared="1", ready_after=0, running=APP, branding=0):
+    def run_proof(self, declared="1", ready_after=0, running=APP, branding=0,
+                  display="on", shown_at=1):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             bindir = root / "bin"
@@ -65,15 +91,18 @@ class DesktopFastfetchProof(unittest.TestCase):
                 stub.chmod(0o755)
             for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh"):
                 shutil.copy(SCRIPTS / name, root / name)
-            (root / "branding-proof.sh").write_text(f"exit {branding}\n")
+            (root / "branding-proof.sh").write_text(
+                f'echo "  FAIL: stub check" >"$5/branding-proof.log"\nexit {branding}\n')
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
                        FAKE_DECLARED=declared, FAKE_READY_AFTER=str(ready_after),
-                       FAKE_RUNNING=running)
+                       FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at))
             result = subprocess.run(
                 ["bash", str(root / "desktop-fastfetch-proof.sh"), "22", str(root / "monitor"),
                  "u", "p", str(root / "out.png")],
                 capture_output=True, text=True, env=env, timeout=60)
+            state = root / "desktop-session-state.log"
+            self.state = state.read_text() if state.exists() else None
             launch, calls = root / "launch", root / "calls"
             self.launch = launch.read_text().splitlines() if launch.exists() else []
             self.calls = calls.read_text().splitlines() if calls.exists() else []
@@ -95,7 +124,58 @@ class DesktopFastfetchProof(unittest.TestCase):
         r = self.run_proof(ready_after=3)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("xdg-terminal-exec", self.launch)
-        self.assertEqual(self.calls.count("monitor sendkey ctrl"), 3)
+        launched = self.calls.index("flatpak ps --columns=application")
+        self.assertGreaterEqual(self.calls[:launched].count("monitor sendkey ctrl"), 3)
+
+    def test_every_screendump_follows_a_key_press_that_keeps_the_display_on(self):
+        r = self.run_proof(shown_at=3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("read back from the desktop (attempt 3)", r.stdout)
+        verbs = [c.split()[1] for c in self.calls if c.startswith("monitor ")]
+        dumps = [i for i, v in enumerate(verbs) if v == "screendump"]
+        self.assertEqual(len(dumps), 3)
+        self.assertEqual([verbs[i - 1] for i in dumps], ["sendkey"] * 3)
+
+    def test_wakes_an_idle_display_before_each_screendump(self):
+        r = self.run_proof(display="idle")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("fastfetch read back from the desktop (attempt 1)", r.stdout)
+
+    def test_display_that_stays_off_fails_with_the_session_state(self):
+        r = self.run_proof(display="off")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("fastfetch output was not visible", r.stderr)
+        self.assertIn("LockedHint=no", r.stderr)
+        self.assertIn("no coredumps", r.stderr)
+
+    def typed(self):
+        return [c.split()[2] for c in self.calls
+                if c.startswith("monitor sendkey ") and c != "monitor sendkey ctrl"]
+
+    def test_unlocks_the_keyring_prompt_that_covers_the_terminal(self):
+        # Automatic login hands PAM no password, so the login keyring is locked.
+        r = self.run_proof(display="keyring")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.typed(), ["p", "ret"])
+        self.assertIn("OHIO_TERMINAL_OK", r.stdout)
+
+    def test_cancels_a_keyring_prompt_the_password_does_not_unlock(self):
+        r = self.run_proof(display="stuck-keyring")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.typed(), ["p", "ret", "esc"])
+
+    def test_failure_leaves_the_session_state_beside_the_screenshot(self):
+        r = self.run_proof(display="off")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for text in ("LockedHint=no", "no coredumps", "Display output is not active.",
+                     "stub image state"):
+            self.assertIn(text, self.state)
+        self.assertEqual(self.typed(), [])
+
+    def test_success_leaves_no_session_state(self):
+        r = self.run_proof()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(self.state)
 
     def test_preinstall_that_never_finishes_fails_and_still_takes_the_screenshot(self):
         r = self.run_proof(ready_after=10**6)
@@ -117,12 +197,14 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("::warning::the installed payload has no Blueshell", r.stdout)
         self.assertIn("/var/tmp/vte_term.py", self.launch)
-        self.assertNotIn("monitor sendkey ctrl", self.calls)
+        self.assertFalse([c for c in self.calls if c.startswith("flatpak info")])
 
     def test_branding_failure_still_fails_at_the_end(self):
         r = self.run_proof(branding=1)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("OHIO_TERMINAL_OK", r.stdout)
+        # The failed checks close the log, where a truncated CI log shows them.
+        self.assertIn("FAIL: stub check", r.stderr)
 
 
 if __name__ == "__main__":

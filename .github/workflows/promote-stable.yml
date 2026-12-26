@@ -22,7 +22,8 @@ name: Promote testing to stable
 #   Gates, before promote: build-iso.yml builds, signs and boots a live ISO
 #   of each candidate digest (publishing nothing), and test-plain-install.yml
 #   and test-luks-install.yml install each digest from the live ISO and boot
-#   it. All six must pass.
+#   it. All six must pass. Each gate checks out the candidate commit, so its
+#   proofs match the image; testing may have moved on during the soak.
 #   4. stable-iso / stable-iso-nvidia: build-iso.yml builds, signs and boots
 #      the stable ISOs from the same digests, with installed systems
 #      following :stable, and keeps them as Actions artifacts. Nothing goes to
@@ -251,6 +252,7 @@ jobs:
       pull-requests: write
       actions: read
     with:
+      candidate_sha: ${{ needs.candidate.outputs.sha }}
       payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}
 
   plain-nvidia:
@@ -263,6 +265,7 @@ jobs:
       pull-requests: write
       actions: read
     with:
+      candidate_sha: ${{ needs.candidate.outputs.sha }}
       payload_ref: ghcr.io/tuna-os/ohio-nvidia@${{ needs.candidate.outputs.digest_nvidia }}
 
   luks:
@@ -275,6 +278,7 @@ jobs:
       pull-requests: write
       actions: read
     with:
+      candidate_sha: ${{ needs.candidate.outputs.sha }}
       payload_ref: ghcr.io/tuna-os/ohio@${{ needs.candidate.outputs.digest }}
 
   luks-nvidia:
@@ -287,6 +291,7 @@ jobs:
       pull-requests: write
       actions: read
     with:
+      candidate_sha: ${{ needs.candidate.outputs.sha }}
       payload_ref: ghcr.io/tuna-os/ohio-nvidia@${{ needs.candidate.outputs.digest_nvidia }}
 
   promote:

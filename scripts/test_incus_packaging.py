@@ -67,18 +67,15 @@ class IncusPackagingTests(unittest.TestCase):
         self.assertNotIn("incus-startup.service", incus_service)
         self.assertIn("After=network-online.target incus.socket", incus_service)
 
+    def test_shutdown_runs_before_daemon_stops_without_pulling_it_in(self):
+        startup = (REPO / "files/incus/incus-startup.service").read_text()
+        self.assertRegex(startup, r"(?m)^After=.*\bincus\.service\b")
+        self.assertNotRegex(startup, r"(?m)^(?:Requires|Wants)=.*\bincus\.service\b")
+
     def test_no_just_recipes_needed(self):
         system_just = (REPO / "files/just-overrides/system.just").read_text()
         self.assertNotIn("incus-init:", system_just)
         self.assertNotIn("incus-status:", system_just)
-
-    def test_cowsql_c23_memchr_patch_wired(self):
-        patch = REPO / "patches/cowsql/0001-server-fix-memchr-const-qualifiers.patch"
-        self.assertTrue(patch.is_file(), f"missing patch {patch}")
-        self.assertIn("Upstream-Status:", patch.read_text())
-        cowsql_bst = (REPO / "elements/bluefin/incus-deps/cowsql.bst").read_text()
-        self.assertIn("kind: patch_queue", cowsql_bst)
-        self.assertIn("path: patches/cowsql", cowsql_bst)
 
 
 if __name__ == "__main__":

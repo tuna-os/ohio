@@ -8,6 +8,12 @@
 # gnome-control-center, gnome-builder and calls depend on it.
 tuna/gnome-online-accounts.bst
 
+# The OAuth mail provider's accounts in evolution-data-server
+# (patches/evolution-data-server, #365). No further elements get new keys:
+# it and what depends on it already have them from
+# tuna/gnome-online-accounts.bst.
+tuna/evolution-data-server.bst
+
 # GTK with GdkContentProvider:sensitive (patches/gtk, #99), so GTK password
 # managers can keep their copies out of clipboard history. Everything built
 # on GTK 4 gets a new key: 84 junction elements, about 250 min, WebKitGTK

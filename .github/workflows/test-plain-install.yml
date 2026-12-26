@@ -46,6 +46,10 @@ on:
   # promote-stable.yml gates :stable on this test of its exact candidate.
   workflow_call:
     inputs:
+      candidate_sha:
+        description: 'Candidate testing commit whose scripts check the payload'
+        type: string
+        default: ''
       payload_ref:
         description: 'Candidate OCI ref, pinned by digest'
         type: string
@@ -103,6 +107,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Empty outside a promotion: the event's default commit.
+          ref: ${{ inputs.candidate_sha }}
 
       - name: Select candidate payload
         if: inputs.payload_ref != ''
@@ -226,13 +233,37 @@ jobs:
         # extension is enabled by Ohio's defaults and running, and Valent
         # starts on the session bus with its device model.
         id: valent
-        if: steps.plain_test.outcome == 'success'
+        # Also after a failed plain test (a desktop or branding proof), so the
+        # run still collects Valent's coredump (#391). The proof prints it only
+        # when Valent drops a call.
+        if: ${{ !cancelled() && (steps.plain_test.outcome == 'success' || steps.plain_test.outcome == 'failure') }}
         env:
+          PLAIN_OUTCOME: ${{ steps.plain_test.outcome }}
           # A pull request installs the committed payload_ref (:testing),
           # which carries org.tunaos.valent only once the PR that adds it has
           # merged; every other run requires it.
           OHIO_VALENT_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}
-        run: bash scripts/valent-proof.sh 2223 ohiotest ohiotest
+        run: |
+          SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
+          # A failed plain test may have left no installed system to ask.
+          if [ "$PLAIN_OUTCOME" = failure ] && ! sshpass -p ohiotest ssh "${SSH_OPTS[@]}" -p 2223 ohiotest@127.0.0.1 true; then
+            echo "::warning::Valent proof skipped: the installed system is unreachable"
+            exit 0
+          fi
+          # The log is uploaded below: a drop that passes on retry leaves its
+          # diagnostics there (#391). pipefail keeps the proof's exit status.
+          set -o pipefail
+          bash scripts/valent-proof.sh 2223 ohiotest ohiotest 2>&1 |
+            tee "${RUNNER_TEMP:-/tmp}/valent-proof.log"
+
+      - name: Upload Valent proof log
+        if: always() && steps.valent.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-valent-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
+          path: ${{ runner.temp }}/valent-proof.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Convert and publish screenshot
         if: always()
@@ -274,7 +305,8 @@ jobs:
 
       - name: Upload desktop and branding proof
         # The bare desktop with its wallpaper, Blueshell running fastfetch,
-        # and the branding proof's log (scripts/branding-proof.sh).
+        # the branding proof's log (scripts/branding-proof.sh) and, after a
+        # failed terminal proof, the session's state.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -283,6 +315,7 @@ jobs:
             output/desktop-wallpaper.png
             output/desktop-fastfetch.png
             output/branding-proof.log
+            output/desktop-session-state.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -330,7 +363,10 @@ jobs:
         # logs nothing about the password, and fc-match picks Adwaita Sans
         # and Adwaita Mono (scripts/system-proof.sh).
         id: system_proof
-        if: steps.plain_test.outcome == 'success'
+        # It also runs when the desktop proof failed the plain test, which
+        # leaves the installed VM running; !cancelled() runs it even when an
+        # unrelated proof failed.
+        if: ${{ !cancelled() && steps.plain_test.outcome != 'skipped' }}
         env:
           # A pull request installs the committed payload_ref (:testing),
           # which has these fixes only once the PR that adds them has merged.

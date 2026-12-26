@@ -15,7 +15,7 @@ PROOF = ROOT / "scripts/system-proof.sh"
 def _section() -> str:
     text = PROOF.read_text()
     start = text.index('echo "System targets"')
-    end = text.index('echo "${fails} failure(s)"')
+    end = text.index('echo "bluefin-cli migration"')
     return text[start:end]
 
 
@@ -65,7 +65,7 @@ class SystemTargetsTests(unittest.TestCase):
         self.assertIn("warn: systemd jobs still queued", out)
         self.assertNotIn("FAIL:", out)
 
-    def test_section_is_last(self):
+    def test_only_the_bluefin_cli_section_follows(self):
         text = PROOF.read_text()
         tail = text[text.index('echo "System targets"'):]
         self.assertEqual(tail.count('echo "${fails} failure(s)"'), 1)
@@ -108,6 +108,34 @@ class AnnotationTests(unittest.TestCase):
         r = self.run_proof("  ok: a\n0 failure(s)\n", 0)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("::", r.stdout)
+
+
+class UnreachableTests(unittest.TestCase):
+    """The whole script when SSH fails, as after a failed install or boot."""
+
+    def assert_unreachable(self, stub_body: str) -> None:
+        for mode in ("optional", "required"):
+            with self.subTest(mode), tempfile.TemporaryDirectory() as tmp:
+                for name, body in (("sshpass", stub_body), ("sleep", "exit 0\n")):
+                    stub = Path(tmp) / name
+                    stub.write_text("#!/bin/bash\n" + body)
+                    stub.chmod(0o755)
+                env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", OHIO_SYSTEM_PROOF=mode)
+                log = Path(tmp) / "proof.log"
+                r = subprocess.run(["bash", str(PROOF), "22", "u", "p", str(log)],
+                                   env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                error = "::error::system proof failed: the installed system is unreachable over SSH"
+                self.assertIn(error, r.stdout)
+                self.assertIn(error, log.read_text())
+                self.assertIn("OHIO_SYSTEM_PROOF_FAIL", r.stderr)
+                self.assertNotIn("predates", r.stdout)
+
+    def test_ssh_never_answers(self):
+        self.assert_unreachable("exit 255\n")
+
+    def test_ssh_drops_before_the_payload_check(self):
+        self.assert_unreachable('case "$*" in *" true") exit 0;; esac\nexit 255\n')
 
 
 if __name__ == "__main__":
