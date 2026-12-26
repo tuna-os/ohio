@@ -47,7 +47,7 @@ on:
         type: string
         default: '10'
       prune_public_cached:
-        description: "Experimental: leave publicly cached artifacts out of the base image's CAS archives (tuna-os/bst-ci#152)"
+        description: "Experimental: leave publicly cached artifacts out of both images' CAS archives (tuna-os/bst-ci#152)"
         type: boolean
         default: false
 
@@ -134,8 +134,9 @@ jobs:
       # it needs instead of every stage archive (brussels #414: final job
       # 57 -> 36 min).
       element_cache: true
-      # Off on the schedule, which has no inputs. The NVIDIA invocation never
-      # passes it: it is the unpruned control in the same run
+      # Off on the schedule, which has no inputs. Both invocations must pass
+      # the same value: build_final restores both CAS sets into one cache, so
+      # an unpruned set would bring back the shared blobs the other left out
       # (tuna-os/bst-ci#152).
       prune_public_cached: ${{ inputs.prune_public_cached || false }}
 
@@ -177,6 +178,7 @@ jobs:
       plan_from_remotes: true
       plan_strategy: single_owner
       element_cache: true
+      prune_public_cached: ${{ inputs.prune_public_cached || false }}
 
   build_final:
     needs: [multirunner, multirunner-nvidia]

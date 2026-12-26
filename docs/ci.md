@@ -20,9 +20,19 @@ disagrees with this page.
 | `track-bst-sources.yml`, `track-tuna-desktop.yml`, `follow-dakota.yml` | Daily | Pull requests that update `.bst` sources, Tuna Desktop and the Dakota junctions |
 
 `build-ohio.yml` has a manual input, `prune_public_cached`, that leaves
-publicly cached artifacts out of the base image's CAS archives. It is off by
-default and exists to measure tuna-os/bst-ci#152; the NVIDIA build in the same
-run is never pruned, so it is the control.
+publicly cached artifacts out of the CAS archives of both images. It is off by
+default and exists to measure tuna-os/bst-ci#152. The control is a separate run
+with the input off: `build_final` restores both images' archives into one cache,
+so one run cannot hold both. When measuring:
+
+- Dispatch from a branch. A pruned run on `testing` overwrites the shared
+  archives that the nightly restores.
+- Run the pruned build and the control each from its own new branch, both at
+  the same commit. Chunk and rolling tags do not change with the input, so runs
+  on one branch share archives.
+- The element cache is shared by all branches. A run that logs `element cache
+  has every planned ... element` restored no stage archives for that image, so
+  it has no restore time to compare.
 
 The tracking workflows open their pull requests with the tuna-os `BOT_TOKEN`
 secret. A pull request opened with the built-in `GITHUB_TOKEN` starts no

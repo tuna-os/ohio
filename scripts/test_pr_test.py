@@ -70,7 +70,7 @@ class BuildWorkflowRegression(unittest.TestCase):
         self.assertRegex(declared[1], r"(?m)^        type: boolean$")
         self.assertRegex(declared[1], r"(?m)^        default: false$")
 
-    def test_only_the_base_invocation_passes_the_prune_input(self) -> None:
+    def test_both_invocations_pass_the_prune_input(self) -> None:
         _, jobs = BUILD_WORKFLOW.read_text().split("\njobs:\n")
         # [preamble, name, body, name, body, ...]
         parts = re.split(r"(?m)^  ([\w-]+):$", jobs)
@@ -80,7 +80,10 @@ class BuildWorkflowRegression(unittest.TestCase):
             if (values := re.findall(r"(?m)^\s*prune_public_cached\s*:\s*(.*?)\s*$", body))
         }
         # The schedule has no inputs, so the expression is false there.
-        self.assertEqual(passed, {"multirunner": ["${{ inputs.prune_public_cached || false }}"]})
+        # Both, because build_final restores both CAS sets into one cache: an
+        # unpruned one would bring back the shared blobs the other left out.
+        value = ["${{ inputs.prune_public_cached || false }}"]
+        self.assertEqual(passed, {"multirunner": value, "multirunner-nvidia": value})
 
 
 @unittest.skipUnless(shutil.which("jq"), "the restore step needs jq")
