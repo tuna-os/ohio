@@ -138,7 +138,13 @@ class RestoreTags(unittest.TestCase):
     def test_other_ref_tries_its_own_tags_first(self) -> None:
         self.assertEqual(self.restore(CACHE_TAG="ref-1")[0], [
             f"{self.BASE}-core:ref-1", f"{self.BASE}-core:latest",
-            f"{self.BASE}-c0:ref-1-k0", f"{self.BASE}-c0:k0", f"{self.BASE}-c0:ref-1", f"{self.BASE}-c0:latest"])
+            f"{self.BASE}-c0:ref-1-k0", f"{self.BASE}-c0:ref-1", f"{self.BASE}-c0:k0", f"{self.BASE}-c0:latest"])
+
+    def test_own_checkpoint_wins_over_the_default_branchs_exact_key(self) -> None:
+        present = (f"{self.BASE}-core:ref-1", f"{self.BASE}-c0:ref-1", f"{self.BASE}-c0:k0")
+        tried, _ = self.restore(present, CACHE_TAG="ref-1")
+        self.assertEqual(tried[-1], f"{self.BASE}-c0:ref-1")
+        self.assertNotIn(f"{self.BASE}-c0:k0", tried)
 
     def test_first_archive_found_ends_the_search(self) -> None:
         present = (f"{self.BASE}-core:ref-1", f"{self.BASE}-c0:ref-1-k0")
@@ -154,7 +160,7 @@ class RestoreTags(unittest.TestCase):
         tried, _ = self.restore(COMPLETE_BASE="true", COMPLETE_NVIDIA="", CACHE_TAG="ref-1", CACHE_TAG_NVIDIA="ref-2")
         self.assertEqual(tried, [
             f"{self.NVIDIA}-core:ref-2", f"{self.NVIDIA}-core:latest", f"{self.NVIDIA}-n0:ref-2-m0",
-            f"{self.NVIDIA}-n0:m0", f"{self.NVIDIA}-n0:ref-2", f"{self.NVIDIA}-n0:latest"])
+            f"{self.NVIDIA}-n0:ref-2", f"{self.NVIDIA}-n0:m0", f"{self.NVIDIA}-n0:latest"])
 
 
 class Names(unittest.TestCase):

@@ -324,11 +324,11 @@ jobs:
             echo "$KEYS" | jq -r '.[]' | while read -r chunk; do
               CACHE_KEY=$(echo "$CACHE" | jq -r --arg c "$chunk" '.[$c] // empty')
               tags=()
-              if [ -n "$CACHE_KEY" ]; then
-                if [ "$SCOPE" != latest ]; then tags+=("${SCOPE}-${CACHE_KEY}"); fi
-                tags+=("$CACHE_KEY")
+              if [ "$SCOPE" != latest ]; then
+                if [ -n "$CACHE_KEY" ]; then tags+=("${SCOPE}-${CACHE_KEY}"); fi
+                tags+=("$SCOPE")
               fi
-              if [ "$SCOPE" != latest ]; then tags+=("$SCOPE"); fi
+              if [ -n "$CACHE_KEY" ]; then tags+=("$CACHE_KEY"); fi
               tags+=(latest)
               restore_first "${BASE}-${chunk}" "${tags[@]}" \
                 || echo "::warning::no CAS for ${variant} ${chunk}; build_final rebuilds it"
