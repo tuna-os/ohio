@@ -23,7 +23,7 @@ from scripts import live_iso, pr_test
 
 DIGEST = "sha256:" + "a" * 64
 IMAGE = "ghcr.io/projectbluefin/dakota"
-BST_CI_REVISION = "c361b84f4cf581af6436a00b9e9ba41f7c372bac"
+BST_CI_REVISION = "58289b7c7db53a46039c4f3abd9ee483be69b5b2"
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build-ohio.yml"
 
