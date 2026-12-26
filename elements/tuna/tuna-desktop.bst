@@ -19,7 +19,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-4971-g50b4608164a91b6f5439ae040e87edd8405ace15
+  ref: v1.0.0-beta.4-5374-g421fdb43ab8fed0263306480ee59f5ddb8cf12fd
 - kind: patch_queue
   path: patches/tuna-desktop
 - kind: cargo2
@@ -185,6 +185,10 @@ sources:
     name: atomic_float
     version: 1.1.0
     sha: 628d228f918ac3b82fe590352cc719d30664a0c13ca3a60266fe02c7132d480a
+  - kind: registry
+    name: atomic_refcell
+    version: 0.1.14
+    sha: 21e4227379beff4205943696e6c3e0cd809bacdf3f0edd6e3dd153e2269571a4
   - kind: registry
     name: autocfg
     version: 1.5.1
@@ -834,6 +838,10 @@ sources:
     version: 1.3.0
     sha: 42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c
   - kind: registry
+    name: fuser
+    version: 0.23.0
+    sha: 312abb68756e6f68014cc95c1399eb559fc3d737b86aa42932b816d08a47c7a8
+  - kind: registry
     name: futures
     version: 0.3.34
     sha: 9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3
@@ -1013,6 +1021,30 @@ sources:
     name: gsk4-sys
     version: 0.11.5
     sha: 27900c92e47df410bbe43b51818104051e3409da43fb88547a41c0bafddfd39c
+  - kind: registry
+    name: gstreamer
+    version: 0.25.4
+    sha: f4237e2066a25ecb7e54be6c066409e30615920265b9799b8d560ef8ac9857c6
+  - kind: registry
+    name: gstreamer-app
+    version: 0.25.2
+    sha: 97f8ae9238c2352398dcc084de28df3f7099af216ac6c160b52318d23f25c010
+  - kind: registry
+    name: gstreamer-app-sys
+    version: 0.25.4
+    sha: 0798b8aef6694341d40bb81edc759f8979b896b59f9f0f45d8cfa3bb7bf2e743
+  - kind: registry
+    name: gstreamer-base
+    version: 0.25.4
+    sha: 17cbd8f59586a369c40d4b0d2f3a61cf9e9287b3cf5503cdcd8e7c5faa99265e
+  - kind: registry
+    name: gstreamer-base-sys
+    version: 0.25.4
+    sha: 3b05f77bfd76b5afee6b29c27dae19eaf5018b5cf8d0d17520f3de44c6385c32
+  - kind: registry
+    name: gstreamer-sys
+    version: 0.25.4
+    sha: 436d9532847489a8285d57b8c3670762c12a18f777fdc2ab159b52e0e6f521b9
   - kind: registry
     name: gtk4
     version: 0.11.5
@@ -1418,6 +1450,10 @@ sources:
     version: 0.4.3
     sha: f660d5f887e3562f9ab6f4a14988795b694099d66b4f5dedc02d197ba9becb1d
   - kind: registry
+    name: kstring
+    version: 2.0.5
+    sha: 7a09b82a7f771ed02dc0dd9b27130a0fa5499fa15ed3027116c1e5e4e591bd9e
+  - kind: registry
     name: kurbo
     version: 0.13.1
     sha: 4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2
@@ -1515,8 +1551,8 @@ sources:
     sha: 224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965
   - kind: registry
     name: log
-    version: 0.4.34
-    sha: f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6
+    version: 0.4.35
+    sha: 5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c
   - kind: registry
     name: loom
     version: 0.7.3
@@ -1638,6 +1674,10 @@ sources:
     version: 0.9.3
     sha: 4f3bde630df94effd8757e7c27b9d9871141a5f79f1b39727c7ace2e47c5a0bf
   - kind: registry
+    name: muldiv
+    version: 1.0.1
+    sha: 956787520e75e9bd233246045d19f42fb73242759cc57fba9611d940ae96d4b0
+  - kind: registry
     name: multiversion_no_op
     version: 1.0.0
     sha: 743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d
@@ -1701,6 +1741,10 @@ sources:
     name: new_debug_unreachable
     version: 1.0.6
     sha: 650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086
+  - kind: registry
+    name: nix
+    version: 0.32.0
+    sha: 77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc
   - kind: registry
     name: no_std_io2
     version: 0.9.4
@@ -1894,6 +1938,10 @@ sources:
     version: 0.2.2
     sha: 7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1
   - kind: registry
+    name: option-operations
+    version: 0.6.1
+    sha: aca39cf52b03268400c16eeb9b56382ea3c3353409309b63f5c8f0b1faf42754
+  - kind: registry
     name: orbclient
     version: 0.3.55
     sha: 5df339f526ea9a60e371768d50efc2f2508c7203290731565d1f7a6f71d21747
@@ -1949,6 +1997,10 @@ sources:
     name: pastey
     version: 0.1.1
     sha: 35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec
+  - kind: registry
+    name: pastey
+    version: 0.2.4
+    sha: 7a28d003a040eac4d70a6c40185593e79451f27a6e870dcdfb90b53fa7b2083b
   - kind: registry
     name: pbkdf2
     version: 0.13.0
@@ -2527,8 +2579,8 @@ sources:
     sha: bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038
   - kind: registry
     name: smallvec
-    version: 1.16.2
-    sha: f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e
+    version: 1.16.7
+    sha: a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b
   - kind: registry
     name: smithay-client-toolkit
     version: 0.19.2
@@ -2573,6 +2625,10 @@ sources:
     name: stable_deref_trait
     version: 1.2.1
     sha: 6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596
+  - kind: registry
+    name: static_assertions
+    version: 1.1.0
+    sha: a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f
   - kind: registry
     name: strict-num
     version: 0.1.1
@@ -3315,12 +3371,12 @@ sources:
     sha: 2347b6f50c4f669a282af57bf950debeacb9ce86de21b5b12932178dda691315
   - kind: registry
     name: zerocopy
-    version: 0.8.59
-    sha: 6df92bf3d9227be3d53173901ddbffac2babc27ae50f397776ffd6dc33f800cb
+    version: 0.8.66
+    sha: cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a
   - kind: registry
     name: zerocopy-derive
-    version: 0.8.59
-    sha: ac4f328cf2f05d084e496c3e9c3f33ed0a183656a16e1fcec4d464d8373aec82
+    version: 0.8.66
+    sha: f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94
   - kind: registry
     name: zerofrom
     version: 0.1.8
