@@ -9,16 +9,13 @@
 # the one rune-adwaita's Cargo.toml names. To move it, set the two refs and run
 # `just bst source track tuna/tuna-setup.bst`, which makes the crate list from
 # rune-adwaita's Cargo.lock.
-#
-# Re-pin rune-adwaita to a commit on its main once the feat/tuna-setup pull
-# request has merged.
 kind: manual
 
 sources:
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
-  track: feat/tuna-setup
-  ref: 03e3e545d1ed407688fe081822634f956308bd66
+  track: main
+  ref: c3b3a352507b2e2c409bf1a949fd08d934b59764
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: .deps/rune
