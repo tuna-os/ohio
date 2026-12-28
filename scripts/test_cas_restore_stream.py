@@ -1,10 +1,3 @@
-"""Offline checks for scripts/cas-restore-stream.sh.
-
-The script wraps `cas_transport.py` from tuna-os/bst-ci. build-ohio.yml reads
-its exit status (1 means no manifest, so try another tag) and reads its
-BST_CI_COMMIT line, so both are contracts. A stub stands in for the transport.
-"""
-
 import os
 from pathlib import Path
 import re
@@ -18,7 +11,6 @@ SCRIPT = ROOT / "scripts" / "cas-restore-stream.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-ohio.yml"
 REF = "ghcr.io/tuna-os/ohio/cache-core:latest"
 
-# Records its argv, then exits as the test asks.
 STUB = """#!/usr/bin/env python3
 import os, sys
 with open(os.environ["STUB_LOG"], "a") as log:
