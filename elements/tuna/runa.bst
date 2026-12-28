@@ -7,12 +7,11 @@
 # Without a working Vulkan driver, or after three failed starts, runa-tuna
 # starts tuna-shell-gtk in its place.
 #
-# Pinned, not tracked (scripts/update_sources.py): the revisions of Rune and
-# rune-adwaita have to be the ones runa/Cargo.toml names, and the shell has to
-# speak the protocol of tuna/tuna-desktop.bst's compositor. To move it, set the
-# tuna-desktop ref to tuna/tuna-desktop.bst's commit and the other two to what
-# that commit's runa/Cargo.toml names, then run
-# `just bst source track tuna/runa.bst` for the crate list from runa/Cargo.lock.
+# Moved only by tracking tuna/tuna-desktop.bst (scripts/update_sources.py): the
+# shell has to speak the protocol of that element's compositor, so the
+# tuna-desktop ref is its commit, Rune and rune-adwaita are what that commit's
+# runa/Cargo.toml names, and the crate list comes from runa/Cargo.lock.
+# scripts/test_runa_pin.py fails when the commits differ.
 #
 # Drop the element when tuna/tuna-desktop.bst can build Runa.
 
@@ -21,7 +20,6 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
-  track: main
   ref: f8f920fe181da718f9395238ed49c8d68d0c3ccf
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
