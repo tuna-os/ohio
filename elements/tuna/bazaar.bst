@@ -59,3 +59,4 @@ config:
     PRESET
   - install -Dm0644 10-ohio-bazaar.preset "%{install-root}%{indep-libdir}/systemd/user-preset/10-ohio-bazaar.preset"
   - install -Dm0644 10-ohio-skip-greeter.conf "%{install-root}%{indep-libdir}/systemd/user/bazaar.service.d/10-ohio-skip-greeter.conf"
+  - install -Dm0644 20-ohio-bazaar-daemon.conf "%{install-root}%{indep-libdir}/systemd/user/bazaar.service.d/20-ohio-bazaar-daemon.conf"

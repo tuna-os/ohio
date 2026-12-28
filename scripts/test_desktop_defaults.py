@@ -722,10 +722,18 @@ class BazaarDefaultsTests(unittest.TestCase):
         self.assertIn('%{indep-libdir}/systemd/user-preset/10-ohio-bazaar.preset"', element)
         self.assertIn("enable bazaar.service", (ROOT / "files/tuna/bazaar/10-ohio-bazaar.preset").read_text())
         self.assertIn("  - tuna/bazaar.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
+        self.assertIn('bazaar.service.d/20-ohio-bazaar-daemon.conf"', element)
         self.assertIn(
             'dconf/14-tuna-bazaar "%{install-root}%{sysconfdir}/dconf/db/distro.d/14-tuna-bazaar"',
             (ROOT / "elements/tuna/extension-defaults.bst").read_text(),
         )
+
+    def test_background_service_starts_the_daemon_without_a_window(self) -> None:
+        dropin = configparser.ConfigParser(interpolation=None, strict=False)
+        dropin.optionxform = str
+        dropin.read_string((ROOT / "files/tuna/bazaar/20-ohio-bazaar-daemon.conf").read_text())
+        self.assertEqual(dropin["Service"]["ExecStart"].split("\n")[-1],
+                         "flatpak run --command=bazaar-daemon io.github.kolunmi.Bazaar --no-window")
 
 
 class BazaarMigrationTests(unittest.TestCase):
