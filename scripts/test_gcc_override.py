@@ -51,6 +51,12 @@ class GccOverrideTests(unittest.TestCase):
         self.assertRegex(text, re.compile(r"^\+.*;Speech;Voice;Text;to;speech;TTS;Read;aloud;Piper;eSpeak;Narrator;", re.M))
         self.assertIn("- tuna/spiel/libspiel.bst\n", ELEMENT.read_text())
 
+    def test_the_speech_page_writes_the_voice_to_tunas_read_aloud(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn('#define TUNA_SPEECH_SCHEMA "org.tuna.speech"', text)
+        for key in ("provider", "voice", "rate", "pitch", "shortcuts-enabled", "read-notifications"):
+            self.assertRegex(text, re.compile(rf'^\+.*"{key}"', re.M))
+
     def test_online_accounts_names_providers_it_has_no_strings_for(self) -> None:
         # The Matrix provider showed as "Other" (tuna-desktop#1546).
         text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
