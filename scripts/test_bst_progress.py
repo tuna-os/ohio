@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for files/scripts/bst-progress.py, the build.yml progress filter.
-
-The script keeps its state at module level and reads its environment on
-import, so every case runs it as a subprocess, the way build.yml does.
-Nothing here touches BuildStream or the network.
-"""
 from __future__ import annotations
 
 import os
