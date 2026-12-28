@@ -11,8 +11,8 @@
 # - 0002 names an Online Accounts provider that Settings has no strings for
 #   after the provider itself, rather than "Other": the Matrix provider in
 #   Ohio's GNOME Online Accounts showed as an "Other" row (tuna-desktop
-#   #1546, docs/accounts/2026-12-09-matrix-journey). Carried for as long as
-#   that provider is.
+#   #1546, docs/accounts/2026-12-09-matrix-journey). It also gives that row
+#   the description "Chat". Carried for as long as that provider is.
 # - 0003 watches org.freedesktop.UPower.PowerProfiles asynchronously instead
 #   of blocking panel init on a synchronous D-Bus proxy and GetAll call, so
 #   Settings stays responsive when power-profiles-daemon activation stalls
