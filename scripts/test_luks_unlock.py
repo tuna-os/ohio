@@ -23,6 +23,9 @@ SETUP = "[  OK  ] Started gnome-initial-setup.service - GNOME Initial Setup.\n"
 GDM = "[  OK  ] Started gdm.service - GNOME Display Manager.\n"
 SDDM = "[  OK  ] Started sddm.service - Simple Desktop Display Manager.\n"
 LOGIN = "\nohio login: \n"
+# Printed by scripts/initial-setup-proof-prepare.sh's unit once the process runs.
+PROOF_OK = "OHIO_INITIAL_SETUP_OK\n"
+PROOF_FAIL = "OHIO_INITIAL_SETUP_FAIL\n"
 PLYMOUTH = "Please enter passphrase for disk QEMU_HARDDISK (luks-root)::\n"
 
 # Two-step centres the watermark and puts it 96% of the way down.
@@ -91,6 +94,19 @@ class CheckSerial(TempFiles):
         for text, state in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(self.check(text), state)
+
+    def test_initial_setup_proof_marker(self):
+        # A no-user boot logs "Starting gdm.service" but no "Started" line
+        # (run 52367821246); the proof unit's marker is the only signal.
+        starting = ("         Starting gdm.service - GNOME Display Manager...\n"
+                    "         Starting plymouth-quit-wait.servic\u2026d until boot process finishes up...\n")
+        self.assertEqual(self.check(starting), "")
+        self.assertEqual(self.check(starting + PROOF_OK), "gnome-initial-setup")
+        self.assertEqual(self.check(starting + PROOF_OK + "\r\n"), "gnome-initial-setup")
+        # The failure marker, or the name inside other text, proves nothing.
+        self.assertEqual(self.check(starting + PROOF_FAIL), "")
+        self.assertEqual(self.check("echo OHIO_INITIAL_SETUP_OK > /dev/ttyS0\n"), "")
+        self.assertEqual(self.check(EMERGENCY + PROOF_OK), "emergency")
 
     def test_emergency_wins_wherever_it_appears(self):
         for other in (SETUP, GDM, SDDM, LOGIN, PLYMOUTH):

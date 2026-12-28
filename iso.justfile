@@ -530,15 +530,9 @@ plain-test-qemu target installer_channel="stable":
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
          luks-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
          luks-boot-qemu-installed {{target}}
-    # INITIAL_SETUP_PROOF=1 skips the generic boot wait: with no user the
-    # serial log never shows "Started gdm.service" (Plymouth and the console
-    # interleave it away), so wait-boot times out although the system booted.
-    # The OHIO_INITIAL_SETUP_(OK|FAIL) marker below is the boot signal there.
-    if [[ "${INITIAL_SETUP_PROOF:-0}" != 1 ]]; then
-        just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
-             plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
-             plain-wait-boot {{target}}
-    fi
+    just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+         plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
+         plain-wait-boot {{target}}
     # DESKTOP_PROOF=1: the install turned on autologin and sshd; prove a
     # terminal on the Tuna desktop runs fastfetch (after projectbluefin/utah).
     if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then

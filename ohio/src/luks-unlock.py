@@ -180,6 +180,12 @@ def qemu_check_serial(serial_log: str) -> str:
     #   "OK ] Started gdm.service - GNOME Display Manager."
     if "Started gnome-initial-setup" in content_flat:
         return "gnome-initial-setup"
+    # A boot with no user can lose the "Started gdm.service" line: the console
+    # truncates the status lines while Plymouth is up. The Initial Setup proof
+    # unit (scripts/initial-setup-proof-prepare.sh) prints this marker alone on
+    # a line once gnome-initial-setup is running under GDM.
+    if re.search(r'(?m)^OHIO_INITIAL_SETUP_OK\s*$', content):
+        return "gnome-initial-setup"
     if "Started gdm.service" in content_flat or "Started GNOME Display Manager" in content_flat:
         return "gdm"
     # SDDM, for the KDE sibling (tuna-os/tromso) this driver is shared with.
