@@ -7,6 +7,7 @@ modes that drive a VM are replaced by mocks.
 import contextlib
 import importlib.util
 import io
+import itertools
 import pathlib
 import tempfile
 import unittest
@@ -322,6 +323,59 @@ class Main(unittest.TestCase):
         self.assertIn("Unknown mode: 'bogus'", err)
         for mode in self.MODES:
             self.assertIn(repr(mode), err)
+
+
+class WaitLive(TempFiles):
+    SNAP = pathlib.Path("/tmp/luks-live-boot-snap.ppm")
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(lambda: self.SNAP.unlink(missing_ok=True))
+
+    def _run(self, frames):
+        out_ppm = self.tmp / "out.ppm"
+        it = iter(frames)
+
+        def fake_screendump(_sock, path):
+            data, brightness, md5 = next(it)
+            if data is not None:
+                pathlib.Path(path).write_bytes(data)
+            return brightness, md5
+
+        times = itertools.chain([0.0] + [float(i + 1) for i in range(len(frames))],
+                                itertools.repeat(301.0))
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with (mock.patch.object(luks, "qemu_screendump", side_effect=fake_screendump),
+              mock.patch.object(luks.time, "time", side_effect=times),
+              mock.patch.object(luks.time, "sleep"),
+              contextlib.redirect_stdout(out),
+              contextlib.redirect_stderr(err)):
+            try:
+                luks.run_wait_live("/tmp/nonexistent.sock", str(out_ppm))
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, out_ppm, err.getvalue()
+
+    def test_dark_frame_preserved_on_timeout(self):
+        dark = ppm(2, 2, bytes(12))
+        code, out_ppm, err = self._run([(dark, 0.13, "a1b2c3d4"), (dark, 0.13, "a1b2c3d4")])
+        self.assertEqual(code, 1)
+        self.assertTrue(out_ppm.is_file(), "dark frame should be preserved on timeout")
+        self.assertEqual(out_ppm.read_bytes(), dark)
+        self.assertIn("never reached brightness threshold", err)
+
+    def test_bright_stable_frame_succeeds(self):
+        bright = ppm(2, 2, b"\x80" * 12)
+        frames = [(bright, 10.0, "cafebabe")] * 4
+        code, out_ppm, _ = self._run(frames)
+        self.assertEqual(code, 0)
+        self.assertEqual(out_ppm.read_bytes(), bright)
+
+    def test_failed_screendump_leaves_no_screenshot(self):
+        code, out_ppm, _ = self._run([(None, -1, ""), (None, -1, "")])
+        self.assertEqual(code, 1)
+        self.assertFalse(out_ppm.exists())
 
 
 if __name__ == "__main__":

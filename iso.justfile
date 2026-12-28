@@ -530,9 +530,31 @@ plain-test-qemu target installer_channel="stable":
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
          luks-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
          luks-boot-qemu-installed {{target}}
-    just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
-         plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
-         plain-wait-boot {{target}}
+    OUT="${INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm}"
+    LOG="{{plain-qemu-serial-installed}}"
+    if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
+        wait_rc=0
+        just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+             plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
+             plain-wait-boot {{target}} || wait_rc=$?
+        if (( wait_rc != 0 )); then
+            if sudo test -s /tmp/plain-screenshot-final.ppm; then
+                sudo cp /tmp/plain-screenshot-final.ppm "$OUT"
+            else
+                echo "screendump $OUT" \
+                    | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
+                sleep 1
+            fi
+            sudo grep -a 'OHIO_INITIAL_SETUP_' "$LOG" || true
+            sudo grep -a -A20 'OHIO_INITIAL_SETUP_FAIL' "$LOG" || true
+            sudo sed -n '/OHIO_INITIAL_SETUP_DIAG_BEGIN/,/OHIO_INITIAL_SETUP_DIAG_END/p' "$LOG" || true
+            exit "$wait_rc"
+        fi
+    else
+        just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+             plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
+             plain-wait-boot {{target}}
+    fi
     # DESKTOP_PROOF=1: the install turned on autologin and sshd; prove a
     # terminal on the Tuna desktop runs fastfetch (after projectbluefin/utah).
     if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
@@ -544,12 +566,11 @@ plain-test-qemu target installer_channel="stable":
     # scripts/initial-setup-proof-prepare.sh prints a serial marker once
     # gnome-initial-setup runs under GDM.
     if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
-        LOG="{{plain-qemu-serial-installed}}"
         for _ in $(seq 1 120); do
             sudo grep -qE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
             sleep 5
         done
-        echo "screendump ${INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm}" \
+        echo "screendump $OUT" \
             | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
         sudo grep -a -A20 -E 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" || true
         sudo grep -aq OHIO_INITIAL_SETUP_OK "$LOG"

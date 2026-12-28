@@ -69,6 +69,17 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertEqual(len(options), 1)
         self.assertNotIn(" quiet", options[0])
 
+    def test_plain_test_qemu_preserves_initial_setup_diagnostics_on_failure(self):
+        body = text(ROOT / "iso.justfile")
+        start = body.index("plain-test-qemu target")
+        end = body.index("\nplain-speech-proof ", start)
+        recipe = body[start:end]
+        self.assertIn("INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm", recipe)
+        self.assertIn("/tmp/plain-screenshot-final.ppm", recipe)
+        self.assertIn("screendump", recipe)
+        self.assertIn("OHIO_INITIAL_SETUP_", recipe)
+        self.assertIn("OHIO_INITIAL_SETUP_DIAG_BEGIN", recipe)
+
     def test_payload_ref_is_ohio(self):
         self.assertEqual(text(ROOT / "ohio/payload_ref").strip(), "ghcr.io/tuna-os/ohio:testing")
 
