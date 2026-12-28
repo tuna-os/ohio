@@ -1,0 +1,1 @@
+Settings > Accessibility has a Speech page (also reached from Seeing > Voice) to choose the Spiel voice, speed and pitch and test it. Orca and other Spiel apps follow, and searching "speech" or "voice" finds it.
