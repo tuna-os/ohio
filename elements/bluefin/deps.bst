@@ -64,6 +64,7 @@ depends:
   - bluefin/zswap-config.bst
   - tuna/splash-kargs.bst
   - tuna/bluetooth-kargs.bst
+  - x13s/kargs.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
   - bluefin/firstboot-date.bst

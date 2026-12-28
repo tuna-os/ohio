@@ -96,6 +96,12 @@ config:
     # testing-stream kernels.
     . ./dakota-config.sh
 
+    # ThinkPad X13s: video clock and camera sensor, off in arm64 defconfig.
+    if [ "%{arch}" = aarch64 ]; then
+      module SM_VIDEOCC_8350
+      module VIDEO_OV5675
+    fi
+
   - |
     # Drop expectations for options this newer stable tree no longer offers.
     # Existing symbols whose dependencies are not met remain hard failures.

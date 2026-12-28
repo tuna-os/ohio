@@ -81,6 +81,8 @@ config:
     (?):
     - secure_boot_signing == true:
         gnomeos/initramfs/signed-modules.bst: bluefin/signed-modules.bst
+    - arch == "aarch64":
+        oci/initramfs/deps.bst: x13s/initramfs-deps.bst
     - aurora == true:
         oci/initramfs/deps.bst: aurora/initramfs-deps.bst
 
