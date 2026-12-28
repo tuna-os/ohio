@@ -158,3 +158,26 @@ jobs:
           echo "- \`${IMAGE_REF}\` (unsigned, experimental)" >> "$GITHUB_STEP_SUMMARY"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  x13s:
+    needs: build_final
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and push ohio-x13s
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY: ghcr.io/${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          sudo ./scripts/x13s-image.sh "$REGISTRY/ohio:aarch64-experimental" "$REGISTRY/ohio-x13s:experimental"
+          sudo podman push --compression-format=zstd "$REGISTRY/ohio-x13s:experimental"
+          echo "- \`$REGISTRY/ohio-x13s:experimental\` (unsigned, experimental)" >> "$GITHUB_STEP_SUMMARY"

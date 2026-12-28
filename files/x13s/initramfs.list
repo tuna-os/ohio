@@ -1,0 +1,41 @@
+# What a ThinkPad X13s needs in the initramfs to show the passphrase prompt and
+# reach the root filesystem, after postmarketOS's device-lenovo-21bx.
+# Lines are "module <name>" or "firmware <path under /usr/lib/firmware>".
+module nvme
+module phy_qcom_qmp_pcie
+module msm
+module dispcc_sc8280xp
+module gpucc_sc8280xp
+module panel_edp
+module phy_qcom_edp
+module pwm_bl
+module leds_qcom_lpg
+module leds_gpio
+module i2c_qcom_geni
+module i2c_hid_of
+module i2c_hid_of_elan
+module hid_generic
+module hid_multitouch
+module dwc3
+module dwc3_qcom
+module phy_qcom_qmp_combo
+module phy_qcom_qmp_usb
+module phy_qcom_snps_femto_v2
+module gpio_sbu_mux
+module pmic_glink
+module pmic_glink_altmode
+module qcom_q6v5_pas
+module qrtr_smd
+module qcom_pm8008
+module qcom_pm8008_regulator
+module usb_storage
+module uas
+firmware qcom/a660_gmu.bin
+firmware qcom/a660_sqe.fw
+firmware qcom/sc8280xp/LENOVO/21BX/qcdxkmsuc8280.mbn
+firmware qcom/sc8280xp/LENOVO/21BX/qcadsp8280.mbn
+firmware qcom/sc8280xp/LENOVO/21BX/adspr.jsn
+firmware qcom/sc8280xp/LENOVO/21BX/adspua.jsn
+firmware qcom/sc8280xp/LENOVO/21BX/battmgr.jsn
+firmware qcom/sc8280xp/LENOVO/21BX/qccdsp8280.mbn
+firmware qcom/sc8280xp/LENOVO/21BX/cdspr.jsn
