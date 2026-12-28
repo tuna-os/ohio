@@ -237,6 +237,17 @@ class InitialSetupAiAssistantTests(unittest.TestCase):
     def test_the_live_user_is_not_offered_the_page(self) -> None:
         installer = (ROOT / "elements/iso/installer.bst").read_text()
         self.assertIn('echo yes >"$home/.config/gnome-initial-setup-ai-assistant-done"', installer)
+        self.assertIn('echo yes >"$home/.config/gnome-initial-setup-online-accounts-done"', installer)
+
+    def test_online_accounts_comes_before_ai_assistant_and_adds_nothing_itself(self) -> None:
+        text = self.patch_text()
+        self.assertIn("   PAGE (parent_password, TRUE),\n #endif\n+  PAGE (online_accounts, FALSE),\n   PAGE (ai_assistant, FALSE),\n", text)
+        self.assertIn('+  "online_accounts",', text)
+        self.assertIn('+                                  "gnome-control-center", "online-accounts", NULL);', text)
+        self.assertIn("+  gis_page_set_skippable (GIS_PAGE (page), TRUE);", text)
+        self.assertIn("+  gis_page_set_complete (GIS_PAGE (page), FALSE);", text)
+        self.assertIn("+ConditionPathExists=|!%E/gnome-initial-setup-online-accounts-done", text)
+        self.assertNotIn("goa_", text.split("Add an Online Accounts page")[1])
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
