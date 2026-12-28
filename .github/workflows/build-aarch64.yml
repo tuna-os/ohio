@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@58289b7c7db53a46039c4f3abd9ee483be69b5b2  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@7da58cdeca093b67d7c0a849d00ee4ebbcdc905c  # tuna-os/bst-ci fix/aarch64-element-cache-ref  # zizmor: ignore[ref-version-mismatch]
     permissions:
       contents: read
       packages: write
@@ -121,7 +121,7 @@ jobs:
             commit=$(sed -n 's/^BST_CI_COMMIT=//p' scripts/cas-restore-stream.sh)
             dir="${HOME}/.cache/bst-ci/restore-${commit}"
             tr ' ' '\n' <<<"$ELEMENT_KEYS" > "$RUNNER_TEMP/plan-keys.txt"
-            ref=$(python3 "$dir/scripts/element_cache.py" ref "$GITHUB_REPOSITORY" ohio -aarch64)
+            ref=$(python3 "$dir/scripts/element_cache.py" ref -- "$GITHUB_REPOSITORY" ohio -aarch64)
             python3 "$dir/scripts/element_cache.py" pull ~/.cache/buildstream "$ref" \
               --plan-keys "$RUNNER_TEMP/plan-keys.txt" --missing "$RUNNER_TEMP/missing.txt"
           fi
