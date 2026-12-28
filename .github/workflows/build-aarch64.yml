@@ -162,11 +162,17 @@ jobs:
   x13s:
     needs: build_final
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
     steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -181,3 +187,22 @@ jobs:
           sudo ./scripts/x13s-image.sh "$REGISTRY/ohio:aarch64-experimental" "$REGISTRY/ohio-x13s:experimental"
           sudo podman push --compression-format=zstd "$REGISTRY/ohio-x13s:experimental"
           echo "- \`$REGISTRY/ohio-x13s:experimental\` (unsigned, experimental)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Make the USB disk image
+        env:
+          REGISTRY: ghcr.io/${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          mkdir -p usb
+          sudo podman image rm "$REGISTRY/ohio:aarch64-experimental" >/dev/null 2>&1 || true
+          sudo ./scripts/x13s-usb.sh "$REGISTRY/ohio-x13s:experimental" usb/ohio-x13s.img
+          sudo xz -T0 -2 usb/ohio-x13s.img
+          ls -lh usb
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ohio-x13s-usb
+          path: usb/ohio-x13s.img.xz
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
