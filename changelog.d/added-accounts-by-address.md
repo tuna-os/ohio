@@ -1,0 +1,1 @@
+Settings > Online Accounts has "Add by Address": type one address, see which chat, mail and Nextcloud servers belong to it, choose, and sign in to each in turn. The accounts are shown as "Part of" that address, and removing one asks whether to remove them all. Mail is added with a password, and only if you choose it; Google and Microsoft 365 addresses use their own sign-in.

@@ -29,19 +29,19 @@ second helper while the first is busy, so neither waits for an app.
 https://github.com/tuna-os/tuta-unofficial-sdk#the-helper-protocol
 
 Upstream-Status: Inappropriate [an unofficial client of one vendor's service]
-Exit: drop it with 0023.
+Exit: drop it with 0025.
 
 Assisted-by: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  data/meson.build                   |   4 +
- data/tuta-dbus-interfaces.xml      |  35 +++
+ data/tuta-dbus-interfaces.xml      |  35 ++++++
  src/daemon/goacallerfilter.c       |   6 +-
  src/daemon/meson.build             |   2 +-
- src/daemon/test-caller-filter.c    |  52 ++++
- src/daemon/test-tuta-daemon.py     | 254 ++++++++++++++++++-
+ src/daemon/test-caller-filter.c    |  52 ++++++++
+ src/daemon/test-tuta-daemon.py     | 254 +++++++++++++++++++++++++++++++++++++-
  src/goabackend/goaprovider.c       |   7 +-
- src/goabackend/goatutaprovider.c   | 382 +++++++++++++++++++++++++----
- src/goabackend/test-tuta-helper.py |   7 +
+ src/goabackend/goatutaprovider.c   | 382 ++++++++++++++++++++++++++++++++++++++++++++++++++-------
+ src/goabackend/test-tuta-helper.py |   7 ++
  9 files changed, 696 insertions(+), 53 deletions(-)
 
 diff --git a/data/meson.build b/data/meson.build
@@ -99,7 +99,7 @@ index 0000000..d7fc332
 +  </interface>
 +</node>
 diff --git a/src/daemon/goacallerfilter.c b/src/daemon/goacallerfilter.c
-index 52b0cf9..dbc838d 100644
+index dea5877..e9a14d3 100644
 --- a/src/daemon/goacallerfilter.c
 +++ b/src/daemon/goacallerfilter.c
 @@ -62,7 +62,7 @@ struct _GoaCallerFilter
@@ -119,8 +119,8 @@ index 52b0cf9..dbc838d 100644
 +  { IFACE "TunaTuta", "Call" },
  };
  
- /* What a grant can name, and the interface an account has while the feature
-@@ -88,6 +90,8 @@ static const struct
+ /* The methods that no sandboxed program may call, whatever it was granted. */
+@@ -97,6 +99,8 @@ static const struct
    { "documents", IFACE "Documents" },
    { "files", IFACE "Files" },
    { "mail", IFACE "Mail" },
@@ -130,10 +130,10 @@ index 52b0cf9..dbc838d 100644
    { "music", IFACE "Music" },
    { "photos", IFACE "Photos" },
 diff --git a/src/daemon/meson.build b/src/daemon/meson.build
-index 771f305..57524bf 100644
+index 77abd54..fcaa190 100644
 --- a/src/daemon/meson.build
 +++ b/src/daemon/meson.build
-@@ -70,7 +70,7 @@ if enable_tuta and python3.found() and get_option('tuta_helper').endswith('test-
+@@ -80,7 +80,7 @@ if enable_tuta and python3.found() and get_option('tuta_helper').endswith('test-
      args: [files('test-tuta-daemon.py'), goa_daemon, join_paths(get_option('sysconfdir'), 'goa.conf')],
      # It writes that file, which the other tests' goa-daemons read too.
      is_parallel: false,
@@ -143,10 +143,10 @@ index 771f305..57524bf 100644
  
    # The provider's dialog, on an X server of its own: skipped without xvfb-run.
 diff --git a/src/daemon/test-caller-filter.c b/src/daemon/test-caller-filter.c
-index bab06b7..09fdb97 100644
+index dffb4fc..2cb4ec2 100644
 --- a/src/daemon/test-caller-filter.c
 +++ b/src/daemon/test-caller-filter.c
-@@ -339,6 +339,17 @@ handle_ensure_credentials (GoaAccount *iface, GDBusMethodInvocation *invocation,
+@@ -349,6 +349,17 @@ handle_remove_from_group (GoaAccountGroup *iface, GDBusMethodInvocation *invocat
    return TRUE;
  }
  
@@ -164,7 +164,7 @@ index bab06b7..09fdb97 100644
  /* The interfaces of an account, by their short names. The filter is attached
   * first, as goa-daemon does, so it covers interfaces that come later.
   */
-@@ -383,6 +394,13 @@ add_account (Fixture *f, gboolean threaded, const char *first, ...)
+@@ -398,6 +409,13 @@ add_account (Fixture *f, gboolean threaded, const char *first, ...)
            iface = G_DBUS_INTERFACE_SKELETON (goa_ticketing_skeleton_new ());
            g_signal_connect (iface, "handle-get-ticket", G_CALLBACK (handle_get_ticket), f);
          }
@@ -178,7 +178,7 @@ index bab06b7..09fdb97 100644
        else if (g_str_equal (name, "Mail"))
          iface = G_DBUS_INTERFACE_SKELETON (goa_mail_skeleton_new ());
        else if (g_str_equal (name, "Calendar"))
-@@ -479,6 +497,37 @@ test_granted (Fixture *f, gconstpointer unused)
+@@ -494,6 +512,37 @@ test_granted (Fixture *f, gconstpointer unused)
    assert_refused (f, bare, "PasswordBased", "GetPassword", PASSWORD_ID);
  }
  
@@ -216,7 +216,7 @@ index bab06b7..09fdb97 100644
  /* Every method that returns a credential, with both ways GDBus dispatches. */
  static void
  test_no_grant (Fixture *f, gconstpointer unused)
-@@ -947,6 +996,9 @@ main (int argc, char *argv[])
+@@ -980,6 +1029,9 @@ main (int argc, char *argv[])
    ADD ("host", NULL, setup, test_host);
    ADD ("granted", NULL, setup, test_granted);
    ADD ("no-grant", NULL, setup, test_no_grant);
@@ -224,8 +224,8 @@ index bab06b7..09fdb97 100644
 +  ADD ("tuta", NULL, setup, test_tuta);
 +#endif
    ADD ("unfiltered", NULL, setup, test_unfiltered);
+   ADD ("group", NULL, setup, test_group);
    ADD ("unidentified", NULL, setup, test_unidentified);
-   ADD ("impostor", NULL, setup, test_impostor);
 diff --git a/src/daemon/test-tuta-daemon.py b/src/daemon/test-tuta-daemon.py
 index 081e4bb..03ca311 100644
 --- a/src/daemon/test-tuta-daemon.py
@@ -533,10 +533,10 @@ index 081e4bb..03ca311 100644
          account = self.add_account("gil")
          self.assert_session_works(account)
 diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
-index 2c53806..15456d0 100644
+index bbe66ab..035bb50 100644
 --- a/src/goabackend/goaprovider.c
 +++ b/src/goabackend/goaprovider.c
-@@ -1071,11 +1071,10 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
+@@ -1164,11 +1164,10 @@ goa_provider_ensure_credentials_sync (GoaProvider     *self,
          }
      }
  
@@ -552,7 +552,7 @@ index 2c53806..15456d0 100644
        g_set_error_literal (error, GOA_ERROR, GOA_ERROR_NOT_SUPPORTED, _("Account is disabled"));
        goto out;
 diff --git a/src/goabackend/goatutaprovider.c b/src/goabackend/goatutaprovider.c
-index 010f162..e31299d 100644
+index 0c44922..58d5707 100644
 --- a/src/goabackend/goatutaprovider.c
 +++ b/src/goabackend/goatutaprovider.c
 @@ -14,8 +14,9 @@
@@ -1020,7 +1020,7 @@ index 010f162..e31299d 100644
  /* ---------------------------------------------------------------------------------------------------- */
  /* The dialog */
  
-@@ -669,6 +964,7 @@ goa_tuta_provider_class_init (GoaTutaProviderClass *klass)
+@@ -685,6 +980,7 @@ goa_tuta_provider_class_init (GoaTutaProviderClass *klass)
    provider_class->get_provider_group      = get_provider_group;
    provider_class->get_provider_features   = get_provider_features;
    provider_class->get_provider_icon       = get_provider_icon;
@@ -1053,6 +1053,3 @@ index 56f9fdb..47609b2 100755
      return {"result": {"labels": []}}
  
  
--- 
-2.56.1
-

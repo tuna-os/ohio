@@ -48,6 +48,17 @@ class GccOverrideTests(unittest.TestCase):
         self.assertTrue(re.search(r'^-.*C_\("Online Account", "Other"\), NULL \};$', text, re.M))
         self.assertTrue(re.search(r"^\+ +provider_name = goa_provider_get_provider_name \(provider, NULL\);$", text, re.M))
 
+    def test_online_accounts_adds_by_address_and_shows_the_group(self) -> None:
+        # GOA carries the provider and the group (ohio#360).
+        patch = next(PATCHES.glob("0006-*.patch")).read_text()
+        for provider in ("address_group", "matrix", "mail_oauth"):
+            self.assertRegex(patch, rf'(?m)^\+ +\{{ "{provider}", N_\("')
+        # First under "Connect an Account".
+        self.assertRegex(patch, r'goa_priority\[\] = \{\n(?:-.*\n)*\+ +"address_group", ')
+        self.assertIn('_("Part of %s"), goa_account_group_get_address (group)', patch)
+        self.assertIn('"notify::account-group"', patch)
+        self.assertIn("# - 0006 ", ELEMENT.read_text())
+
     def test_power_panel_watches_power_profiles_asynchronously(self) -> None:
         # Avoid 25 s main-thread freeze when Power Profiles activation stalls (ohio#153).
         text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))

@@ -32,8 +32,8 @@
 #   needs 0002 and 0005. Ohio's own until it lands in the fork, as 0010.
 # - 0012 adds a library that finds the Matrix, mail, calendar, contacts and
 #   Nextcloud services of one address (tuna-desktop
-#   docs/design/accounts-sso.md, #1692). Nothing calls it yet. Written here
-#   (#357): add it to the fork before the next export, or that drops it.
+#   docs/design/accounts-sso.md, #1692). 0023 uses it. Written here (#357):
+#   add it to the fork before the next export, or that drops it.
 # - 0013 adds the OAuth mail provider on top of 0011 (#359), behind the
 #   meson option mail_oauth. The option is off by default and stays off here,
 #   so the image has no such provider; `just test-goa-providers` turns it on
@@ -72,7 +72,7 @@
 # - 0019 makes 0012's library name the Microsoft 365 provider ("ms_graph")
 #   for outlook.com, hotmail.com and live.com addresses, and for domains
 #   whose preferred MX host is Exchange Online's (#395). It needs 0012 and
-#   goes into the fork with it. Nothing calls it yet.
+#   goes into the fork with it. 0023 uses it.
 # - 0020 adds an iCloud provider (#396): one app-specific password for mail,
 #   calendar and contacts, behind the meson option icloud. The option is off
 #   by default and stays off here until a real Apple Account has been checked;
@@ -80,43 +80,40 @@
 #   goa_icloud for a test image that must not be published (docs/build.md).
 #   evolution-data-server knows the type through Ohio's patch to it.
 #   Ohio's own until it lands in the fork, as 0010.
-# - 0021 adds the logic of an account group (#360): the plan of one
-#   address's accounts from 0012's discovery, adding and removing them one at
-#   a time, and the read-only Group property of an account, which goa-daemon
-#   fills from its Group key. No dialog uses the logic yet, so only its test
-#   builds it; `just test-goa-providers` runs it. It needs 0012. Not in the
-#   fork yet: add it to tuna/3.58 before the next export.
-# - 0022 makes 0012's library name the iCloud provider ("icloud") for
-#   icloud.com, me.com and mac.com addresses, and only in a build that has
-#   0020's provider (#396), and 0021's account group plan that provider in
-#   place of the OAuth mail one. It needs 0012, 0020 and 0021, and goes into
-#   the fork with them. Nothing calls it yet.
-# - 0023 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
+# - 0021 to 0024 add the accounts of one address together (#360, tuna-desktop
+#   docs/design/accounts-sso.md). Ohio's own until they land in the fork, as
+#   0010. `just test-goa-providers` runs their tests, with fake servers and a
+#   display of its own.
+#   - 0021 lets a provider's own sign-in dialog be opened filled in, and bound
+#     to the servers that the person confirmed. It needs 0002, 0011, 0013
+#     and 0020.
+#   - 0022 gives goa-daemon the group of an account (Group and GroupAddress in
+#     accounts.conf, org.gnome.OnlineAccounts.AccountGroup on the bus) and
+#     removes one member or all, each through its own provider. It needs 0003,
+#     and 0014 to keep sandboxed apps from removing accounts.
+#   - 0023 adds "Accounts by Address": it finds the services with 0012, shows
+#     every server, and then opens the providers' own sign-ins. hosted[] in
+#     goadiscovery.c, which takes the place of 0019's check, says which domains
+#     and mail servers belong to Google or Microsoft 365, and which to iCloud
+#     where 0020's provider is built. Without the OAuth mail provider (0013),
+#     mail is offered with a password, turned off until the person chooses it.
+#   - 0024 asks whether to remove one account of a group or all, and says which
+#     servers did not confirm that the sign-in has ended.
+# - 0025 adds a "Tuta (unofficial)" provider on top of 0018 (#399), behind
 #   the meson option tuta. The option is off by default and stays off here,
 #   and there is no tuta-helper in the image; `just test-goa-providers` turns
 #   it on for its goa-daemon and dialog tests, with a fake helper. Offering
 #   the unofficial SDK is a maintainer's decision, after a security review.
 #   It needs 0003 and 0018. Ohio's own until it lands in the fork, as 0010.
-# - 0024 makes 0012's library name the Tuta provider ("tuta") for Tuta's own
-#   mail domains, and only in a build that has 0023's provider (#399), and
-#   0021's account group plan that provider in place of the OAuth mail one.
-#   It needs 0012, 0021, 0022 and 0023, and goes into the fork with them.
-#   Nothing calls it yet.
-# - 0025 lets 0021's group run its members' own add flows (#360): Matrix,
-#   the OAuth mail provider and Nextcloud fill their dialog from what
-#   discovery found, the person still signs in there, and the account gets
-#   the Group key, as a Microsoft 365 one does. A flow with a preset ends
-#   with its error, so that the group can run it again. It builds 0021's
-#   logic into the library. No dialog runs the group yet.
-#   `just test-goa-providers` runs its tests, one of which drives the real
-#   providers' dialogs. It needs 0002, 0012, 0013 and 0021. Not in the fork
-#   yet: add it to tuna/3.58 before the next export.
-# - 0026 lets apps use the mail of 0023's account (#399): the
+# - 0026 lets 0023 send Tuta's own mail domains to 0025's provider, only in a
+#   build that has it (#399), and opens its dialog with the address filled in.
+#   It goes into the fork with them.
+# - 0027 lets apps use the mail of 0025's account (#399): the
 #   org.gnome.OnlineAccounts.TunaTuta interface, whose one method runs an
 #   allowed mail operation on the account's helper, so that no app gets the
 #   session. A sandboxed app needs a mail grant (0014), and the account gets
-#   a mail switch. All of it is off in the image with 0023: no meson option,
-#   no interface. It needs 0014 and 0023. Ohio's own until it lands in the
+#   a mail switch. All of it is off in the image with 0025: no meson option,
+#   no interface. It needs 0014 and 0025. Ohio's own until it lands in the
 #   fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
@@ -183,4 +180,4 @@ config:
     # The carried patches' own tests: fake servers on the loopback interface,
     # no display or session bus.
     - |
-      meson test -C %{build-dir} --no-rebuild --print-errorlogs discovery matrix-auth
+      meson test -C %{build-dir} --no-rebuild --print-errorlogs address-plan discovery matrix-auth

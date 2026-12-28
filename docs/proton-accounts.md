@@ -62,7 +62,7 @@ Ohio has taken this up once. `patches/gnome-online-accounts/0018` adds
 `GoaTutaHelper`, goa-daemon's side of an account on the unofficial Tuta SDK. It
 runs the SDK's helper as a child process, keeps the account's session, adds it
 to each request itself, refuses requests that carry credentials and runs one
-request at a time. `0023` adds the provider and `0026` the D-Bus interface for
+request at a time. `0025` adds the provider and `0027` the D-Bus interface for
 apps, `org.gnome.OnlineAccounts.TunaTuta` (mail only). Both are off in the
 image, which has no helper.
 

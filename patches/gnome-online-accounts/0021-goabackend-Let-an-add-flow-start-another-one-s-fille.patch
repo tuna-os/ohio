@@ -1,0 +1,762 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Thu, 24 Dec 2026 18:00:00 +0000
+Subject: [PATCH] goabackend: Let an add flow start another one's, filled
+ in
+
+A provider that adds the accounts of one address (the next patches) opens
+each provider's own dialog. goa_provider_set_prefill() gives that dialog
+what is known already: the address, the servers, and the hosts that the
+person was shown and confirmed. It is in goaprovider-priv.h, not in the
+public API.
+
+A dialog that was filled in keeps the provider's own sign-in and adds
+limits to it:
+
+- the entries are read-only, and the sign-in starts by itself;
+- every endpoint that a server names must be https and on a confirmed
+  host. Anything else is refused before it is contacted;
+- redirects are not followed;
+- a certificate error can not be ignored, nor mail sent unencrypted.
+
+Matrix, OAuth mail, Nextcloud and IMAP follow the limits. Google,
+Microsoft 365 and iCloud only get the address, because GOA has their
+servers built in: the first two as login_hint, iCloud in its entry. The
+person still types the app-specific password there. A dialog that nobody
+filled in works as before.
+
+Upstream-Status: Inappropriate [used only by the address provider, which is carried only in TunaOS]
+Exit: drop it together with that provider.
+
+Assisted-by: Claude Code
+---
+ src/goabackend/goaicloudprovider.c      | 17 +++++
+ src/goabackend/goaimapsmtpprovider.c    | 63 +++++++++++++++-
+ src/goabackend/goamailoauthprovider.c   | 35 +++++++++
+ src/goabackend/goamatrixprovider.c      | 50 +++++++++++++
+ src/goabackend/goaoauth2provider-priv.h |  2 +
+ src/goabackend/goaoauth2provider.c      | 11 +++
+ src/goabackend/goaowncloudprovider.c    | 97 +++++++++++++++++++++++--
+ src/goabackend/goaprovider-priv.h       | 32 ++++++++
+ src/goabackend/goaprovider.c            | 91 +++++++++++++++++++++++
+ 9 files changed, 386 insertions(+), 12 deletions(-)
+
+diff --git a/src/goabackend/goaicloudprovider.c b/src/goabackend/goaicloudprovider.c
+index 1a4f13b..918093e 100644
+--- a/src/goabackend/goaicloudprovider.c
++++ b/src/goabackend/goaicloudprovider.c
+@@ -21,6 +21,7 @@
+ #include "goaicloud.h"
+ #include "goaobjectskeletonutils.h"
+ #include "goaprovider.h"
++#include "goaprovider-priv.h"
+ #include "goaproviderdialog.h"
+ #include "goautils.h"
+ 
+@@ -355,6 +356,21 @@ create_account_details_ui (AccountData *data)
+   goa_provider_dialog_set_state (dialog, GOA_DIALOG_IDLE);
+ }
+ 
++/* The address that the person already typed. The servers are always Apple's. */
++static void
++fill_address (GoaProvider *provider,
++              AccountData *data)
++{
++  const char *address = goa_provider_get_prefill (provider, GOA_PREFILL_ADDRESS);
++
++  if (address == NULL)
++    return;
++
++  gtk_editable_set_text (GTK_EDITABLE (data->address), address);
++  gtk_editable_set_editable (GTK_EDITABLE (data->address), !goa_icloud_address_is_valid (address));
++  gtk_widget_grab_focus (data->password);
++}
++
+ static void
+ check_thread (GTask        *task,
+               gpointer      source,
+@@ -495,6 +511,7 @@ add_account (GoaProvider         *provider,
+   g_task_set_task_data (task, data, account_data_free);
+ 
+   create_account_details_ui (data);
++  fill_address (provider, data);
+   g_signal_connect_object (data->dialog, "notify::state",
+                            G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
+   goa_provider_task_run_in_dialog (task, data->dialog);
+diff --git a/src/goabackend/goaimapsmtpprovider.c b/src/goabackend/goaimapsmtpprovider.c
+index 0cb7932..7d97a64 100644
+--- a/src/goabackend/goaimapsmtpprovider.c
++++ b/src/goabackend/goaimapsmtpprovider.c
+@@ -522,6 +522,58 @@ on_login_changed (GtkWidget      *widget,
+   goa_provider_dialog_set_state (data->dialog, state);
+ }
+ 
++/* The servers that the person confirmed, in place of the ones that this
++ * dialog would look for.
++ */
++static void
++fill_confirmed_servers (GoaProvider    *provider,
++                        AddAccountData *data)
++{
++  const struct { GtkWidget *entry; const char *key; } entries[] = {
++    { data->email_address, GOA_PREFILL_ADDRESS },
++    { data->imap_server,   GOA_PREFILL_IMAP_HOST },
++    { data->imap_username, GOA_PREFILL_IMAP_USER },
++    { data->smtp_server,   GOA_PREFILL_SMTP_HOST },
++    { data->smtp_username, GOA_PREFILL_SMTP_USER },
++  };
++
++  for (gsize i = 0; i < G_N_ELEMENTS (entries); i++)
++    {
++      const char *text = goa_provider_get_prefill (provider, entries[i].key);
++
++      gtk_editable_set_text (GTK_EDITABLE (entries[i].entry), text != NULL ? text : "");
++      gtk_editable_set_editable (GTK_EDITABLE (entries[i].entry), FALSE);
++    }
++
++  g_object_set (data->imap_encryption,
++                "selected", (goa_provider_get_prefill (provider, GOA_PREFILL_IMAP_STARTTLS) != NULL
++                             ? GOA_TLS_TYPE_STARTTLS : GOA_TLS_TYPE_SSL) - 1,
++                "sensitive", FALSE,
++                NULL);
++  g_object_set (data->smtp_encryption,
++                "selected", (goa_provider_get_prefill (provider, GOA_PREFILL_SMTP_STARTTLS) != NULL
++                             ? GOA_TLS_TYPE_STARTTLS : GOA_TLS_TYPE_SSL) - 1,
++                "sensitive", FALSE,
++                NULL);
++}
++
++/* Whether the person may go on in spite of a certificate error. Not with a
++ * server that was found over the network: then "Ignore" would become "Try
++ * Again".
++ */
++static gboolean
++offer_to_ignore_ssl_errors (GTask   *task,
++                            GError  *error)
++{
++  if (!g_error_matches (error, GOA_ERROR, GOA_ERROR_SSL))
++    return FALSE;
++  if (!goa_provider_is_prefilled (g_task_get_source_object (task)))
++    return TRUE;
++
++  error->code = GOA_ERROR_FAILED;
++  return FALSE;
++}
++
+ static gpointer
+ find_preferred_config (GPtrArray  *services,
+                        const char *name)
+@@ -740,7 +792,8 @@ create_account_details_ui (GoaProvider    *provider,
+       gtk_box_append (GTK_BOX (data->discovery_status), data->discovery_spinner);
+     }
+ 
+-  g_signal_connect (data->email_address, "changed", G_CALLBACK (on_email_changed), data);
++  if (!goa_provider_is_prefilled (provider))
++    g_signal_connect (data->email_address, "changed", G_CALLBACK (on_email_changed), data);
+   g_signal_connect (data->email_password, "changed", G_CALLBACK (on_password_changed), data);
+ 
+   /* IMAP */
+@@ -832,6 +885,8 @@ create_account_details_ui (GoaProvider    *provider,
+   g_signal_connect (data->smtp_password, "notify::text", G_CALLBACK (on_login_changed), data);
+ 
+   update_account_details_ui (data, NULL);
++  if (goa_provider_is_prefilled (provider))
++    fill_confirmed_servers (provider, data);
+ }
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+@@ -951,7 +1006,7 @@ add_account_check_smtp_cb (GoaMailClient *client,
+ 
+   if (!goa_mail_client_check_finish (client, result, &error))
+     {
+-      data->smtp_had_ssl_errors = (error->code == GOA_ERROR_SSL);
++      data->smtp_had_ssl_errors = offer_to_ignore_ssl_errors (task, error);
+       g_prefix_error_literal (&error, "SMTP: ");
+       goa_provider_dialog_report_error (data->dialog, error);
+       return;
+@@ -1020,7 +1075,7 @@ add_account_check_imap_cb (GoaMailClient *client,
+ 
+   if (!goa_mail_client_check_finish (client, result, &error))
+     {
+-      data->imap_had_ssl_errors = (error->code == GOA_ERROR_SSL);
++      data->imap_had_ssl_errors = offer_to_ignore_ssl_errors (task, error);
+       g_prefix_error_literal (&error, "IMAP: ");
+       goa_provider_dialog_report_error (data->dialog, error);
+       return;
+@@ -1141,7 +1196,7 @@ add_account (GoaProvider         *provider,
+                            G_CALLBACK (add_account_action_cb),
+                            task,
+                            G_CONNECT_DEFAULT);
+-  gtk_widget_grab_focus (data->email_address);
++  gtk_widget_grab_focus (goa_provider_is_prefilled (provider) ? data->email_password : data->email_address);
+   goa_provider_task_run_in_dialog (task, data->dialog);
+ }
+ 
+diff --git a/src/goabackend/goamailoauthprovider.c b/src/goabackend/goamailoauthprovider.c
+index ceef831..6da602a 100644
+--- a/src/goabackend/goamailoauthprovider.c
++++ b/src/goabackend/goamailoauthprovider.c
+@@ -691,6 +691,22 @@ launch_uri_in_main (gpointer data)
+   return G_SOURCE_REMOVE;
+ }
+ 
++/* An account that is added by its address: every server that would see the
++ * password, the code or a token is one the person was shown.
++ */
++static gboolean
++check_confirmed (GoaProvider               *provider,
++                 const GoaMailOAuthServer  *server,
++                 GError                   **error)
++{
++  return goa_provider_check_confirmed_url (provider, server->issuer, error)
++         && goa_provider_check_confirmed_url (provider, server->authorization_endpoint, error)
++         && goa_provider_check_confirmed_url (provider, server->token_endpoint, error)
++         && goa_provider_check_confirmed_url (provider, server->registration_endpoint, error)
++         && (server->revocation_endpoint == NULL
++             || goa_provider_check_confirmed_url (provider, server->revocation_endpoint, error));
++}
++
+ static void
+ sign_in_thread (GTask        *task,
+                 gpointer      source_object,
+@@ -706,6 +722,9 @@ sign_in_thread (GTask        *task,
+   if (data->server == NULL)
+     goto fail;
+ 
++  if (!check_confirmed (source_object, data->server, &error))
++    goto fail;
++
+   /* This refuses hosts and addresses that do not belong to the server, and
+    * a server without the scopes for them, before anything is registered or
+    * shown.
+@@ -877,6 +896,20 @@ create_account_details_ui (AccountData *data)
+       return;
+     }
+ 
++  if (goa_provider_is_prefilled (goa_provider_dialog_get_provider (dialog)))
++    {
++      GoaProvider *provider = goa_provider_dialog_get_provider (dialog);
++
++      fill_entry (data->address, goa_provider_get_prefill (provider, GOA_PREFILL_ADDRESS));
++      fill_entry (data->issuer, goa_provider_get_prefill (provider, GOA_PREFILL_ISSUER));
++      fill_entry (data->imap_host, goa_provider_get_prefill (provider, GOA_PREFILL_IMAP_HOST));
++      fill_entry (data->smtp_host, goa_provider_get_prefill (provider, GOA_PREFILL_SMTP_HOST));
++      fill_entry (data->caldav_uri, goa_provider_get_prefill (provider, GOA_PREFILL_CALDAV_URI));
++      fill_entry (data->carddav_uri, goa_provider_get_prefill (provider, GOA_PREFILL_CARDDAV_URI));
++      on_entry_changed (NULL, data);
++      return;
++    }
++
+   g_signal_connect (data->address, "changed", G_CALLBACK (on_entry_changed), data);
+   g_signal_connect (data->issuer, "changed", G_CALLBACK (on_entry_changed), data);
+   g_signal_connect (data->imap_host, "changed", G_CALLBACK (on_entry_changed), data);
+@@ -1029,6 +1062,8 @@ add_account (GoaProvider         *provider,
+   g_signal_connect_object (data->dialog, "notify::state",
+                            G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
+   goa_provider_task_run_in_dialog (task, data->dialog);
++  if (goa_provider_is_prefilled (provider) && goa_provider_dialog_get_state (data->dialog) == GOA_DIALOG_READY)
++    goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_BUSY);
+ }
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+diff --git a/src/goabackend/goamatrixprovider.c b/src/goabackend/goamatrixprovider.c
+index 559fd32..6a1ef86 100644
+--- a/src/goabackend/goamatrixprovider.c
++++ b/src/goabackend/goamatrixprovider.c
+@@ -433,6 +433,41 @@ launch_uri_in_main (gpointer data)
+   return G_SOURCE_REMOVE;
+ }
+ 
++/* An account that is added by its address: every server that would see the
++ * password, the code or a token is one the person was shown, and none may
++ * send a request on to another.
++ */
++static gboolean
++check_confirmed (GoaProvider            *provider,
++                 const GoaMatrixServer  *server,
++                 GError                **error)
++{
++  return goa_provider_check_confirmed_url (provider, server->homeserver_url, error)
++         && goa_provider_check_confirmed_url (provider, server->authorization_endpoint, error)
++         && goa_provider_check_confirmed_url (provider, server->token_endpoint, error)
++         && goa_provider_check_confirmed_url (provider, server->registration_endpoint, error)
++         && (server->revocation_endpoint == NULL
++             || goa_provider_check_confirmed_url (provider, server->revocation_endpoint, error));
++}
++
++/* The flag SOUP_MESSAGE_NO_REDIRECT would come too late here, see
++ * goamailoauth.c.
++ */
++static void
++drop_location (SoupMessage *msg,
++               gpointer     user_data)
++{
++  soup_message_headers_remove (soup_message_get_response_headers (msg), "Location");
++}
++
++static void
++follow_no_redirect (SoupSession *session,
++                    SoupMessage *msg,
++                    gpointer     user_data)
++{
++  g_signal_connect (msg, "got-headers", G_CALLBACK (drop_location), NULL);
++}
++
+ static void
+ sign_in_thread (GTask        *task,
+                 gpointer      source_object,
+@@ -449,10 +484,16 @@ sign_in_thread (GTask        *task,
+   g_autofree char *whoami_device = NULL;
+   GError *error = NULL;
+ 
++  if (goa_provider_is_prefilled (source_object))
++    g_signal_connect (session, "request-queued", G_CALLBACK (follow_no_redirect), NULL);
++
+   data->server = goa_matrix_discover (session, data->input, cancellable, &error);
+   if (data->server == NULL)
+     goto fail;
+ 
++  if (!check_confirmed (source_object, data->server, &error))
++    goto fail;
++
+   /* Register the loopback redirect without a port, as the spec requires,
+    * and sign in on the port the listener got (RFC 8252 §7.3).
+    */
+@@ -563,6 +604,13 @@ create_account_details_ui (AccountData *data,
+                                        _("For example @alice:example.org, or just the server name"));
+   g_signal_connect (data->entry, "changed", G_CALLBACK (on_entry_changed), data);
+ 
++  if (new_account && goa_provider_is_prefilled (goa_provider_dialog_get_provider (dialog)))
++    {
++      gtk_editable_set_text (GTK_EDITABLE (data->entry),
++                             goa_provider_get_prefill (goa_provider_dialog_get_provider (dialog), GOA_PREFILL_MATRIX_ID));
++      gtk_editable_set_editable (GTK_EDITABLE (data->entry), FALSE);
++    }
++
+   if (!new_account)
+     {
+       gtk_editable_set_text (GTK_EDITABLE (data->entry),
+@@ -696,6 +744,8 @@ add_account (GoaProvider         *provider,
+   g_signal_connect_object (data->dialog, "notify::state",
+                            G_CALLBACK (add_account_action_cb), task, G_CONNECT_DEFAULT);
+   goa_provider_task_run_in_dialog (task, data->dialog);
++  if (goa_provider_is_prefilled (provider) && goa_provider_dialog_get_state (data->dialog) == GOA_DIALOG_READY)
++    goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_BUSY);
+ }
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+diff --git a/src/goabackend/goaoauth2provider-priv.h b/src/goabackend/goaoauth2provider-priv.h
+index cb93212..a1a1899 100644
+--- a/src/goabackend/goaoauth2provider-priv.h
++++ b/src/goabackend/goaoauth2provider-priv.h
+@@ -34,6 +34,7 @@ G_BEGIN_DECLS
+  * @GOA_AUTH_FLOW_DEFAULT: default operation for the given flow
+  * @GOA_AUTH_FLOW_DO_NOT_LAUNCH_URI: do not launch the given request URI,
+  *   allowing the client control the launch context.
++ * @GOA_AUTH_FLOW_CONFIRMED_HOSTS: do not follow redirects, or log requests.
+  *
+  * Flags for authorization flows.
+  */
+@@ -41,6 +42,7 @@ typedef enum
+ {
+   GOA_AUTH_FLOW_DEFAULT           = 0,
+   GOA_AUTH_FLOW_DO_NOT_LAUNCH_URI = (1 << 0),
++  GOA_AUTH_FLOW_CONFIRMED_HOSTS   = (1 << 1),
+ } GoaAuthFlowFlags;
+ 
+ /**
+diff --git a/src/goabackend/goaoauth2provider.c b/src/goabackend/goaoauth2provider.c
+index 07e8748..a033f9d 100644
+--- a/src/goabackend/goaoauth2provider.c
++++ b/src/goabackend/goaoauth2provider.c
+@@ -1442,6 +1442,7 @@ oauth2_task_prepare_request_uri (GTask *task)
+   g_autofree char *escaped_client_id = NULL;
+   g_autofree char *escaped_scope = NULL;
+   g_autofree gchar *code_challenge = NULL;
++  const char *login_hint;
+ 
+   account_data_sync (GOA_OAUTH2_PROVIDER (self), data);
+ 
+@@ -1465,6 +1466,16 @@ oauth2_task_prepare_request_uri (GTask *task)
+                                                                    escaped_scope,
+                                                                    code_challenge != NULL ? GOA_OAUTH2_CODE_CHALLENGE_METHOD_S256 : NULL,
+                                                                    code_challenge);
++
++  /* The address that the person typed; Google and Microsoft fill it in. */
++  login_hint = goa_provider_get_prefill (GOA_PROVIDER (self), GOA_PREFILL_ADDRESS);
++  if (login_hint != NULL)
++    {
++      g_autofree char *request_uri = g_steal_pointer (&data->request_uri);
++      g_autofree char *escaped_hint = g_uri_escape_string (login_hint, NULL, TRUE);
++
++      data->request_uri = g_strconcat (request_uri, "&login_hint=", escaped_hint, NULL);
++    }
+ }
+ 
+ static gboolean
+diff --git a/src/goabackend/goaowncloudprovider.c b/src/goabackend/goaowncloudprovider.c
+index 46daf59..3f1a859 100644
+--- a/src/goabackend/goaowncloudprovider.c
++++ b/src/goabackend/goaowncloudprovider.c
+@@ -345,6 +345,29 @@ loginflow2_poll_cb (SoupSession  *session,
+     }
+ }
+ 
++/* For a server that the person confirmed: a redirect would lead to one that
++ * they did not see. (The debug log would also get the app password.)
++ */
++static void
++loginflow2_set_up (LoginFlow2Data *data,
++                   SoupMessage    *message)
++{
++  if ((data->flags & GOA_AUTH_FLOW_CONFIRMED_HOSTS) != 0)
++    soup_message_add_flags (message, SOUP_MESSAGE_NO_REDIRECT);
++}
++
++static void
++loginflow2_add_logger (LoginFlow2Data *data)
++{
++  g_autoptr(SoupLogger) logger = NULL;
++
++  if ((data->flags & GOA_AUTH_FLOW_CONFIRMED_HOSTS) != 0)
++    return;
++
++  logger = goa_soup_logger_new (SOUP_LOGGER_LOG_BODY, -1);
++  soup_session_add_feature (data->session, SOUP_SESSION_FEATURE (logger));
++}
++
+ static void
+ loginflow2_poll_timeout_cb (gpointer user_data)
+ {
+@@ -355,6 +378,7 @@ loginflow2_poll_timeout_cb (gpointer user_data)
+   message = soup_message_new_from_encoded_form (SOUP_METHOD_POST,
+                                                 data->poll_uri,
+                                                 g_strdup (data->poll_data));
++  loginflow2_set_up (data, message);
+   g_signal_connect_object (message,
+                            "accept-certificate",
+                            G_CALLBACK (loginflow2_accept_certificate),
+@@ -416,7 +440,6 @@ goa_loginflow2_authenticate (JsonNode             *auth,
+ {
+   g_autoptr(GTask) task = NULL;
+   g_autoptr(GUri) login = NULL;
+-  g_autoptr(SoupLogger) logger = NULL;
+   JsonObject *auth_data, *poll_data;
+   const char *login_uri = NULL;
+   const char *endpoint = NULL;
+@@ -443,8 +466,7 @@ goa_loginflow2_authenticate (JsonNode             *auth,
+   data->req_cancellable = g_cancellable_new ();
+ 
+   soup_session_set_user_agent (data->session, "gnome-online-accounts/" PACKAGE_VERSION " ");
+-  logger = goa_soup_logger_new (SOUP_LOGGER_LOG_BODY, -1);
+-  soup_session_add_feature (data->session, SOUP_SESSION_FEATURE (logger));
++  loginflow2_add_logger (data);
+ 
+   task = g_task_new (NULL, cancellable, callback, user_data);
+   g_task_set_source_tag (task, goa_loginflow2_authenticate);
+@@ -578,6 +600,7 @@ goa_loginflow2_query_cb (SoupSession  *session,
+ /*< private >
+  * goa_loginflow2_query:
+  * @uri: a Nextcloud URI
++ * @flags: the authentication flags
+  * @accept_ssl_errors: whether to ignore certificate errors
+  * @cancellable: (nullable): a `GCancellable`
+  * @callback: (nullable): a `GAsyncReadyCallback`
+@@ -591,13 +614,13 @@ goa_loginflow2_query_cb (SoupSession  *session,
+  */
+ static void
+ goa_loginflow2_query (const char          *uri,
++                      GoaAuthFlowFlags     flags,
+                       gboolean             accept_ssl_errors,
+                       GCancellable        *cancellable,
+                       GAsyncReadyCallback  callback,
+                       gpointer             user_data)
+ {
+   g_autoptr(GTask) task = NULL;
+-  g_autoptr(SoupLogger) logger = NULL;
+   g_autoptr(SoupMessage) message = NULL;
+   LoginFlow2Data *data;
+ 
+@@ -631,13 +654,14 @@ goa_loginflow2_query (const char          *uri,
+     }
+ 
+   data = g_new0 (LoginFlow2Data, 1);
++  data->flags = flags;
+   data->accept_ssl_errors = accept_ssl_errors;
++  loginflow2_set_up (data, message);
+   data->session = soup_session_new ();
+   data->req_cancellable = g_cancellable_new ();
+ 
+   soup_session_set_user_agent (data->session, "gnome-online-accounts/" PACKAGE_VERSION " ");
+-  logger = goa_soup_logger_new (SOUP_LOGGER_LOG_BODY, -1);
+-  soup_session_add_feature (data->session, SOUP_SESSION_FEATURE (logger));
++  loginflow2_add_logger (data);
+ 
+   task = g_task_new (NULL, cancellable, callback, user_data);
+   g_task_set_source_tag (task, goa_loginflow2_query);
+@@ -726,16 +750,43 @@ add_account_data_free (gpointer user_data)
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
++static void on_link_activated (GoaAuthflowButton *widget,
++                               AddAccountData    *data);
++
++/* In a prefilled dialog, the page to open and the address to poll are on the
++ * server that the person confirmed.
++ */
++static gboolean
++check_login_info (GoaProvider  *provider,
++                  JsonNode     *login_info,
++                  GError      **error)
++{
++  JsonObject *object = json_node_get_object (login_info);
++  JsonObject *poll = json_object_get_object_member (object, "poll");
++
++  return goa_provider_check_confirmed_url (provider, json_object_get_string_member (object, "login"), error)
++         && goa_provider_check_confirmed_url (provider, json_object_get_string_member (poll, "endpoint"), error);
++}
++
+ static void
+ loginflow2_query_cb (GObject      *unused,
+                      GAsyncResult *result,
+                      gpointer      user_data)
+ {
+   AddAccountData *data = user_data;
++  GoaProvider *provider;
+   g_autoptr(JsonNode) response = NULL;
+   g_autoptr(GError) error = NULL;
+ 
++  /* The dialog is gone, and @data with it. */
+   response = goa_loginflow2_query_finish (result, &error);
++  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    return;
++
++  provider = goa_provider_dialog_get_provider (data->dialog);
++  if (response != NULL && !check_login_info (provider, response, &error))
++    g_clear_pointer (&response, json_node_unref);
++
+   if (response != NULL)
+     {
+       goa_provider_dialog_set_state (data->dialog, GOA_DIALOG_READY);
+@@ -747,8 +798,23 @@ loginflow2_query_cb (GObject      *unused,
+ 
+       g_clear_pointer (&data->login_info, json_node_unref);
+       data->login_info = json_node_ref (response);
++
++      if (goa_provider_is_prefilled (provider))
++        on_link_activated (GOA_AUTHFLOW_BUTTON (data->login_button), data);
++    }
++  else if (goa_provider_is_prefilled (provider))
++    {
++      gtk_widget_set_visible (data->discovery_status, FALSE);
++      gtk_accessible_update_state (GTK_ACCESSIBLE (data->uri),
++                                   GTK_ACCESSIBLE_STATE_BUSY, FALSE,
++                                   -1);
++
++      /* "Try Again", and never "Ignore". */
++      if (g_error_matches (error, GOA_ERROR, GOA_ERROR_SSL))
++        error->code = GOA_ERROR_FAILED;
++      goa_provider_dialog_report_error (data->dialog, error);
+     }
+-  else if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++  else
+     {
+       g_debug ("%s(): %s", G_STRFUNC, error->message);
+ 
+@@ -792,6 +858,7 @@ loginflow2_query (gpointer user_data)
+ 
+           data->discover = g_cancellable_new ();
+           goa_loginflow2_query (normalized_uri,
++                                data->flags,
+                                 data->accept_ssl_errors,
+                                 data->discover,
+                                 (GAsyncReadyCallback) loginflow2_query_cb,
+@@ -908,6 +975,13 @@ create_account_details_ui (GoaProvider    *provider,
+                                GTK_ACCESSIBLE_STATE_BUSY, FALSE,
+                                -1);
+ 
++  if (new_account && goa_provider_is_prefilled (provider))
++    {
++      data->flags |= GOA_AUTH_FLOW_CONFIRMED_HOSTS;
++      gtk_editable_set_text (GTK_EDITABLE (data->uri), goa_provider_get_prefill (provider, GOA_PREFILL_NEXTCLOUD_URL));
++      gtk_editable_set_editable (GTK_EDITABLE (data->uri), FALSE);
++    }
++
+   if (!new_account)
+     {
+       g_autofree char *webdav_uri = NULL;
+@@ -998,6 +1072,12 @@ add_account_loginflow2_cb (GObject      *unused,
+                          g_uri_get_path (uri),
+                          g_uri_get_query (uri),
+                          g_uri_get_fragment (uri));
++  if (!goa_provider_check_confirmed_url (provider, base_uri, &error))
++    {
++      goa_provider_task_return_error (task, g_steal_pointer (&error));
++      return;
++    }
++
+   webdav_uri = goa_utils_normalize_url (base_uri, "remote.php/webdav", NULL);
+   dav_uri = goa_utils_normalize_url (base_uri, "remote.php/dav", NULL);
+ 
+@@ -1031,6 +1111,7 @@ add_account_action_cb (GoaProviderDialog *dialog,
+                        GParamSpec        *pspec,
+                        GTask             *task)
+ {
++  GoaProvider *provider = GOA_PROVIDER (g_task_get_source_object (task));
+   AddAccountData *data = g_task_get_task_data (task);
+ 
+   if (goa_provider_dialog_get_state (dialog) == GOA_DIALOG_DONE)
+@@ -1043,7 +1124,7 @@ add_account_action_cb (GoaProviderDialog *dialog,
+     {
+       /* A certificate error was encountered when querying for token
+        */
+-      if (data->login_info == NULL && data->accept_ssl_errors)
++      if (data->login_info == NULL && (data->accept_ssl_errors || goa_provider_is_prefilled (provider)))
+         {
+           loginflow2_query (data);
+           return;
+diff --git a/src/goabackend/goaprovider-priv.h b/src/goabackend/goaprovider-priv.h
+index 9ada3ab..cff4c3a 100644
+--- a/src/goabackend/goaprovider-priv.h
++++ b/src/goabackend/goaprovider-priv.h
+@@ -135,6 +135,38 @@ struct _GoaProviderClass
+                                                            GError                **error);
+ };
+ 
++/* What the person has already typed and confirmed, for an add flow that
++ * another one starts (goaaddressprovider.c). The provider fills in its
++ * entries, does not let them be changed, and begins at once when it needs
++ * nothing more. It then uses only the hosts the person saw, over https.
++ */
++#define GOA_PREFILL_ADDRESS        "address"
++#define GOA_PREFILL_HOSTS          "hosts"           /* separated by spaces */
++#define GOA_PREFILL_MATRIX_ID      "matrix-id"       /* or a server name */
++#define GOA_PREFILL_NEXTCLOUD_URL  "nextcloud-url"
++#define GOA_PREFILL_ISSUER         "issuer"
++#define GOA_PREFILL_IMAP_HOST      "imap-host"
++#define GOA_PREFILL_IMAP_USER      "imap-user"
++#define GOA_PREFILL_IMAP_STARTTLS  "imap-starttls"   /* any value */
++#define GOA_PREFILL_SMTP_HOST      "smtp-host"
++#define GOA_PREFILL_SMTP_USER      "smtp-user"
++#define GOA_PREFILL_SMTP_STARTTLS  "smtp-starttls"   /* any value */
++#define GOA_PREFILL_CALDAV_URI     "caldav-uri"
++#define GOA_PREFILL_CARDDAV_URI    "carddav-uri"
++
++/* @prefill is an a{ss}, consumed if floating. */
++void        goa_provider_set_prefill                           (GoaProvider            *self,
++                                                                GVariant               *prefill);
++
++gboolean    goa_provider_is_prefilled                          (GoaProvider            *self);
++
++const char *goa_provider_get_prefill                           (GoaProvider            *self,
++                                                                const char             *key);
++
++gboolean    goa_provider_check_confirmed_url                   (GoaProvider            *self,
++                                                                const char             *url,
++                                                                GError                **error);
++
+ /**
+  * GOA_PROVIDER_EXTENSION_POINT_NAME:
+  *
+diff --git a/src/goabackend/goaprovider.c b/src/goabackend/goaprovider.c
+index 8756033..0fdca24 100644
+--- a/src/goabackend/goaprovider.c
++++ b/src/goabackend/goaprovider.c
+@@ -576,6 +576,97 @@ goa_provider_get_provider_features_infos (void)
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
++static GQuark
++prefill_quark (void)
++{
++  return g_quark_from_static_string ("goa-provider-prefill");
++}
++
++/*< private >
++ * goa_provider_set_prefill:
++ * @self: A #GoaProvider, that nothing else uses.
++ * @prefill: An a{ss} of the GOA_PREFILL_ keys. Consumed if floating.
++ *
++ * Fills in the next add_account() of @self.
++ */
++void
++goa_provider_set_prefill (GoaProvider *self,
++                          GVariant    *prefill)
++{
++  g_return_if_fail (GOA_IS_PROVIDER (self));
++  g_return_if_fail (g_variant_is_of_type (prefill, G_VARIANT_TYPE ("a{ss}")));
++
++  g_object_set_qdata_full (G_OBJECT (self), prefill_quark (), g_variant_ref_sink (prefill),
++                           (GDestroyNotify) g_variant_unref);
++}
++
++/*< private > */
++gboolean
++goa_provider_is_prefilled (GoaProvider *self)
++{
++  return g_object_get_qdata (G_OBJECT (self), prefill_quark ()) != NULL;
++}
++
++/*< private >
++ * goa_provider_get_prefill:
++ *
++ * Returns: (transfer none) (nullable): the value of @key, or %NULL
++ */
++const char *
++goa_provider_get_prefill (GoaProvider *self,
++                          const char  *key)
++{
++  GVariant *prefill = g_object_get_qdata (G_OBJECT (self), prefill_quark ());
++  const char *value = NULL;
++
++  if (prefill != NULL)
++    g_variant_lookup (prefill, key, "&s", &value);
++  return value;
++}
++
++/*< private >
++ * goa_provider_check_confirmed_url:
++ * @self: A #GoaProvider.
++ * @url: (nullable): An address that a server gave.
++ *
++ * In a prefilled add flow, whether @url is an https address on one of the
++ * hosts that the person saw and confirmed. Without prefill anything passes.
++ * Can be called from any thread.
++ */
++gboolean
++goa_provider_check_confirmed_url (GoaProvider  *self,
++                                  const char   *url,
++                                  GError      **error)
++{
++  const char *hosts = goa_provider_get_prefill (self, GOA_PREFILL_HOSTS);
++  g_autoptr(GUri) uri = NULL;
++  g_autofree char *host = NULL;
++  g_auto(GStrv) confirmed = NULL;
++
++  if (!goa_provider_is_prefilled (self))
++    return TRUE;
++
++  confirmed = g_strsplit (hosts != NULL ? hosts : "", " ", -1);
++  uri = url != NULL ? g_uri_parse (url, G_URI_FLAGS_ENCODED, NULL) : NULL;
++  if (uri != NULL && g_uri_get_host (uri) != NULL)
++    host = g_hostname_to_ascii (g_uri_get_host (uri));
++
++  if (host != NULL && *host != '\0' && g_uri_get_userinfo (uri) == NULL
++      && g_ascii_strcasecmp (g_uri_get_scheme (uri), "https") == 0)
++    {
++      for (gsize i = 0; confirmed[i] != NULL; i++)
++        if (g_ascii_strcasecmp (confirmed[i], host) == 0)
++          return TRUE;
++    }
++
++  g_set_error (error, GOA_ERROR, GOA_ERROR_FAILED,
++               _("The server led to “%s”, which is not one of the servers you confirmed"),
++               host != NULL && *host != '\0' ? host : "");
++  return FALSE;
++}
++
++/* ---------------------------------------------------------------------------------------------------- */
++
+ /**
+  * goa_provider_add_account: (vfunc add_account)
+  * @self: a `GoaProvider`
