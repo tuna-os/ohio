@@ -33,9 +33,7 @@
 #     hook and unit instead. That proves the move and the single greeting
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
-#   - gvfs ships the cloud-drive backends Online Accounts hands to Files
-#     (a .mount file and the daemon it names), so an account's "Files"
-#     switch has something to mount.
+#   - gvfs ships the OneDrive backend (.mount file and its daemon).
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -552,6 +550,22 @@ else:
     fi
 fi
 
+echo "Cloud drive backends"
+# Google Drive is absent on purpose: gvfs is built with -Dgoogle=false because libgdata needs libsoup 2.
+for backend in onedrive; do
+    mount=/usr/share/gvfs/mounts/$backend.mount
+    if [ ! -f "$mount" ]; then
+        fail "$mount is not installed"
+        continue
+    fi
+    exe=$(sed -n 's/^Exec=//p' "$mount" | head -1)
+    if [ -n "$exe" ] && [ -x "$exe" ]; then
+        ok "$backend.mount runs $exe"
+    else
+        fail "$backend.mount names ${exe:-no Exec}, which is not an executable"
+    fi
+done
+
 echo "Tuna identity service"
 # "Identity service (#385)" above reports missing files.
 if [ -x /usr/bin/tuna-identityd ]; then
@@ -610,27 +624,6 @@ if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
 else
     tfail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
 fi
-
-echo "Cloud drive backends"
-# Online Accounts' "Files" switch only works if gvfs has the provider's
-# backend: gvfs-goa-volume-monitor mounts the account through the daemon a
-# .mount file names. OneDrive (Microsoft 365) comes from gnome-build-meta's
-# gvfs. Google Drive is not in the list: gnome-build-meta builds gvfs with
-# -Dgoogle=false, as that backend needs libgdata, which still requires
-# libsoup 2 (tuna-os/tuna-desktop#1976). Add google when the image ships it.
-for backend in onedrive; do
-    mount=/usr/share/gvfs/mounts/$backend.mount
-    if [ ! -f "$mount" ]; then
-        fail "$mount is not installed"
-        continue
-    fi
-    exe=$(sed -n 's/^Exec=//p' "$mount" | head -1)
-    if [ -n "$exe" ] && [ -x "$exe" ]; then
-        ok "$backend.mount runs $exe"
-    else
-        fail "$backend.mount names ${exe:-no Exec}, which is not an executable"
-    fi
-done
 
 echo "bluefin-cli migration"
 # Last, because it changes the Homebrew prefix.
