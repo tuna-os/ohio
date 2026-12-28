@@ -1,0 +1,1 @@
+First login can run Tuna Setup in place of GNOME Initial Setup. /etc/tuna/initial-setup.conf picks the app (app=gnome by default), and GNOME Initial Setup starts when Tuna Setup is missing or quits early.

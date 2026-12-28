@@ -225,6 +225,8 @@ PINNED = {
                          "a new wallpaper is a branding decision",
     "tuna/runa.bst": "moves with tuna/tuna-desktop.bst: tracking that element also pins "
                      "this one's tuna-desktop, Rune and rune-adwaita commits",
+    "tuna/tuna-setup.bst": "a pinned rune-adwaita commit and the Rune revision its Cargo.toml names: "
+                           "a person moves them together",
     "tuna/blueshell-zig.bst": "moves only with the Blueshell source tooling; no native "
                               "Blueshell build is wired into Ohio any more",
     "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "

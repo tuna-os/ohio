@@ -22,6 +22,7 @@ on:
       - 'scripts/lib-install-qemu.sh'
       - 'scripts/plain-install-qemu.sh'
       - 'scripts/initial-setup-proof-prepare.sh'
+      - 'scripts/tuna-setup-proof-prepare.sh'
       - 'scripts/desktop-proof-prepare.sh'
       - 'scripts/desktop-fastfetch-proof.sh'
       - 'scripts/valent-proof.sh'
