@@ -52,7 +52,7 @@ jobs:
           BRANCH: auto/track-tuna-desktop
         run: |
           set -euo pipefail
-          if git diff --quiet -- elements/tuna/tuna-desktop.bst; then
+          if git diff --quiet -- elements/tuna/tuna-desktop.bst elements/tuna/runa.bst; then
             echo "tuna-desktop is already at main's head"
             exit 0
           fi
@@ -60,11 +60,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
-          git add elements/tuna/tuna-desktop.bst
+          git add elements/tuna/tuna-desktop.bst elements/tuna/runa.bst
           git commit -m "chore(deps): track tuna-desktop main (${ref})"
           git push --force origin "HEAD:refs/heads/${BRANCH}"
           title="chore(deps): track tuna-desktop main (${ref})"
-          body="Moves tuna/tuna-desktop.bst to tuna-desktop's main at \`${ref}\`, from [this run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+          body="Moves tuna/tuna-desktop.bst and tuna/runa.bst to tuna-desktop's main at \`${ref}\`, from [this run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
           if gh pr view "$BRANCH" --json state -q .state 2>/dev/null | grep -qx OPEN; then
             gh pr edit "$BRANCH" --title "$title" --body "$body"
           else

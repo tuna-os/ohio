@@ -223,8 +223,8 @@ PINNED = {
                        "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
                          "a new wallpaper is a branding decision",
-    "tuna/runa.bst": "an experimental shell from a branch of tuna-desktop: a person moves "
-                     "it, together with the Rune and rune-adwaita commits it pins",
+    "tuna/runa.bst": "moves with tuna/tuna-desktop.bst: tracking that element also pins "
+                     "this one's tuna-desktop, Rune and rune-adwaita commits",
     "tuna/blueshell-zig.bst": "moves only with the Blueshell source tooling; no native "
                               "Blueshell build is wired into Ohio any more",
     "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "
@@ -437,6 +437,49 @@ def track(element: str) -> None:
 # subprojects/<name>: after tracking, copy each wrap's pinned revision from the
 # tracked commit, so the wraps move with the project that declares them.
 WRAPS = {"gaming/gamescope.bst": ("OpenGamingCollective/gamescope", ("glm", "stb"))}
+
+
+TUNA_DESKTOP = "tuna/tuna-desktop.bst"
+RUNA = "tuna/runa.bst"
+RUNA_DEPENDENCIES = {"anomalyco/rune": "rune", "hanthor/rune-adwaita": "adw"}
+
+
+def tuna_desktop_commit(text: str) -> str:
+    match = re.search(r"^\s*ref: (?:\S*-g)?([0-9a-f]{40})$", text, re.M)
+    if not match:
+        raise ValueError("no tuna-desktop commit in the element")
+    return match.group(1)
+
+
+def runa_dependency_revisions(cargo_toml: str) -> dict[str, str]:
+    revisions = {}
+    for repo, name in RUNA_DEPENDENCIES.items():
+        match = re.search(rf'^{name} = \{{[^}}\n]*github\.com/{repo}"[^}}\n]*rev = "([0-9a-f]{{40}})"',
+                          cargo_toml, re.M)
+        if not match:
+            raise ValueError(f"runa/Cargo.toml names no {repo} revision")
+        revisions[repo] = match.group(1)
+    return revisions
+
+
+def sync_runa_text(runa: str, commit: str, revisions: dict[str, str]) -> str:
+    pins = {"tuna-os/tuna-desktop": commit, **revisions}
+    for repo, rev in pins.items():
+        runa, count = re.subn(rf"(url: github:{re.escape(repo)}\.git\n(?:  directory: .*\n)?  ref: )[0-9a-f]{{40}}",
+                              rf"\g<1>{rev}", runa)
+        if count != 1:
+            raise ValueError(f"{RUNA} has no single {repo} source")
+    return runa
+
+
+def sync_runa(commit_source: str | None = None) -> None:
+    desktop = ROOT / "elements" / TUNA_DESKTOP
+    runa = ROOT / "elements" / RUNA
+    commit = tuna_desktop_commit(desktop.read_text())
+    cargo_toml = commit_source or subprocess.run(
+        ["curl", "-fsSL", f"https://raw.githubusercontent.com/tuna-os/tuna-desktop/{commit}/runa/Cargo.toml"],
+        check=True, text=True, stdout=subprocess.PIPE).stdout
+    runa.write_text(sync_runa_text(runa.read_text(), commit, runa_dependency_revisions(cargo_toml)))
 
 
 def sync_wraps(element: str) -> None:
@@ -821,6 +864,8 @@ def update(element: str, out: Path | None) -> None:
                  "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, *CORE_DERIVED)]
     elif element in RELEASES:
         paths += [ROOT / "elements" / extra for extra in RELEASES[element].derived]
+    elif element == TUNA_DESKTOP:
+        paths.append(ROOT / "elements" / RUNA)
     with rollback_on_failure(paths):
         if element == CORE:
             update_core()
@@ -828,6 +873,9 @@ def update(element: str, out: Path | None) -> None:
             update_release(element, out)
         else:
             track(element)
+            if element == TUNA_DESKTOP:
+                sync_runa()
+                track(RUNA)
             if element in WRAPS:
                 sync_wraps(element)
             if element == "core/linux-ogc.bst":
