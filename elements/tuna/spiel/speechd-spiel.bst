@@ -12,7 +12,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/speechd-spiel.git
   track: main
-  ref: 80e559bb4f3914871f238fc296f57c5d01018552
+  ref: 260042324d32a1116a9a1729a0f5a38ce7885d0f
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
