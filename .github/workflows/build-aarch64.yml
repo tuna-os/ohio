@@ -1,0 +1,160 @@
+name: Build Ohio (aarch64, experimental)
+
+# A separate, unsigned arm64 build, so it can never block or change the x86_64
+# streams. It publishes only ohio:aarch64-experimental. Secure Boot signing is
+# off: the first target hardware (ThinkPad X13s) runs with it disabled, and the
+# shim that the signed chain uses is x86_64 only.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/aarch64-build]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  multirunner:
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@58289b7c7db53a46039c4f3abd9ee483be69b5b2  # main  # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: ohio
+      bst_target: oci/bluefin.bst
+      arch: aarch64
+      bst2_image: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+      num_chunks: '10'
+      core_split: "200"
+      extra_core_targets: >-
+        freedesktop-sdk.bst:components/llvm.bst
+        freedesktop-sdk.bst:components/rust.bst
+        freedesktop-sdk.bst:extensions/mesa/llvm.bst
+        gnome-build-meta.bst:sdk/mozjs.bst
+        freedesktop-sdk.bst:components/cargo-c.bst
+        gnome-build-meta.bst:sdk/glycin.bst
+      core_budget_minutes: "300"
+      soft_core_budget: true
+      soft_chunk_budget: true
+      delta_chunk_archives: true
+      early_chunks: true
+      cas_shards: '8'
+      plan_from_remotes: true
+      plan_strategy: single_owner
+      element_cache: true
+
+  build_final:
+    needs: multirunner
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    env:
+      BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:ca6001c4fb10ddab1a6d48d50f781e09bcf9525321338ab2935962dd4f5196cc
+      BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf --option arch aarch64
+      BUILD_IMAGE_NAME: ohio
+      IMAGE_REF: ghcr.io/${{ github.repository_owner }}/ohio:aarch64-experimental
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore the BuildStream cache
+        env:
+          ELEMENT_KEYS: ${{ needs.multirunner.outputs.element_keys }}
+          MATRIX_KEYS: ${{ needs.multirunner.outputs.matrix_keys }}
+          CACHE_KEYS: ${{ needs.multirunner.outputs.cache_keys }}
+          CORE_TAG: ${{ needs.multirunner.outputs.core_tag || 'latest' }}
+          CACHE_TAG: ${{ needs.multirunner.outputs.cache_tag || 'latest' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream
+          BASE="ghcr.io/${GITHUB_REPOSITORY,,}/cache-ohio-aarch64"
+          restore_first() {
+            local repo="$1" tag
+            shift
+            for tag in "$@"; do
+              if scripts/cas-restore-stream.sh "${repo}:${tag}"; then return 0; fi
+            done
+            return 1
+          }
+          core_tags=("$CORE_TAG")
+          if [ "$CORE_TAG" = latest ] && [ "$CACHE_TAG" != latest ]; then core_tags=("$CACHE_TAG" latest); fi
+          restore_first "${BASE}-core" "${core_tags[@]}" || echo "::warning::core CAS unavailable"
+          echo "$MATRIX_KEYS" | jq -r '.[]' | while read -r chunk; do
+            key=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
+            tags=()
+            if [ "$CACHE_TAG" != latest ]; then
+              if [ -n "$key" ]; then tags+=("${CACHE_TAG}-${key}"); fi
+              tags+=("$CACHE_TAG")
+            fi
+            if [ -n "$key" ]; then tags+=("$key"); fi
+            tags+=(latest)
+            restore_first "${BASE}-${chunk}" "${tags[@]}" || echo "::warning::no CAS for ${chunk}"
+          done
+          if [ -n "$ELEMENT_KEYS" ]; then
+            commit=$(sed -n 's/^BST_CI_COMMIT=//p' scripts/cas-restore-stream.sh)
+            dir="${HOME}/.cache/bst-ci/restore-${commit}"
+            tr ' ' '\n' <<<"$ELEMENT_KEYS" > "$RUNNER_TEMP/plan-keys.txt"
+            ref=$(python3 "$dir/scripts/element_cache.py" ref "$GITHUB_REPOSITORY" ohio -aarch64)
+            python3 "$dir/scripts/element_cache.py" pull ~/.cache/buildstream "$ref" \
+              --plan-keys "$RUNNER_TEMP/plan-keys.txt" --missing "$RUNNER_TEMP/missing.txt"
+          fi
+          df -h /
+
+      - name: Build the image
+        env:
+          FINAL_TARGET: ${{ needs.multirunner.outputs.final_target }}
+        run: |
+          mkdir -p logs
+          timeout 300m just bst --log-file /src/logs/build-final.log build "${FINAL_TARGET:-oci/bluefin.bst}"
+
+      - name: Export, chunkify and lint
+        run: |
+          EXPORT_DROP_BST_CACHE=1 just export default
+          sudo podman image prune -f >/dev/null || true
+          just chunkify localhost/ohio:latest
+          just lint
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: final-logs-ohio-aarch64
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Push to GHCR
+        run: |
+          echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          sudo podman tag localhost/ohio:latest "$IMAGE_REF"
+          sudo podman push --compression-format=zstd "$IMAGE_REF"
+          echo "- \`${IMAGE_REF}\` (unsigned, experimental)" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
