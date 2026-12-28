@@ -33,6 +33,7 @@
 #     hook and unit instead. That proves the move and the single greeting
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
+#   - gvfs ships the OneDrive backend (.mount file and its daemon).
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -549,6 +550,22 @@ else:
     fi
 fi
 
+echo "Cloud drive backends"
+# Google Drive is absent on purpose: gvfs is built with -Dgoogle=false because libgdata needs libsoup 2.
+for backend in onedrive; do
+    mount=/usr/share/gvfs/mounts/$backend.mount
+    if [ ! -f "$mount" ]; then
+        fail "$mount is not installed"
+        continue
+    fi
+    exe=$(sed -n 's/^Exec=//p' "$mount" | head -1)
+    if [ -n "$exe" ] && [ -x "$exe" ]; then
+        ok "$backend.mount runs $exe"
+    else
+        fail "$backend.mount names ${exe:-no Exec}, which is not an executable"
+    fi
+done
+
 echo "Tuna identity service"
 # "Identity service (#385)" above reports missing files.
 if [ -x /usr/bin/tuna-identityd ]; then
@@ -743,7 +760,6 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "-c", "exec bash -xil 2>\"
         systemctl --user daemon-reload
     fi
 fi
-
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
 GUEST
