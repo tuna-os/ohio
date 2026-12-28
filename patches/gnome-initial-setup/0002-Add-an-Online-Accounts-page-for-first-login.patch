@@ -1,0 +1,446 @@
+From 647b55f9c84f1a871fcbb181bf7618c03c4b82db Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Mon, 28 Dec 2026 14:40:14 -0500
+Subject: [PATCH] Add an Online Accounts page for first login (TunaOS)
+
+GNOME removed its Online Accounts page from Initial Setup. TunaOS offers
+one again in first-login (existing-user) mode, before the AI Assistant
+page: a button opens `gnome-control-center online-accounts` and the page
+continues once Settings is closed.
+
+The page needs gnome-control-center on PATH and is offered once. It is
+skippable, and skipping adds no account. Its stamp,
+gnome-initial-setup-online-accounts-done, is written when the page is
+shown and when existing-user mode ends, and the first-login unit runs
+while any of the stamps is missing.
+
+Upstream-Status: Inappropriate [GNOME dropped the page; TunaOS keeps it]
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ ...gnome-initial-setup-first-login.service.in |   1 +
+ gnome-initial-setup/gnome-initial-setup.c     |  16 +-
+ gnome-initial-setup/pages/meson.build         |   1 +
+ .../gis-online-accounts-page.c                | 180 ++++++++++++++++++
+ .../gis-online-accounts-page.h                |  35 ++++
+ .../gis-online-accounts-page.ui               |  54 ++++++
+ .../pages/online-accounts/meson.build         |  10 +
+ .../online-accounts.gresource.xml             |   6 +
+ po/POTFILES.in                                |   2 +
+ 9 files changed, 303 insertions(+), 2 deletions(-)
+ create mode 100644 gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.c
+ create mode 100644 gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.h
+ create mode 100644 gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.ui
+ create mode 100644 gnome-initial-setup/pages/online-accounts/meson.build
+ create mode 100644 gnome-initial-setup/pages/online-accounts/online-accounts.gresource.xml
+
+diff --git a/data/gnome-initial-setup-first-login.service.in b/data/gnome-initial-setup-first-login.service.in
+index f435394..025ef6d 100644
+--- a/data/gnome-initial-setup-first-login.service.in
++++ b/data/gnome-initial-setup-first-login.service.in
+@@ -8,6 +8,7 @@ After=gnome-session.target
+ # does not copy to the account it creates
+ ConditionPathExists=|!%E/gnome-initial-setup-done
+ ConditionPathExists=|!%E/gnome-initial-setup-ai-assistant-done
++ConditionPathExists=|!%E/gnome-initial-setup-online-accounts-done
+ 
+ # Never run in GDM
+ ConditionUser=!@system
+diff --git a/gnome-initial-setup/gnome-initial-setup.c b/gnome-initial-setup/gnome-initial-setup.c
+index 05166df..67d63a6 100644
+--- a/gnome-initial-setup/gnome-initial-setup.c
++++ b/gnome-initial-setup/gnome-initial-setup.c
+@@ -38,6 +38,7 @@
+ #include "pages/software/gis-software-page.h"
+ #include "pages/account/gis-account-pages.h"
+ #include "pages/ai-assistant/gis-ai-assistant-page.h"
++#include "pages/online-accounts/gis-online-accounts-page.h"
+ #include "pages/parental-controls/gis-parental-controls-page.h"
+ #include "pages/password/gis-password-page.h"
+ #include "pages/summary/gis-summary-page.h"
+@@ -75,6 +76,7 @@ static PageData page_table[] = {
+   PAGE (parental_controls, TRUE),
+   PAGE (parent_password, TRUE),
+ #endif
++  PAGE (online_accounts, FALSE),
+   PAGE (ai_assistant, FALSE),
+   PAGE (summary,  FALSE),
+   { NULL },
+@@ -86,6 +88,7 @@ static PageData page_table[] = {
+  * except for the AI Assistant page, which needs the person's own home for
+  * their sign-in. It shows only these pages. */
+ static const gchar * const existing_user_pages[] = {
++  "online_accounts",
+   "ai_assistant",
+   "summary",
+   NULL
+@@ -334,7 +337,8 @@ main (int argc, char *argv[])
+    * https://gitlab.gnome.org/GNOME/gnome-initial-setup/-/issues/120#note_1019004
+    * https://gitlab.gnome.org/GNOME/gnome-initial-setup/-/issues/12
+    */
+-  if (mode == GIS_DRIVER_MODE_EXISTING_USER && !gis_ai_assistant_page_wanted ()) {
++  if (mode == GIS_DRIVER_MODE_EXISTING_USER && !gis_online_accounts_page_wanted () &&
++      !gis_ai_assistant_page_wanted ()) {
+     g_message ("Skipping gnome-initial-setup for existing user");
+     gis_ensure_stamp_files (driver);
+     exit (EXIT_SUCCESS);
+@@ -371,8 +375,16 @@ gis_ensure_stamp_files (GisDriver *driver)
+       g_clear_error (&error);
+   }
+ 
+-  /* TunaOS: the AI Assistant page is offered once, in existing-user mode */
++  /* TunaOS: these pages are offered once, in existing-user mode */
+   if (gis_driver_get_mode (driver) == GIS_DRIVER_MODE_EXISTING_USER) {
++      g_autofree gchar *accounts_done_file = g_build_filename (g_get_user_config_dir (),
++                                                               GIS_ONLINE_ACCOUNTS_STAMP_FILE, NULL);
++
++      if (!g_file_set_contents (accounts_done_file, "yes", -1, &error)) {
++          g_warning ("Unable to create %s: %s", accounts_done_file, error->message);
++          g_clear_error (&error);
++      }
++
+       g_autofree gchar *ai_done_file = g_build_filename (g_get_user_config_dir (),
+                                                          GIS_AI_ASSISTANT_STAMP_FILE, NULL);
+ 
+diff --git a/gnome-initial-setup/pages/meson.build b/gnome-initial-setup/pages/meson.build
+index da0b9f4..a67ecb6 100644
+--- a/gnome-initial-setup/pages/meson.build
++++ b/gnome-initial-setup/pages/meson.build
+@@ -4,6 +4,7 @@ pages = [
+    'language',
+    'keyboard',
+    'network',
++   'online-accounts',
+    'timezone',
+    'privacy',
+    'password',
+diff --git a/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.c b/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.c
+new file mode 100644
+index 0000000..52608ba
+--- /dev/null
++++ b/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.c
+@@ -0,0 +1,180 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ */
++
++#define PAGE_ID "online_accounts"
++
++#include "config.h"
++#include "online-accounts-resources.h"
++#include "gis-online-accounts-page.h"
++
++#include <glib/gi18n.h>
++#include <gtk/gtk.h>
++#include <errno.h>
++#include <string.h>
++
++#include "gis-page-header.h"
++
++struct _GisOnlineAccountsPage
++{
++  GisPage parent;
++
++  GtkWidget *open_row;
++  GtkWidget *status_label;
++
++  GSubprocess *panel;
++  GCancellable *cancellable;
++};
++
++G_DEFINE_TYPE (GisOnlineAccountsPage, gis_online_accounts_page, GIS_TYPE_PAGE);
++
++gboolean
++gis_online_accounts_page_wanted (void)
++{
++  g_autofree char *control_center = g_find_program_in_path ("gnome-control-center");
++  g_autofree char *stamp = g_build_filename (g_get_user_config_dir (),
++                                             GIS_ONLINE_ACCOUNTS_STAMP_FILE, NULL);
++
++  return control_center != NULL && !g_file_test (stamp, G_FILE_TEST_EXISTS);
++}
++
++static void
++panel_closed_cb (GObject      *source,
++                 GAsyncResult *result,
++                 gpointer      user_data)
++{
++  GisOnlineAccountsPage *page = GIS_ONLINE_ACCOUNTS_PAGE (user_data);
++  g_autoptr(GError) error = NULL;
++
++  g_subprocess_wait_finish (G_SUBPROCESS (source), result, &error);
++  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    return;
++
++  g_clear_object (&page->panel);
++  gtk_widget_set_sensitive (page->open_row, TRUE);
++  gtk_label_set_text (GTK_LABEL (page->status_label),
++                      _("Add or remove accounts any time in Settings."));
++  gis_page_set_complete (GIS_PAGE (page), TRUE);
++}
++
++static void
++open_row_activated_cb (GisOnlineAccountsPage *page)
++{
++  g_autoptr(GError) error = NULL;
++
++  if (page->panel != NULL)
++    return;
++
++  page->panel = g_subprocess_new (G_SUBPROCESS_FLAGS_NONE, &error,
++                                  "gnome-control-center", "online-accounts", NULL);
++  if (page->panel == NULL)
++    {
++      gtk_label_set_text (GTK_LABEL (page->status_label),
++                          _("Online Accounts could not be opened."));
++      g_warning ("Unable to open Online Accounts: %s", error->message);
++      return;
++    }
++
++  gtk_widget_set_sensitive (page->open_row, FALSE);
++  gtk_label_set_text (GTK_LABEL (page->status_label),
++                      _("Add your accounts in Settings, then close it to continue."));
++  g_subprocess_wait_async (page->panel, page->cancellable, panel_closed_cb, page);
++}
++
++static void
++gis_online_accounts_page_constructed (GObject *object)
++{
++  GisOnlineAccountsPage *page = GIS_ONLINE_ACCOUNTS_PAGE (object);
++
++  G_OBJECT_CLASS (gis_online_accounts_page_parent_class)->constructed (object);
++
++  page->cancellable = g_cancellable_new ();
++  gis_page_set_skippable (GIS_PAGE (page), TRUE);
++  gis_page_set_complete (GIS_PAGE (page), FALSE);
++}
++
++static void
++gis_online_accounts_page_dispose (GObject *object)
++{
++  GisOnlineAccountsPage *page = GIS_ONLINE_ACCOUNTS_PAGE (object);
++
++  g_cancellable_cancel (page->cancellable);
++  g_clear_object (&page->cancellable);
++  g_clear_object (&page->panel);
++
++  G_OBJECT_CLASS (gis_online_accounts_page_parent_class)->dispose (object);
++}
++
++static void
++gis_online_accounts_page_locale_changed (GisPage *page)
++{
++  gis_page_set_title (GIS_PAGE (page), _("Online Accounts"));
++}
++
++static void
++gis_online_accounts_page_shown (GisPage *gis_page)
++{
++  GisOnlineAccountsPage *page = GIS_ONLINE_ACCOUNTS_PAGE (gis_page);
++  g_autofree char *stamp = g_build_filename (g_get_user_config_dir (),
++                                             GIS_ONLINE_ACCOUNTS_STAMP_FILE, NULL);
++  g_autoptr(GError) error = NULL;
++
++  if (!gis_get_mock_mode () &&
++      (g_mkdir_with_parents (g_get_user_config_dir (), 0700) != 0 ||
++       !g_file_set_contents (stamp, "yes", -1, &error)))
++    g_warning ("Unable to create %s: %s", stamp,
++               error != NULL ? error->message : g_strerror (errno));
++
++  gtk_widget_grab_focus (page->open_row);
++}
++
++static void
++gis_online_accounts_page_class_init (GisOnlineAccountsPageClass *klass)
++{
++  GisPageClass *page_class = GIS_PAGE_CLASS (klass);
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  gtk_widget_class_set_template_from_resource (GTK_WIDGET_CLASS (klass), "/org/gnome/initial-setup/gis-online-accounts-page.ui");
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisOnlineAccountsPage, open_row);
++  gtk_widget_class_bind_template_child (GTK_WIDGET_CLASS (klass), GisOnlineAccountsPage, status_label);
++  gtk_widget_class_bind_template_callback (GTK_WIDGET_CLASS (klass), open_row_activated_cb);
++
++  page_class->page_id = PAGE_ID;
++  page_class->locale_changed = gis_online_accounts_page_locale_changed;
++  page_class->shown = gis_online_accounts_page_shown;
++  object_class->constructed = gis_online_accounts_page_constructed;
++  object_class->dispose = gis_online_accounts_page_dispose;
++}
++
++static void
++gis_online_accounts_page_init (GisOnlineAccountsPage *page)
++{
++  g_type_ensure (GIS_TYPE_PAGE_HEADER);
++  gtk_widget_init_template (GTK_WIDGET (page));
++}
++
++GisPage *
++gis_prepare_online_accounts_page (GisDriver *driver)
++{
++  if (gis_driver_get_mode (driver) != GIS_DRIVER_MODE_EXISTING_USER ||
++      !gis_online_accounts_page_wanted ())
++    return NULL;
++
++  return g_object_new (GIS_TYPE_ONLINE_ACCOUNTS_PAGE,
++                       "driver", driver,
++                       NULL);
++}
+diff --git a/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.h b/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.h
+new file mode 100644
+index 0000000..793eeb2
+--- /dev/null
++++ b/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.h
+@@ -0,0 +1,35 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include <glib-object.h>
++
++#include "gnome-initial-setup.h"
++
++G_BEGIN_DECLS
++
++#define GIS_ONLINE_ACCOUNTS_STAMP_FILE "gnome-initial-setup-online-accounts-done"
++
++#define GIS_TYPE_ONLINE_ACCOUNTS_PAGE (gis_online_accounts_page_get_type ())
++G_DECLARE_FINAL_TYPE (GisOnlineAccountsPage, gis_online_accounts_page, GIS, ONLINE_ACCOUNTS_PAGE, GisPage);
++
++gboolean gis_online_accounts_page_wanted (void);
++GisPage *gis_prepare_online_accounts_page (GisDriver *driver);
++
++G_END_DECLS
+diff --git a/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.ui b/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.ui
+new file mode 100644
+index 0000000..6fb6438
+--- /dev/null
++++ b/gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.ui
+@@ -0,0 +1,54 @@
++<?xml version="1.0"?>
++<interface>
++  <requires lib="gtk" version="4.0"/>
++  <template class="GisOnlineAccountsPage" parent="GisPage">
++
++    <child>
++      <object class="AdwPreferencesPage">
++
++        <child>
++          <object class="AdwPreferencesGroup">
++            <property name="accessible-role">group</property>
++            <child>
++              <object class="GisPageHeader" id="header">
++                <property name="margin_top">24</property>
++                <property name="title" translatable="yes">Online Accounts</property>
++                <property name="subtitle" translatable="yes">Connect your accounts to see your mail, calendar, files and contacts in your apps. Nothing is added unless you add it.</property>
++                <property name="icon_name">goa-panel-symbolic</property>
++                <property name="show_icon" bind-source="GisOnlineAccountsPage" bind-property="small-screen" bind-flags="invert-boolean|sync-create"/>
++              </object>
++            </child>
++          </object>
++        </child>
++
++        <child>
++          <object class="AdwPreferencesGroup">
++            <child>
++              <object class="AdwButtonRow" id="open_row">
++                <property name="title" translatable="yes">_Add an Account in Settings</property>
++                <property name="use-underline">True</property>
++                <signal name="activated" handler="open_row_activated_cb" object="GisOnlineAccountsPage" swapped="yes"/>
++              </object>
++            </child>
++            <child>
++              <object class="GtkLabel" id="status_label">
++                <property name="margin-top">12</property>
++                <property name="wrap">True</property>
++                <property name="wrap-mode">word-char</property>
++                <property name="xalign">0.0</property>
++                <accessibility>
++                  <property name="label" translatable="yes">Online Accounts status</property>
++                </accessibility>
++                <style>
++                  <class name="caption"/>
++                </style>
++              </object>
++            </child>
++          </object>
++        </child>
++
++      </object>
++    </child>
++
++  </template>
++</interface>
+diff --git a/gnome-initial-setup/pages/online-accounts/meson.build b/gnome-initial-setup/pages/online-accounts/meson.build
+new file mode 100644
+index 0000000..b7c1100
+--- /dev/null
++++ b/gnome-initial-setup/pages/online-accounts/meson.build
+@@ -0,0 +1,10 @@
++sources += gnome.compile_resources(
++    'online-accounts-resources',
++    files('online-accounts.gresource.xml'),
++    c_name: 'online_accounts'
++)
++
++sources += files(
++    'gis-online-accounts-page.c',
++    'gis-online-accounts-page.h'
++)
+diff --git a/gnome-initial-setup/pages/online-accounts/online-accounts.gresource.xml b/gnome-initial-setup/pages/online-accounts/online-accounts.gresource.xml
+new file mode 100644
+index 0000000..6bf3193
+--- /dev/null
++++ b/gnome-initial-setup/pages/online-accounts/online-accounts.gresource.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<gresources>
++  <gresource prefix="/org/gnome/initial-setup">
++    <file preprocess="xml-stripblanks" alias="gis-online-accounts-page.ui">gis-online-accounts-page.ui</file>
++  </gresource>
++</gresources>
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index 90e4fde..520cc8f 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -29,6 +29,8 @@ gnome-initial-setup/pages/language/gis-welcome-widget.c
+ gnome-initial-setup/pages/language/language-chooser.ui
+ gnome-initial-setup/pages/network/gis-network-page.c
+ gnome-initial-setup/pages/network/gis-network-page.ui
++gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.c
++gnome-initial-setup/pages/online-accounts/gis-online-accounts-page.ui
+ gnome-initial-setup/pages/parental-controls/gis-parental-controls-page.c
+ gnome-initial-setup/pages/parental-controls/gis-parental-controls-page.ui
+ gnome-initial-setup/pages/password/gis-password-page.c
+-- 
+2.56.1
+

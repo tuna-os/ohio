@@ -50,7 +50,7 @@ welcome-dialog-last-shown-version='99.0'
 idle-delay=uint32 0
 DCONF
     dconf update "$etc/dconf/db"
-    # Initial Setup's AI Assistant page opens over the desktop at first login
+    # Initial Setup's Online Accounts and AI Assistant pages open over the desktop at first login
     # (patches/gnome-initial-setup/).
     mkdir -p "$etc/systemd/user"
     ln -sf /dev/null "$etc/systemd/user/gnome-initial-setup-first-login.service"

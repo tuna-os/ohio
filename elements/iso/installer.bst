@@ -69,6 +69,7 @@ config:
       install -Dm644 dconf-user "$home/.config/dconf/user"
       echo yes >"$home/.config/gnome-initial-setup-done"
       echo yes >"$home/.config/gnome-initial-setup-ai-assistant-done"
+      echo yes >"$home/.config/gnome-initial-setup-online-accounts-done"
       mkdir -p "$home/.config/systemd/user"
       for unit in oo7-daemon.service oo7-portal.service gnome-keyring-daemon.service \
                   gnome-keyring-daemon.socket dbus-org.freedesktop.secrets.service; do

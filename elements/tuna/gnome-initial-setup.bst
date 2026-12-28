@@ -11,6 +11,10 @@
 #   existing-user mode off for GNOME Shell's tour; the patch keeps that for
 #   every other page. Carried for as long as Ohio offers a default agent.
 #
+# - 0002 adds the Online Accounts page before it, in the same mode: a button
+#   opens `gnome-control-center online-accounts`. GNOME dropped its own
+#   page upstream. Skipping adds no account.
+#
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Initial Setup to a new release, rebase the patches
 # onto it. The build tools are freedesktop-sdk's meson stack in place of
