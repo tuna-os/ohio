@@ -31,6 +31,11 @@
 #   Flatpak; Ohio does not install Tuna Remote. The build runs the patch's test
 #   (see build-commands). Carried until Ohio stops offering Tuna Remote from
 #   Settings, or Tuna Desktop has its own Settings app.
+# - 0006 adds a Speech page to Accessibility (and a Voice row on Seeing)
+#   to pick the Spiel voice, speed and pitch and test it. It writes libspiel's
+#   default voice and Orca's speech keys (tuna/spiel/orca-defaults.bst), so
+#   Orca and other Spiel clients follow. Carried as long as Orca and Spiel
+#   have no settings of their own in GNOME Settings.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto
@@ -85,6 +90,7 @@ depends:
 - gnome-build-meta.bst:sdk/gsettings-desktop-schemas.bst
 - gnome-build-meta.bst:sdk/gtk.bst
 - gnome-build-meta.bst:sdk/libadwaita.bst
+- tuna/spiel/libspiel.bst
 - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/accountsservice.bst
 - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/samba.bst
 - freedesktop-sdk.bst:components/gstreamer.bst

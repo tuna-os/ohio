@@ -1304,5 +1304,16 @@ class DockFavouritesTests(unittest.TestCase):
             self.assertNotIn(absent, favourites)
 
 
+class SpeechDefaultsTests(unittest.TestCase):
+    def test_libpiper_does_not_install_the_unrelocatable_command_line_tool(self) -> None:
+        element = (ROOT / "elements/tuna/spiel/libpiper.bst").read_text()
+        self.assertIn('rm -f "%{install-root}%{libpiper-prefix}/bin/piper_exe"', element)
+
+    def test_orca_defaults_speak_through_spiel_with_espeak(self) -> None:
+        element = (ROOT / "elements/tuna/spiel/orca-defaults.bst").read_text()
+        self.assertIn("speech-server-factory='spiel'", element)
+        self.assertIn("synthesizer='org.espeak.Speech.Provider'", element)
+
+
 if __name__ == "__main__":
     unittest.main()

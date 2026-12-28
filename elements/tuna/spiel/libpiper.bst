@@ -105,6 +105,9 @@ config:
 
   install-commands:
   - DESTDIR="%{install-root}" cmake --install _build
+  # piper_exe has no rpath and a build-tree espeak-ng-data path; the provider links libpiper directly.
+  - rm -f "%{install-root}%{libpiper-prefix}/bin/piper_exe"
+  - rmdir --ignore-fail-on-non-empty "%{install-root}%{libpiper-prefix}/bin"
   # GNUInstallDirs picks lib64 for a prefix outside /usr on a non-Debian
   # system; the provider links and finds libpiper in <prefix>/lib.
   - test -e "%{install-root}%{libpiper-prefix}/lib/libpiper.so"
