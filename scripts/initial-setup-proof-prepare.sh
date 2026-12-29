@@ -8,6 +8,9 @@
 # instead of the greeter. In each deployment's /etc this installs a oneshot
 # unit that waits for gnome-initial-setup and prints OHIO_INITIAL_SETUP_OK to
 # /dev/ttyS0, or OHIO_INITIAL_SETUP_FAIL with a short process list on timeout.
+# Before OK it prints OHIO_INITIAL_SETUP_TEXT_SCALE, the text-scaling-factor
+# that process reads. A second unit turns on Large Text (1.25) before GDM, only
+# on a boot whose SMBIOS serial is ohio-large-text.
 # Only the E2E harness calls this; an installed system never gets it.
 set -euo pipefail
 
@@ -25,7 +28,13 @@ for etc in "${etcs[@]}"; do
     cat > "$etc/ohio-e2e/initial-setup-proof.sh" <<'PROOF'
 #!/usr/bin/bash
 for _ in $(seq 1 300); do
-    if pgrep -f '/gnome-initial-setup( |$)' >/dev/null; then
+    if pid=$(pgrep -o -f '/gnome-initial-setup( |$)'); then
+        # Ask with that process's own user and environment (dconf profile).
+        mapfile -d '' -t penv < "/proc/$pid/environ"
+        scale=$(setpriv --reuid="$(ps -o uid= -p "$pid" | tr -d ' ')" \
+            --regid="$(ps -o gid= -p "$pid" | tr -d ' ')" --clear-groups \
+            env -i "${penv[@]}" gsettings get org.gnome.desktop.interface text-scaling-factor)
+        echo "OHIO_INITIAL_SETUP_TEXT_SCALE=$scale" > /dev/ttyS0
         echo OHIO_INITIAL_SETUP_OK > /dev/ttyS0
         exit 0
     fi
@@ -53,5 +62,35 @@ WantedBy=multi-user.target
 UNIT
     ln -sf /etc/systemd/system/ohio-initial-setup-proof.service \
         "$etc/systemd/system/multi-user.target.wants/ohio-initial-setup-proof.service"
+    cat > "$etc/ohio-e2e/large-text.sh" <<'LARGE'
+#!/usr/bin/bash
+set -euo pipefail
+[[ "$(cat /sys/class/dmi/id/product_serial 2>/dev/null)" == ohio-large-text ]] || exit 0
+# distro is the default profile's database; the gnome-initial-setup profile
+# replaces the one in /usr/share and keeps its defaults.
+mkdir -p /etc/dconf/db/distro.d /etc/dconf/db/ohio-e2e.d /etc/dconf/profile
+for db in distro ohio-e2e; do
+    printf '[org/gnome/desktop/interface]\ntext-scaling-factor=1.25\n' \
+        > "/etc/dconf/db/$db.d/99-ohio-e2e-large-text"
+done
+printf 'user-db:user\nsystem-db:ohio-e2e\nfile-db:/usr/share/gnome-initial-setup/initial-setup-dconf-defaults\n' \
+    > /etc/dconf/profile/gnome-initial-setup
+dconf update
+LARGE
+    chmod 0755 "$etc/ohio-e2e/large-text.sh"
+    cat > "$etc/systemd/system/ohio-initial-setup-large-text.service" <<'UNIT'
+[Unit]
+Description=Ohio E2E: Large Text for GNOME Initial Setup
+Before=gdm.service
+
+[Service]
+Type=oneshot
+ExecStart=/etc/ohio-e2e/large-text.sh
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf /etc/systemd/system/ohio-initial-setup-large-text.service \
+        "$etc/systemd/system/multi-user.target.wants/ohio-initial-setup-large-text.service"
     echo "initial setup proof: unit installed in ${etc#"$ROOT"}"
 done

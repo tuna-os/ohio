@@ -23,6 +23,7 @@ on:
       - 'scripts/plain-install-qemu.sh'
       - 'scripts/gui-install-guest.py'
       - 'scripts/initial-setup-proof-prepare.sh'
+      - 'scripts/initial-setup-walk.sh'
       - 'scripts/tuna-setup-proof-prepare.sh'
       - 'scripts/desktop-proof-prepare.sh'
       - 'scripts/desktop-fastfetch-proof.sh'
@@ -605,29 +606,28 @@ jobs:
           sudo chown -R "$USER:$(id -gn)" output/
           sudo rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/just"
 
-      - name: Install without a user and wait for Initial Setup
+      - name: Install without a user and screenshot every Initial Setup page
         run: |
-          INITIAL_SETUP_PROOF=1 INITIAL_SETUP_PROOF_OUT=/tmp/initial-setup.ppm \
+          INITIAL_SETUP_PROOF=1 INITIAL_SETUP_PROOF_OUT=output/initial-setup \
             just output_dir=output plain-test-qemu "$TARGET" stable
 
-      - name: Screenshot to the step summary
+      - name: List screenshots in the step summary
         if: always()
         run: |
-          sudo chmod a+r /tmp/initial-setup.ppm 2>/dev/null || true
-          [[ -f /tmp/initial-setup.ppm ]] || exit 0
-          convert /tmp/initial-setup.ppm output/initial-setup.png
           {
-            echo "## Initial Setup proof"
+            echo "## Initial Setup proof (1280x800)"
             echo ""
-            echo "Marker: $(sudo grep -aoE 'OHIO_INITIAL_SETUP_(OK|FAIL)' /tmp/ohio-qemu-plain-installed-serial.log | head -n1)"
+            echo "Screenshots in the initial-setup-proof artifact:"
+            echo ""
+            find output/initial-setup -name '*.png' -printf '- %f\n' 2>/dev/null | sort
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload screenshot
+      - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: initial-setup-proof
-          path: output/initial-setup.png
+          path: output/initial-setup/*.png
           if-no-files-found: ignore
           retention-days: 14
 
@@ -642,6 +642,7 @@ jobs:
           name: initial-setup-proof-serial-logs
           path: |
             /tmp/ohio-qemu-plain-live-serial.log
+            /tmp/ohio-qemu-plain-installed-serial-default.log
             /tmp/ohio-qemu-plain-installed-serial.log
           if-no-files-found: ignore
           retention-days: 14

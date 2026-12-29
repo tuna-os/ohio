@@ -1,0 +1,192 @@
+"""initial-setup-walk.sh, the Large Text unit, and their CI wiring.
+
+The stubbed QEMU monitor (socat) keeps a fake Initial Setup: screendump writes
+a PPM header followed by the page title and what was typed, sendkey acts on it.
+The stubbed convert passes that text through and the stubbed tesseract prints
+it, so no image tool or VM is needed.
+"""
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+WALK = SCRIPTS / "initial-setup-walk.sh"
+PREPARE = SCRIPTS / "initial-setup-proof-prepare.sh"
+
+MONITOR = r'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+
+fake = pathlib.Path(os.environ["FAKE"])
+state = json.loads((fake / "state.json").read_text())
+pages = state["pages"]
+for line in sys.stdin.read().splitlines():
+    command, arg = line.split(" ", 1)
+    title = pages[state["page"]]
+    if command == "screendump":
+        clock = state.setdefault("clock", 0)
+        state["clock"] = clock + 1
+        # The first line is the top bar: its clock changes all the time.
+        pathlib.Path(arg).write_text(
+            f"P6\n{os.environ.get('FAKE_SIZE', '1280 800')}\n255\nclock {clock}\n"
+            f"Previous {title} Next\n{state['focus']} {state['typed']}\n")
+        continue
+    with (fake / "keys.log").open("a") as log:
+        log.write(f"{title}: {arg}\n")
+    if title == os.environ.get("FAKE_STUCK"):
+        state["focus"] += int(os.environ.get("FAKE_REDRAWS", "0"))
+        continue
+    leave = "alt-s" if title == "Network" else "alt-n"
+    valid = title != "Password" or state["typed"].count("|") == 1 and len(set(state["typed"].split("|"))) == 1
+    if arg == leave and valid and state["page"] + 1 < len(pages):
+        state.update(page=state["page"] + 1, typed="", focus=0)
+    elif arg == "alt-c" and title == "Password":
+        state["focus"] = 1
+        state["typed"] += "|"
+    elif len(arg) == 1:
+        state["typed"] += arg
+(fake / "state.json").write_text(json.dumps(state))
+'''
+
+STUBS = {
+    "socat": MONITOR,
+    "sleep": "#!/usr/bin/bash\nexit 0\n",
+    # "rgb:-" is the screen below the top bar, "png:-" the header for OCR.
+    "convert": r'''#!/usr/bin/bash
+case "${!#}" in
+    rgb:-) tail -n +5 "$1" ;;
+    png:-) sed -n 5p "$1" ;;
+    *) cp "$1" "${!#}" ;;
+esac
+''',
+    "tesseract": "#!/usr/bin/bash\ncat\n",
+}
+
+PAGES = ["Welcome", "Typing", "Network", "Privacy", "Time Zone", "About You", "Password", "Setup Complete"]
+
+
+class InitialSetupWalk(unittest.TestCase):
+    def walk(self, pages=PAGES, **env):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fake = pathlib.Path(tmp.name)
+        bindir = fake / "bin"
+        bindir.mkdir()
+        for name, body in STUBS.items():
+            path = bindir / name
+            path.write_text(body)
+            path.chmod(0o755)
+        (fake / "monitor.sock").touch()
+        (fake / "state.json").write_text(
+            '{"pages": %s, "page": 0, "typed": "", "focus": 0}' % str(pages).replace("'", '"'))
+        result = subprocess.run(
+            ["bash", str(WALK), str(fake / "monitor.sock"), str(fake / "out"), "default"],
+            env=dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE=str(fake), **env),
+            capture_output=True, text=True, check=False, timeout=60)
+        keys = (fake / "keys.log").read_text().splitlines() if (fake / "keys.log").exists() else []
+        shots = sorted(p.name for p in (fake / "out").glob("*.png"))
+        return result, keys, shots
+
+    def test_screenshots_every_page(self):
+        result, keys, shots = self.walk()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(shots, [
+            "default-01-welcome.png", "default-02-typing.png", "default-03-network.png",
+            "default-04-privacy.png", "default-05-time-zone.png",
+            "default-06-about-you-filled.png", "default-06-about-you.png",
+            "default-07-password-filled.png", "default-07-password.png",
+            "default-08-setup-complete.png",
+        ])
+        self.assertIn("Network: alt-s", keys)
+        self.assertIn("Password: alt-c", keys)
+        self.assertNotIn("Password: alt-p", keys)  # also _Previous
+        self.assertFalse([k for k in keys if k.startswith("Setup Complete:")])
+
+    def test_stuck_page_fails(self):
+        result, _, shots = self.walk(FAKE_STUCK="Privacy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("alt-n on the privacy page did not change the screen", result.stderr)
+        self.assertIn("default-failure.png", shots)
+
+    def test_redraw_without_leaving_the_page_fails(self):
+        result, _, _ = self.walk(FAKE_STUCK="Privacy", FAKE_REDRAWS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("alt-n did not leave the privacy page", result.stderr)
+
+    def test_ignored_typing_fails(self):
+        result, _, _ = self.walk(FAKE_STUCK="About You")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not change the screen", result.stderr)
+
+    def test_wrong_screen_size_fails(self):
+        result, _, _ = self.walk(FAKE_SIZE="1024 768")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not 1280x800", result.stderr)
+
+    def test_unknown_page_fails(self):
+        result, _, _ = self.walk(pages=["Something Else"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no known page title", result.stderr)
+
+
+class LargeTextUnit(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.record = pathlib.Path(tmp.name)
+        bindir = self.record / "bin"
+        bindir.mkdir()
+        stubs = {
+            "mount": 'mkdir -p "$2/state/deploy/test/etc"\n',
+            "umount": 'mv "$1/state" "$RECORD/state"\n',
+            "dconf": 'echo "$*" >> "$RECORD/dconf.log"\n',
+        }
+        for name, body in stubs.items():
+            (bindir / name).write_text("#!/usr/bin/bash\n" + body)
+            (bindir / name).chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", RECORD=str(self.record))
+        subprocess.run(["bash", str(PREPARE), "/dev/fake"], env=self.env, check=True,
+                       capture_output=True, timeout=60)
+        self.etc = self.record / "state/deploy/test/etc"
+
+    def run_unit(self, serial):
+        (self.record / "serial").write_text(serial + "\n")
+        script = (self.etc / "ohio-e2e/large-text.sh").read_text()
+        script = script.replace("/sys/class/dmi/id/product_serial", str(self.record / "serial"))
+        script = script.replace("/etc/dconf", str(self.record / "dconf"))
+        subprocess.run(["bash", "-c", script], env=self.env, check=True, timeout=60)
+
+    def test_unit_runs_before_gdm(self):
+        wants = self.etc / "systemd/system/multi-user.target.wants/ohio-initial-setup-large-text.service"
+        self.assertTrue(wants.is_symlink())
+        unit = (self.etc / "systemd/system/ohio-initial-setup-large-text.service").read_text()
+        self.assertIn("Before=gdm.service", unit)
+
+    def test_normal_boot_keeps_default_text(self):
+        self.run_unit("")
+        self.assertFalse((self.record / "dconf").exists())
+
+    def test_marked_boot_sets_large_text(self):
+        self.run_unit("ohio-large-text")
+        for db in ("distro", "ohio-e2e"):
+            keyfile = self.record / f"dconf/db/{db}.d/99-ohio-e2e-large-text"
+            self.assertIn("text-scaling-factor=1.25", keyfile.read_text())
+        self.assertIn("system-db:ohio-e2e", (self.record / "dconf/profile/gnome-initial-setup").read_text())
+        self.assertEqual((self.record / "dconf.log").read_text(), "update\n")
+
+
+class Wiring(unittest.TestCase):
+    def test_harness_walks_both_sizes_and_uploads_them(self):
+        harness = (ROOT / "iso.justfile").read_text()
+        self.assertIn("./scripts/initial-setup-walk.sh", harness)
+        self.assertIn("-smbios type=1,serial=ohio-large-text", harness)
+        self.assertIn("${OHIO_INSTALLED_QEMU_ARGS:-}", harness)
+        workflow = (ROOT / ".github/workflows/test-plain-install.yml").read_text()
+        self.assertIn("'scripts/initial-setup-walk.sh'", workflow)
+        self.assertIn("path: output/initial-setup/*.png", workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()
