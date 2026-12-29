@@ -20,7 +20,7 @@ kargs=(--karg splash --karg quiet --karg systemd.firstboot=no)
 rm -f "$out"
 truncate -s "$size" "$out"
 podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-    -v /var/lib/containers:/var/lib/containers -v /dev:/dev \
+    -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v /run/udev:/run/udev \
     -v "$(dirname "$out"):/data" "$image" \
     bootc install to-disk --via-loopback "/data/${out##*/}" --wipe --generic-image \
     --filesystem btrfs --composefs-backend --bootloader systemd "${kargs[@]}"
