@@ -1,0 +1,43 @@
+Upstream-Status: Inappropriate [Ohio specific]
+
+02-bluefin-keybindings binds Ctrl+Alt+BackSpace (custom3) and
+Super+Shift+Return (custom5) to /home/linuxbrew/.linuxbrew/bin/goose-desktop,
+and zz0-bluefin-modifications.gschema.override includes both paths in
+custom-keybindings. Ohio does not ship goose-desktop (it uses its own
+opt-in open-agent binding in files/dconf/15-tuna-agents), so drop both
+entries and remove them from custom-keybindings (tuna-os/ohio#462).
+Exit: drop if common stops shipping goose-desktop keybindings.
+
+--- a/system_files/bluefin/etc/dconf/db/distro.d/02-bluefin-keybindings
++++ b/system_files/bluefin/etc/dconf/db/distro.d/02-bluefin-keybindings
+@@ -16,21 +16,11 @@ binding='<Control><Shift>Escape'
+ command="flatpak run io.missioncenter.MissionCenter"
+ name='mission-center'
+ 
+-[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3]
+-binding='<Control><Alt>BackSpace'
+-command='/home/linuxbrew/.linuxbrew/bin/goose-desktop'
+-name='Launch Goose'
+-
+ [org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom4]
+ binding='<Super>e'
+ command='nautilus --new-window'
+ name='New File Manager Window'
+ 
+-[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom5]
+-binding='<Super><Shift>Return'
+-command='/home/linuxbrew/.linuxbrew/bin/goose-desktop'
+-name='Launch Goose'
+-
+ # Emoji picker shortcuts for it.mijorus.smile were removed: Smile is no longer in
+ # system-flatpaks.Brewfile, so the bindings were no-ops on a default install and
+ # <Super>period shadowed GNOME's built-in emoji insertion shortcut. Users who install
+--- a/system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override
++++ b/system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override
+@@ -103,5 +103,5 @@ folder-children=['Games', 'GamingUtilities', 'Utilities', 'Containers', 'Wine',
+ 
+ # Modifying shortcut actions for custom0, custom1, custom2, etc. are recognized as relocatable schemas
+ [org.gnome.settings-daemon.plugins.media-keys]
+-custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom4/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom5/']
++custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom4/']
+ home=['']
