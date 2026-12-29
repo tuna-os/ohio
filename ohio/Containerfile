@@ -82,6 +82,8 @@ RUN apt-get update && \
 # tuna-os remote is not used. This is the same artifact and method as
 # tuna-os/tunaos installer-medium/frontends/*/pin.env. Bump the digest on
 # purpose, with `skopeo inspect docker://ghcr.io/tuna-os/bootc-installer:gnome-x86_64`.
+# While src/etc/bootc-installer/recipe.json exists, re-check its steps against
+# the bumped bundle's /app/share/bootc-installer/recipe.json.
 FROM debian:sid@sha256:46e441d513e81eb6c04119061b4abe68a5bae6fa55fd42bf39147e7d2a548bf5 AS installer-flatpak
 ARG INSTALLER_OCI_REPO=ghcr.io/tuna-os/bootc-installer
 ARG INSTALLER_OCI_DIGEST=sha256:bab1ff5922b31021e2c363d63680b3da4f1e2b921bc16fc1193fddea16f7f45c
