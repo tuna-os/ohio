@@ -76,9 +76,21 @@ class LiveIsoInvariants(unittest.TestCase):
         images = json.loads(text(SRC / "etc/bootc-installer/images.json"))
         self.assertEqual(images["default_image"], "ghcr.io/tuna-os/ohio:testing")
         self.assertEqual(images["images"][0]["imgref"], images["default_image"])
+        self.assertEqual(images["images"][0]["filesystem"], "btrfs")
+        self.assertEqual(images["images"][0]["bootloader"], "systemd")
         self.assertTrue(images["images"][0]["composefs"])
+        self.assertEqual(images["images"][0]["flatpak_var_path"], "state/os/default/var")
         branding = json.loads(text(SRC / "etc/bootc-installer/branding.json"))
         self.assertEqual(branding["id"], "ohio")
+        recipe = json.loads(text(SRC / "etc/bootc-installer/recipe.json"))
+        self.assertEqual(recipe["imgref"], images["default_image"])
+        for step in ("welcome", "language", "keyboard", "timezone", "disk", "encryption", "user"):
+            self.assertIn(step, recipe["steps"])
+        configure = text(SRC / "configure-live.sh")
+        self.assertIn("/etc/bootc-installer/recipe.json", configure)
+        embed = text(ROOT / "scripts/embed-oci-payload.sh")
+        self.assertIn('.imgref = $image', embed)
+        self.assertIn('.default_image = $image | .images[0].imgref = $image', embed)
 
     def test_shared_polkit_action_and_fisherman_path(self):
         body = text(SRC / "configure-live.sh")

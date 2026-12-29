@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""Drive the autostarted org.bootcinstaller.Installer GUI over AT-SPI.
+
+Runs inside the live QEMU guest as liveuser over SSH. Verifies the installer
+picks Ohio's catalog configuration (btrfs, not XFS, with the embedded Ohio
+image), drives a plain install with the requested user account, and waits for
+the Done page ("Finished!") without clicking Reboot Now so the caller can patch
+serial console args and prepare desktop proofs before shutting down.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from typing import Callable
+
+
+INSTALLER_UNIT = "ohio-live-installer.service"
+APP_NAME_TOKENS = ("bootcinstaller", "bootc-installer", "bootc installer")
+
+
+def ensure_session_env() -> None:
+    uid = os.getuid()
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    os.environ.setdefault(
+        "DBUS_SESSION_BUS_ADDRESS",
+        f"unix:path={os.environ['XDG_RUNTIME_DIR']}/bus",
+    )
+
+
+def _run_user(args: list[str], *, check: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(args, capture_output=True, text=True, check=check)
+
+
+def enable_accessibility() -> None:
+    _run_user(
+        ["gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"]
+    )
+    _run_user(
+        [
+            "gdbus",
+            "call",
+            "--session",
+            "--dest",
+            "org.a11y.Bus",
+            "--object-path",
+            "/org/a11y/bus",
+            "--method",
+            "org.freedesktop.DBus.Properties.Set",
+            "org.a11y.Status",
+            "IsEnabled",
+            "<true>",
+        ]
+    )
+
+
+def wait_for_unit_active(unit: str, timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        res = _run_user(["systemctl", "--user", "is-active", unit])
+        if res.stdout.strip() == "active":
+            return
+        time.sleep(1.0)
+    status = _run_user(["systemctl", "--user", "status", "--no-pager", unit])
+    raise RuntimeError(f"{unit} did not become active within {timeout}s:\n{status.stdout}{status.stderr}")
+
+
+def find_installer_window(atspi):
+    desktop = atspi.get_desktop(0)
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app is None:
+            continue
+        app_name = (app.get_name() or "").lower()
+        if not any(tok in app_name for tok in APP_NAME_TOKENS):
+            continue
+        for j in range(app.get_child_count()):
+            child = app.get_child_at_index(j)
+            if child is None:
+                continue
+            role = child.get_role()
+            if role in (atspi.Role.FRAME, atspi.Role.WINDOW, atspi.Role.DIALOG):
+                return child
+    return None
+
+
+def connect_installer_window(atspi, timeout: float = 60.0):
+    wait_for_unit_active(INSTALLER_UNIT, timeout=min(timeout, 60.0))
+    # Dismiss any first-login helper so screenshots show the installer clearly.
+    _run_user(["systemctl", "--user", "stop", "tuna-initial-setup.service"])
+    enable_accessibility()
+
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        win = find_installer_window(atspi)
+        if win is not None:
+            return win
+        time.sleep(1.0)
+
+    print("[gui-install] Restarting ohio-live-installer.service with GTK_A11Y=atspi...", flush=True)
+    _run_user(["systemctl", "--user", "set-environment", "GTK_A11Y=atspi"])
+    _run_user(["systemctl", "--user", "restart", INSTALLER_UNIT], check=True)
+    wait_for_unit_active(INSTALLER_UNIT, timeout=30.0)
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        win = find_installer_window(atspi)
+        if win is not None:
+            return win
+        time.sleep(1.0)
+    raise RuntimeError("org.bootcinstaller.Installer window never appeared on AT-SPI")
+
+
+def _window_bounds(win, atspi) -> tuple[int, int]:
+    comp = win.get_component_iface()
+    if comp is not None:
+        ext = comp.get_extents(atspi.CoordType.WINDOW)
+        if ext.width > 0 and ext.height > 0:
+            return ext.width, ext.height
+    return 900, 680
+
+
+def is_showing(node, atspi, win_w: int, *, require_showing: bool = True) -> bool:
+    states = node.get_state_set()
+    if not states.contains(atspi.StateType.VISIBLE):
+        return False
+    if require_showing and not states.contains(atspi.StateType.SHOWING):
+        return False
+    comp = node.get_component_iface()
+    if comp is not None:
+        ext = comp.get_extents(atspi.CoordType.WINDOW)
+        if ext.width <= 0 or ext.height <= 0:
+            return False
+        if ext.x + ext.width <= 0 or ext.x >= win_w:
+            return False
+    return True
+
+
+def is_sensitive(node, atspi) -> bool:
+    return node.get_state_set().contains(atspi.StateType.SENSITIVE)
+
+
+def is_checked(node, atspi) -> bool:
+    states = node.get_state_set()
+    return states.contains(atspi.StateType.CHECKED) or states.contains(atspi.StateType.ACTIVE)
+
+
+def node_own_text(node) -> str:
+    parts = []
+    name = (node.get_name() or "").strip()
+    if name:
+        parts.append(name)
+    desc = (node.get_description() or "").strip()
+    if desc:
+        parts.append(desc)
+    text_iface = node.get_text_iface()
+    if text_iface is not None:
+        try:
+            count = text_iface.get_character_count()
+            if count > 0:
+                val = (text_iface.get_text(0, count) or "").strip()
+                if val:
+                    parts.append(val)
+        except Exception:
+            pass
+    return " ".join(parts)
+
+
+def iter_showing(root, atspi, win_w: int, *, require_showing: bool = True):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        if node is not root and not is_showing(node, atspi, win_w, require_showing=require_showing):
+            continue
+        yield node
+        count = node.get_child_count()
+        for idx in range(count - 1, -1, -1):
+            stack.append(node.get_child_at_index(idx))
+
+
+def collect_texts(root, atspi, win_w: int) -> list[str]:
+    texts = []
+    for node in iter_showing(root, atspi, win_w):
+        txt = node_own_text(node)
+        if txt:
+            texts.append(txt)
+    return texts
+
+
+def subtree_text(node) -> str:
+    parts = []
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        txt = node_own_text(cur)
+        if txt:
+            parts.append(txt)
+        for idx in range(cur.get_child_count() - 1, -1, -1):
+            stack.append(cur.get_child_at_index(idx))
+    return " ".join(parts)
+
+
+def activate(node) -> bool:
+    action = node.get_action_iface()
+    if action is None or action.get_n_actions() <= 0:
+        return False
+    preferred = ("click", "activate", "press")
+    for want in preferred:
+        for i in range(action.get_n_actions()):
+            if (action.get_action_name(i) or "").lower() == want:
+                return bool(action.do_action(i))
+    return bool(action.do_action(0))
+
+
+def find_editable(node):
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        ed = cur.get_editable_text_iface()
+        if ed is not None:
+            return ed
+        for idx in range(cur.get_child_count() - 1, -1, -1):
+            stack.append(cur.get_child_at_index(idx))
+    return None
+
+
+def set_entry_text(node, value: str) -> bool:
+    ed = find_editable(node)
+    if ed is None:
+        return False
+    return bool(ed.set_text_contents(value))
+
+
+def find_button(root, atspi, win_w: int, label: str, *, require_sensitive: bool = False):
+    want = label.lower()
+    for node in iter_showing(root, atspi, win_w):
+        if node.get_role() != atspi.Role.PUSH_BUTTON:
+            continue
+        name = (node.get_name() or "").strip().lower()
+        if name == want:
+            if not require_sensitive or is_sensitive(node, atspi):
+                return node
+    return None
+
+
+def find_entry_by_title(root, atspi, win_w: int, title: str):
+    want = title.lower()
+    for node in iter_showing(root, atspi, win_w):
+        name = (node.get_name() or "").strip().lower()
+        if name == want and find_editable(node) is not None:
+            return node
+    return None
+
+
+def find_choice_row(root, atspi, win_w: int, preferred_tokens: tuple[str, ...]):
+    radios = []
+    # List rows scrolled below a GtkScrolledWindow viewport keep VISIBLE and
+    # horizontal page bounds (0 <= x < win_w) even when SHOWING is unset.
+    for node in iter_showing(root, atspi, win_w, require_showing=False):
+        if node.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX, atspi.Role.LIST_ITEM):
+            if node.get_action_iface() is not None:
+                radios.append((node, subtree_text(node).lower()))
+    for token in preferred_tokens:
+        for node, txt in radios:
+            if token.lower() in txt:
+                return node
+    for node, _ in radios:
+        if node.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
+            return node
+    return radios[0][0] if radios else None
+
+
+def find_encryption_switch(root, atspi, win_w: int):
+    for node in iter_showing(root, atspi, win_w):
+        if "encrypt this disk" in node_own_text(node).lower():
+            stack = [node]
+            while stack:
+                cur = stack.pop()
+                if cur is None:
+                    continue
+                if cur.get_role() in (atspi.Role.SWITCH, atspi.Role.CHECK_BOX, atspi.Role.TOGGLE_BUTTON):
+                    return cur
+                for idx in range(cur.get_child_count() - 1, -1, -1):
+                    stack.append(cur.get_child_at_index(idx))
+            return node
+    for node in iter_showing(root, atspi, win_w):
+        if node.get_role() == atspi.Role.SWITCH:
+            return node
+    return None
+
+
+def verify_confirm_summary(summary_text: str, expected_image: str) -> None:
+    lower = summary_text.lower()
+    if "xfs" in lower:
+        raise RuntimeError(
+            f"Confirm page still offers XFS instead of Btrfs (catalog mismatch): {summary_text}"
+        )
+    if "btrfs" not in lower:
+        raise RuntimeError(
+            f"Confirm page does not show Btrfs filesystem: {summary_text}"
+        )
+    # Branding/image row displays either "Ohio" or the image ref slug.
+    expected_slug = expected_image.rsplit("/", 1)[-1].split(":", 1)[0].split("@", 1)[0].lower()
+    if "ohio" not in lower and (not expected_slug or expected_slug not in lower):
+        raise RuntimeError(
+            f"Confirm page does not show Ohio image ({expected_image}): {summary_text}"
+        )
+
+
+def drive_wizard(
+    *,
+    get_window: Callable[[], object],
+    atspi,
+    fullname: str,
+    username: str,
+    password: str,
+    expected_image: str,
+    poll_interval: float = 0.5,
+    timeout: float = 1800.0,
+) -> dict:
+    deadline = time.monotonic() + timeout
+    last_stage = ""
+    user_filled = False
+    confirmed = False
+
+    def log_stage(stage: str) -> None:
+        nonlocal last_stage
+        if stage != last_stage:
+            print(f"[gui-install] Stage: {stage}", flush=True)
+            last_stage = stage
+
+    while time.monotonic() < deadline:
+        win = get_window()
+        if win is None:
+            time.sleep(poll_interval)
+            continue
+        win_w, _ = _window_bounds(win, atspi)
+        texts = collect_texts(win, atspi, win_w)
+        joined = "\n".join(texts)
+        lower = joined.lower()
+
+        if "installation failed" in lower or find_button(win, atspi, win_w, "Try Again") is not None:
+            raise RuntimeError(f"GUI installer reported installation failed:\n{joined}")
+
+        if "finished!" in lower or find_button(win, atspi, win_w, "Reboot Now") is not None:
+            log_stage("done")
+            return {"finished": True, "summary": joined}
+
+        # Confirm page
+        if "confirm installation" in lower:
+            log_stage("confirm")
+            if not confirmed:
+                verify_confirm_summary(joined, expected_image)
+                btn_install = find_button(win, atspi, win_w, "Install", require_sensitive=True)
+                if btn_install is not None:
+                    print("[gui-install] Confirm summary verified (Btrfs + Ohio); clicking Install...", flush=True)
+                    if activate(btn_install):
+                        confirmed = True
+            time.sleep(poll_interval)
+            continue
+
+        # Progress page (Cancel button visible)
+        if find_button(win, atspi, win_w, "Cancel") is not None and "confirm changes" not in lower:
+            log_stage("installing")
+            time.sleep(poll_interval)
+            continue
+
+        # Disk confirm modal (if disk page was shown)
+        if "confirm changes" in lower:
+            log_stage("disk-confirm-modal")
+            btn_apply = find_button(win, atspi, win_w, "Confirm Changes", require_sensitive=True)
+            if btn_apply is not None:
+                activate(btn_apply)
+            time.sleep(poll_interval)
+            continue
+
+        # Disk page (only shown if != 1 eligible disk)
+        if "install location" in lower:
+            log_stage("disk")
+            if "no disks detected" in lower:
+                raise RuntimeError(f"GUI installer detected no eligible disk:\n{joined}")
+            disk_row = find_choice_row(win, atspi, win_w, ("/dev/vda", "vda"))
+            if disk_row is not None and not is_checked(disk_row, atspi):
+                activate(disk_row)
+            btn_auto = find_button(win, atspi, win_w, "Use Entire Disk", require_sensitive=True)
+            if btn_auto is not None:
+                activate(btn_auto)
+            time.sleep(poll_interval)
+            continue
+
+        # Create User page
+        if "create user" in lower:
+            log_stage("user")
+            if not user_filled:
+                name_e = find_entry_by_title(win, atspi, win_w, "Name")
+                user_e = find_entry_by_title(win, atspi, win_w, "Username")
+                pw_e = find_entry_by_title(win, atspi, win_w, "Password")
+                pw2_e = find_entry_by_title(win, atspi, win_w, "Confirm Password")
+                if all(e is not None for e in (name_e, user_e, pw_e, pw2_e)):
+                    set_entry_text(name_e, fullname)
+                    set_entry_text(user_e, username)
+                    set_entry_text(pw_e, password)
+                    set_entry_text(pw2_e, password)
+                    user_filled = True
+                    print(f"[gui-install] Filled user account '{username}'", flush=True)
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+            if btn_next is not None:
+                activate(btn_next)
+            time.sleep(poll_interval)
+            continue
+
+        # Disk Encryption page
+        if "disk encryption" in lower:
+            log_stage("encryption")
+            sw = find_encryption_switch(win, atspi, win_w)
+            if sw is not None and is_checked(sw, atspi):
+                print("[gui-install] Disabling disk encryption for plain install...", flush=True)
+                activate(sw)
+                time.sleep(poll_interval)
+                continue
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+            if btn_next is not None:
+                activate(btn_next)
+            time.sleep(poll_interval)
+            continue
+
+        # QR Companion page
+        btn_skip = find_button(win, atspi, win_w, "Skip", require_sensitive=True)
+        if btn_skip is not None:
+            log_stage("qr-companion")
+            activate(btn_skip)
+            time.sleep(poll_interval)
+            continue
+
+        # Language / Keyboard / Timezone pages
+        if "select your language" in lower or "search languages" in lower:
+            log_stage("language")
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+            if btn_next is None:
+                choice = find_choice_row(win, atspi, win_w, ("en_us.utf-8", "english (united states)", "english"))
+                if choice is not None:
+                    activate(choice)
+            else:
+                activate(btn_next)
+            time.sleep(poll_interval)
+            continue
+
+        if "keyboard layout" in lower or "search keyboard layouts" in lower:
+            log_stage("keyboard")
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+            if btn_next is None:
+                choice = find_choice_row(win, atspi, win_w, ("english (us)", "us"))
+                if choice is not None:
+                    activate(choice)
+            else:
+                activate(btn_next)
+            time.sleep(poll_interval)
+            continue
+
+        if "date & time" in lower or "search timezones" in lower:
+            log_stage("timezone")
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+            if btn_next is not None:
+                activate(btn_next)
+            time.sleep(poll_interval)
+            continue
+
+        # Welcome page
+        for node in iter_showing(win, atspi, win_w):
+            if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
+                txt = subtree_text(node).strip().lower()
+                if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
+                    if node.get_action_iface() is not None:
+                        log_stage("welcome")
+                        activate(node)
+                        break
+
+        # Generic header Next fallback
+        btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+        if btn_next is not None:
+            activate(btn_next)
+
+        time.sleep(poll_interval)
+
+    raise TimeoutError(f"GUI installation did not finish within {timeout:.0f}s (last stage: {last_stage})")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fullname", default="Ohio Test")
+    parser.add_argument("--username", default="ohiotest")
+    parser.add_argument("--password", default="ohiotest")
+    parser.add_argument("--expected-image", default="ghcr.io/tuna-os/ohio:testing")
+    parser.add_argument("--timeout", type=float, default=1800.0)
+    args = parser.parse_args()
+
+    ensure_session_env()
+    import gi
+
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+
+    Atspi.init()
+    connect_installer_window(Atspi, timeout=60.0)
+    outcome = drive_wizard(
+        get_window=lambda: find_installer_window(Atspi),
+        atspi=Atspi,
+        fullname=args.fullname,
+        username=args.username,
+        password=args.password,
+        expected_image=args.expected_image,
+        timeout=args.timeout,
+    )
+    print(f"[gui-install] Completed: finished={outcome['finished']}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,410 @@
+"""Offline tests for the GUI-driven plain install gate (issue #471).
+
+Exercises scripts/gui-install-guest.py's wizard state machine against fake
+AT-SPI accessible trees (no QEMU, KVM, display server, or Flatpak needed) and
+verifies the CI wiring in test-plain-install.yml and promote-stable.yml.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+def load_gui_driver():
+    spec = importlib.util.spec_from_file_location(
+        "gui_install_guest", ROOT / "scripts" / "gui-install-guest.py"
+    )
+    if spec is None or spec.loader is None:
+        raise AssertionError("Cannot load scripts/gui-install-guest.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gui_install_guest"] = module
+    writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes
+    return module
+
+
+class FakeStates:
+    def __init__(self, *states: str):
+        self._states = set(states)
+
+    def contains(self, state: str) -> bool:
+        return state in self._states
+
+
+class FakeExtents:
+    def __init__(self, x: int = 0, y: int = 0, width: int = 100, height: int = 30):
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+
+
+class FakeComponent:
+    def __init__(self, extents: FakeExtents, on_focus=None):
+        self._extents = extents
+        self._on_focus = on_focus
+
+    def get_extents(self, _coord_type) -> FakeExtents:
+        return self._extents
+
+    def grab_focus(self) -> bool:
+        if self._on_focus:
+            self._on_focus()
+        return True
+
+
+class FakeAction:
+    def __init__(self, name: str, callback):
+        self._name = name
+        self._callback = callback
+
+    def get_n_actions(self) -> int:
+        return 1
+
+    def get_action_name(self, index: int) -> str:
+        return self._name if index == 0 else ""
+
+    def do_action(self, index: int) -> bool:
+        if index != 0:
+            return False
+        self._callback()
+        return True
+
+
+class FakeEditable:
+    def __init__(self, node: "FakeNode"):
+        self._node = node
+
+    def set_text_contents(self, text: str) -> bool:
+        self._node.text_value = text
+        if self._node.on_text:
+            self._node.on_text(text)
+        return True
+
+
+class FakeText:
+    def __init__(self, node: "FakeNode"):
+        self._node = node
+
+    def get_character_count(self) -> int:
+        return len(self._node.text_value)
+
+    def get_text(self, start: int, end: int) -> str:
+        return self._node.text_value[start:] if end < 0 else self._node.text_value[start:end]
+
+
+class FakeNode:
+    def __init__(
+        self,
+        name: str = "",
+        role: str = "panel",
+        *,
+        description: str = "",
+        states: tuple[str, ...] = ("visible", "showing", "enabled", "sensitive"),
+        extents: FakeExtents | None = None,
+        children: list["FakeNode"] | None = None,
+        on_activate=None,
+        on_text=None,
+        text_value: str = "",
+        editable: bool = False,
+        has_text: bool = False,
+    ):
+        self._name = name
+        self._role = role
+        self._description = description
+        self.states = set(states)
+        self._extents = extents or FakeExtents()
+        self.children = list(children or [])
+        self.on_activate = on_activate
+        self.on_text = on_text
+        self.text_value = text_value
+        self._editable = editable
+        self._has_text = has_text or editable
+
+    def get_name(self) -> str:
+        return self._name
+
+    def get_description(self) -> str:
+        return self._description
+
+    def get_role(self) -> str:
+        return self._role
+
+    def get_state_set(self) -> FakeStates:
+        return FakeStates(*self.states)
+
+    def get_child_count(self) -> int:
+        return len(self.children)
+
+    def get_child_at_index(self, idx: int) -> "FakeNode":
+        return self.children[idx]
+
+    def get_component_iface(self):
+        return FakeComponent(self._extents)
+
+    def get_action_iface(self):
+        return FakeAction("click", self.on_activate) if self.on_activate else None
+
+    def get_editable_text_iface(self):
+        return FakeEditable(self) if self._editable else None
+
+    def get_text_iface(self):
+        return FakeText(self) if self._has_text else None
+
+
+class FakeAtspi:
+    class StateType:
+        VISIBLE = "visible"
+        SHOWING = "showing"
+        SENSITIVE = "sensitive"
+        CHECKED = "checked"
+        ACTIVE = "active"
+
+    class Role:
+        FRAME = "frame"
+        WINDOW = "window"
+        DIALOG = "dialog"
+        PUSH_BUTTON = "push_button"
+        TOGGLE_BUTTON = "toggle_button"
+        RADIO_BUTTON = "radio_button"
+        CHECK_BOX = "check_box"
+        SWITCH = "switch"
+        LIST_ITEM = "list_item"
+        TEXT = "text"
+        PASSWORD_TEXT = "password_text"
+        ENTRY = "entry"
+        LABEL = "label"
+
+    class CoordType:
+        WINDOW = 1
+
+
+class GuiInstallTests(unittest.TestCase):
+    def setUp(self):
+        self.drv = load_gui_driver()
+
+    def _window_with_pages(self, pages, *, next_sensitive=True, on_next=None):
+        next_states = ["visible", "showing", "enabled"]
+        if next_sensitive:
+            next_states.append("sensitive")
+        self.btn_next = FakeNode(
+            "Next",
+            FakeAtspi.Role.PUSH_BUTTON,
+            states=tuple(next_states),
+            extents=FakeExtents(820, 10, 60, 30),
+            on_activate=on_next,
+        )
+        return FakeNode(
+            "Ohio Installer",
+            FakeAtspi.Role.FRAME,
+            extents=FakeExtents(0, 0, 900, 680),
+            children=[self.btn_next, *pages],
+        )
+
+    def test_drives_full_wizard_from_welcome_to_done_with_btrfs_summary(self):
+        state = {"page": "welcome", "lang_picked": False, "kb_picked": False, "encrypted": True, "user": {}}
+
+        def make_page():
+            p = state["page"]
+            if p == "welcome":
+                row = FakeNode(
+                    "Install Installs to your internal disk",
+                    FakeAtspi.Role.LIST_ITEM,
+                    on_activate=lambda: state.__setitem__("page", "language"),
+                )
+                return self._window_with_pages([row], next_sensitive=False)
+            if p == "language":
+                radio = FakeNode(
+                    "English (United States) en_US.UTF-8",
+                    FakeAtspi.Role.RADIO_BUTTON,
+                    on_activate=lambda: state.__setitem__("lang_picked", True),
+                )
+                return self._window_with_pages(
+                    [FakeNode("Select your language", FakeAtspi.Role.LABEL), radio],
+                    next_sensitive=state["lang_picked"],
+                    on_next=lambda: state.__setitem__("page", "keyboard"),
+                )
+            if p == "keyboard":
+                radio = FakeNode(
+                    "English (US) us",
+                    FakeAtspi.Role.RADIO_BUTTON,
+                    on_activate=lambda: state.__setitem__("kb_picked", True),
+                )
+                return self._window_with_pages(
+                    [FakeNode("Keyboard Layout", FakeAtspi.Role.LABEL), radio],
+                    next_sensitive=state["kb_picked"],
+                    on_next=lambda: state.__setitem__("page", "timezone"),
+                )
+            if p == "timezone":
+                return self._window_with_pages(
+                    [FakeNode("Date & Time", FakeAtspi.Role.LABEL)],
+                    next_sensitive=True,
+                    on_next=lambda: state.__setitem__("page", "qr"),
+                )
+            if p == "qr":
+                skip = FakeNode(
+                    "Skip",
+                    FakeAtspi.Role.PUSH_BUTTON,
+                    on_activate=lambda: state.__setitem__("page", "encryption"),
+                )
+                return self._window_with_pages([skip], next_sensitive=True, on_next=lambda: state.__setitem__("page", "encryption"))
+            if p == "encryption":
+                sw_states = ("visible", "showing", "enabled", "sensitive", "checked") if state["encrypted"] else ("visible", "showing", "enabled", "sensitive")
+                sw = FakeNode(
+                    "Encrypt this disk",
+                    FakeAtspi.Role.SWITCH,
+                    states=sw_states,
+                    on_activate=lambda: state.__setitem__("encrypted", not state["encrypted"]),
+                )
+                return self._window_with_pages(
+                    [FakeNode("Disk Encryption", FakeAtspi.Role.LABEL), sw],
+                    next_sensitive=True,
+                    on_next=lambda: state.__setitem__("page", "user"),
+                )
+            if p == "user":
+                def setter(field):
+                    return lambda val: state["user"].__setitem__(field, val)
+
+                entries = [
+                    FakeNode("Create User", FakeAtspi.Role.LABEL),
+                    FakeNode("Name", FakeAtspi.Role.LIST_ITEM, children=[FakeNode("", FakeAtspi.Role.TEXT, editable=True, on_text=setter("name"))]),
+                    FakeNode("Username", FakeAtspi.Role.LIST_ITEM, children=[FakeNode("", FakeAtspi.Role.TEXT, editable=True, on_text=setter("user"))]),
+                    FakeNode("Password", FakeAtspi.Role.LIST_ITEM, children=[FakeNode("", FakeAtspi.Role.PASSWORD_TEXT, editable=True, on_text=setter("pw"))]),
+                    FakeNode("Confirm Password", FakeAtspi.Role.LIST_ITEM, children=[FakeNode("", FakeAtspi.Role.PASSWORD_TEXT, editable=True, on_text=setter("pw2"))]),
+                ]
+                ready = (
+                    state["user"].get("user") == "ohiotest"
+                    and state["user"].get("pw") == "ohiotest"
+                    and state["user"].get("pw2") == "ohiotest"
+                )
+                return self._window_with_pages(
+                    entries,
+                    next_sensitive=ready,
+                    on_next=lambda: state.__setitem__("page", "confirm"),
+                )
+            if p == "confirm":
+                rows = [
+                    FakeNode("Confirm installation", FakeAtspi.Role.LABEL),
+                    FakeNode("Target disk", FakeAtspi.Role.LIST_ITEM, description="/dev/vda (64 GiB)"),
+                    FakeNode("Filesystem", FakeAtspi.Role.LIST_ITEM, description="Btrfs"),
+                    FakeNode("Image", FakeAtspi.Role.LIST_ITEM, description="Ohio (ghcr.io/tuna-os/ohio:stable)"),
+                    FakeNode(
+                        "Install",
+                        FakeAtspi.Role.PUSH_BUTTON,
+                        on_activate=lambda: state.__setitem__("page", "done"),
+                    ),
+                ]
+                return self._window_with_pages(rows, next_sensitive=False)
+            if p == "done":
+                return self._window_with_pages(
+                    [
+                        FakeNode("Finished!", FakeAtspi.Role.LABEL),
+                        FakeNode("Reboot Now", FakeAtspi.Role.PUSH_BUTTON),
+                    ],
+                    next_sensitive=False,
+                )
+            raise AssertionError(p)
+
+        outcome = self.drv.drive_wizard(
+            get_window=make_page,
+            atspi=FakeAtspi,
+            fullname="Ohio Test",
+            username="ohiotest",
+            password="ohiotest",
+            expected_image="ghcr.io/tuna-os/ohio:stable",
+            poll_interval=0.0,
+            timeout=5.0,
+        )
+        self.assertTrue(outcome["finished"])
+        self.assertFalse(state["encrypted"])
+        self.assertEqual(state["user"]["user"], "ohiotest")
+        self.assertEqual(state["page"], "done")
+
+    def test_confirm_page_rejects_xfs_fallback(self):
+        win = self._window_with_pages(
+            [
+                FakeNode("Confirm installation", FakeAtspi.Role.LABEL),
+                FakeNode("Filesystem", FakeAtspi.Role.LIST_ITEM, description="XFS"),
+                FakeNode("Image", FakeAtspi.Role.LIST_ITEM, description="Ohio"),
+                FakeNode("Install", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: None),
+            ],
+            next_sensitive=False,
+        )
+        with self.assertRaisesRegex(RuntimeError, "XFS|Btrfs"):
+            self.drv.drive_wizard(
+                get_window=lambda: win,
+                atspi=FakeAtspi,
+                fullname="Ohio Test",
+                username="ohiotest",
+                password="ohiotest",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.0,
+                timeout=2.0,
+            )
+
+    def test_fails_fast_on_installation_failed(self):
+        win = self._window_with_pages(
+            [
+                FakeNode("Installation Failed", FakeAtspi.Role.LABEL),
+                FakeNode("Try Again", FakeAtspi.Role.PUSH_BUTTON),
+            ],
+            next_sensitive=False,
+        )
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            self.drv.drive_wizard(
+                get_window=lambda: win,
+                atspi=FakeAtspi,
+                fullname="Ohio Test",
+                username="ohiotest",
+                password="ohiotest",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.0,
+                timeout=2.0,
+            )
+
+    def test_find_choice_row_prefers_en_us_even_when_scrolled_below_viewport(self):
+        aa_row = FakeNode(
+            "Afar (Djibouti) aa_DJ.UTF-8",
+            FakeAtspi.Role.RADIO_BUTTON,
+            states=("visible", "showing", "enabled", "sensitive"),
+            on_activate=lambda: None,
+        )
+        en_row = FakeNode(
+            "English (United States) en_US.UTF-8",
+            FakeAtspi.Role.RADIO_BUTTON,
+            # Scrolled below viewport: VISIBLE without SHOWING, same x bounds.
+            states=("visible", "enabled", "sensitive"),
+            extents=FakeExtents(40, 900, 400, 40),
+            on_activate=lambda: None,
+        )
+        win = self._window_with_pages([aa_row, en_row])
+        picked = self.drv.find_choice_row(
+            win, FakeAtspi, 900, ("en_us.utf-8", "english (united states)", "english")
+        )
+        self.assertIs(picked, en_row)
+
+    def test_workflow_gates_stable_promotion_on_gui_plain_install(self):
+        plain_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
+        self.assertIn("GUI_INSTALL=1", plain_yml)
+        self.assertIn("scripts/gui-install-guest.py", plain_yml)
+
+        promote_yml = (WORKFLOWS / "promote-stable.yml").read_text(encoding="utf-8")
+        self.assertIn("uses: ./.github/workflows/test-plain-install.yml", promote_yml)
+        self.assertIn("needs: [candidate, iso, iso-nvidia, plain, plain-nvidia, luks, luks-nvidia]", promote_yml)
+
+        plain_sh = (ROOT / "scripts" / "plain-install-qemu.sh").read_text(encoding="utf-8")
+        self.assertIn("GUI_INSTALL", plain_sh)
+        self.assertIn("gui-install-guest.py", plain_sh)
+
+
+if __name__ == "__main__":
+    unittest.main()

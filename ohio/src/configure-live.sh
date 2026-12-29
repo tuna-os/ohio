@@ -234,11 +234,14 @@ mkdir -p /var/fisherman-tmp
 
 # ── Installer configuration ───────────────────────────────────────────────────
 # The frontend reads these from /run/host/etc inside its sandbox. recipe.json
-# is not shipped: the GNOME frontend's recipe is its own ("steps"), bundled in
-# the Flatpak; fisherman's install source is media-input.json.
+# provides imgref on dmsquash-live media (where bootc status has no booted image
+# for fisherman probe's live.live_image), so the GUI matches images.json for
+# btrfs, composefs, and systemd; embed-oci-payload.sh rewrites imgref/default_image
+# to the channel ref, and media-input.json names fisherman's offline payload.
 mkdir -p /etc/bootc-installer /etc/tuna-installer
 render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/bootc-installer/images.json
 render_branding "$SCRIPT_DIR/etc/bootc-installer/branding.json" /etc/bootc-installer/branding.json
+render_branding "$SCRIPT_DIR/etc/bootc-installer/recipe.json" /etc/bootc-installer/recipe.json
 render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/tuna-installer/images.json
 touch /etc/bootc-installer/live-iso-mode
 

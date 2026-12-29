@@ -21,6 +21,7 @@ on:
       - 'iso.justfile'
       - 'scripts/lib-install-qemu.sh'
       - 'scripts/plain-install-qemu.sh'
+      - 'scripts/gui-install-guest.py'
       - 'scripts/initial-setup-proof-prepare.sh'
       - 'scripts/desktop-proof-prepare.sh'
       - 'scripts/desktop-fastfetch-proof.sh'
@@ -200,7 +201,10 @@ jobs:
           START=$(date +%s)
           # DESKTOP_PROOF: log in to the installed Tuna desktop and require a
           # terminal running fastfetch, read back by OCR (after projectbluefin/utah).
+          # GUI_INSTALL: drive the autostarted org.bootcinstaller.Installer GUI
+          # rather than calling fisherman directly (promoted by promote-stable.yml).
           DESKTOP_PROOF=1 DESKTOP_PROOF_OUT=output/desktop-fastfetch.png \
+            GUI_INSTALL=1 GUI_INSTALLER_LOG=output/gui-installer-debug.log \
             just output_dir=output plain-test-qemu "$TARGET" ${{ matrix.installer_channel }}
           echo "duration=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
         continue-on-error: true
@@ -316,6 +320,7 @@ jobs:
             output/desktop-fastfetch.png
             output/branding-proof.log
             output/desktop-session-state.log
+            output/gui-installer-debug.log
           if-no-files-found: warn
           retention-days: 14
 
