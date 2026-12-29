@@ -1,0 +1,32 @@
+name: x13s-diag
+on:
+  push:
+    branches: [x13s-diag]
+jobs:
+  diag:
+    runs-on: ubuntu-26.04-arm
+    permissions: {contents: read, packages: read}
+    steps:
+      - name: Partition type visibility
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+        run: |
+          set +e
+          IMG=ghcr.io/${{ github.repository_owner }}/ohio-x13s:experimental
+          echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
+          sudo podman pull -q "$IMG" >/dev/null
+          echo "== host udev"; pgrep -a systemd-udevd; ls /run/udev/data | wc -l
+          truncate -s 1G /tmp/t.img; L=$(sudo losetup -fP --show /tmp/t.img); echo "loop $L"
+          printf 'label: gpt\nsize=100MiB, type=U\ntype=b921b045-1df0-41c3-af44-4c6f280d3fae\n' | sudo sfdisk -q $L
+          sudo udevadm settle; sleep 1
+          echo "== host lsblk"; lsblk -o NAME,PARTTYPE,PTTYPE ${L}
+          echo "== host blkid -p"; sudo blkid -p -o export ${L}p2 | grep -E "PART_ENTRY_TYPE|PTTYPE"
+          echo "== host udevadm info"; udevadm info ${L}p2 | grep -E "PART_ENTRY_TYPE|ID_PART" 
+          echo "== host /run/udev/data entry for p2"; d=$(stat -c '%t:%T' ${L}p2); echo "$d (hex major:minor)"; ls /run/udev/data | grep -i "^b" | head -3
+          for opts in "-v /dev:/dev" "-v /dev:/dev -v /run/udev:/run/udev:ro"; do
+            echo "== container: $opts"
+            sudo podman run --rm --privileged --pid=host $opts "$IMG" sh -c "
+              lsblk --version; ls /run/udev/data 2>&1 | wc -l
+              lsblk --json -o NAME,PARTTYPE,PTTYPE,FSTYPE ${L} | tr -d ' \n'; echo
+              blkid -p -o export ${L}p2 2>&1 | grep -E 'PART_ENTRY_TYPE|error'; bootc --version"
+          done
+          sudo losetup -d $L
