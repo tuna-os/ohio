@@ -22,9 +22,9 @@ Ohio is [Bluefin Dakota](https://github.com/projectbluefin/dakota) with [Tuna De
 
 ## Get Ohio
 
-**Get Escape Hatch:** [Escape Hatch](https://github.com/tuna-os/escape-hatch/releases) is the app that puts Ohio on a computer. On Linux it can move this computer to Ohio: open it, pick Ohio, and follow the move. It does not offer Ohio for USB writing yet, so for a stick, use the browser builder below.
+**Get Escape Hatch:** [Escape Hatch](https://github.com/tuna-os/escape-hatch/releases) is the app that puts Ohio on a computer. On Linux it can move this computer to Ohio: open it, pick Ohio, and follow the move. It can also write Ohio to a USB stick.
 
-**Or build the ISO in your browser:** [open the builder with Ohio filled in](https://iso.tunaos.org/?image=ghcr.io/tuna-os/ohio:stable). Build the ISO, download it, write it to a USB stick with [balenaEtcher](https://etcher.balena.io/), and boot it. The builder does not list Ohio yet, so the link fills in the image for you.
+**Or download the installer in your browser:** [open Ohio's download page](https://iso.tunaos.org/?image=ghcr.io/tuna-os/ohio:stable). Download the ready installer image, write it to a USB stick with [balenaEtcher](https://etcher.balena.io/), and boot it.
 
 **Already running a bootc system?** Switch in place and keep your accounts and data:
 
@@ -68,8 +68,6 @@ Coming from `dakota-nvidia`? Switch to `ohio-nvidia`, not `ohio`, to keep the dr
 Switching an NVIDIA machine to the base `ghcr.io/tuna-os/ohio` image removes the proprietary driver stack so the NVIDIA GPU falls back to Nouveau (or the integrated GPU handles display). On boot without NVIDIA kernel modules, `ohio-nvidia-migrate` backs up and removes unmodified stock `/etc` NVIDIA module requests, modprobe rules, vendor ICDs, and dangling NVIDIA unit links without overwriting local customizations. After rebooting, check active GPU drivers with `lspci -nnk | grep -A3 -E 'VGA|3D|Display'`, or return to the previous deployment with `sudo bootc rollback`.
 
 **How Ohio ships:** there is no `.iso` file to download. The published medium is the installer image `ghcr.io/tuna-os/ohio-installer:ohio-tuna-<date>` on GHCR, cosign-signed. The browser builder and Escape Hatch stream it and write the ISO or the stick. The Live ISO is built, signed, and boot-tested in CI.
-
-**Why the builder does not list Ohio yet:** Ohio is published, but the builder catalog covers tunaOS's own images only. Ohio is a sibling image, and the catalog has no path for siblings yet. Closing that gap is what lets the builder list Ohio and Escape Hatch write it to a USB stick, as they do for the other images.
 
 [tunaos.org](https://tunaos.org/download#ohio) recommends Ohio for the Tuna desktop, as an alpha.
 
