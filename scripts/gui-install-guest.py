@@ -653,6 +653,36 @@ def _is_safe_to_activate_focused(
 
 
 MAX_LIST_DOWNS = 300
+# Pause after a key that only moves focus. At welcome_settle per key, a long
+# list would outlast the stall timeout.
+WALK_KEY_INTERVAL = 0.5
+MAX_ENTRY_TABS = 15
+MAX_TIMEZONE_SEARCHES = 3
+
+
+def _grab_focus(node) -> bool:
+    comp = node.get_component_iface()
+    try:
+        return comp is not None and bool(comp.grab_focus())
+    except Exception as exc:
+        print(f"[gui-install] Warning: Component.grab_focus failed: {exc}", flush=True)
+        return False
+
+
+def _holds_focus(node, atspi) -> bool:
+    """True when node or a descendant of it reports keyboard focus."""
+    focused_state = getattr(atspi.StateType, "FOCUSED", None)
+    if focused_state is None:
+        return False
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        if cur.get_state_set().contains(focused_state):
+            return True
+        stack.extend(cur.get_child_at_index(i) for i in range(cur.get_child_count()))
+    return False
 
 
 def _is_walkable_list_row(focused, atspi) -> bool:
@@ -703,6 +733,11 @@ def drive_wizard(
         "last_try": None,
         "activated": False,
         "grabbed": False,
+        "wait": None,
+        "released": False,
+        "entry_grabbed": False,
+        "entry_tabs": 0,
+        "searches": 0,
     }
 
     def log_stage(stage: str) -> None:
@@ -735,10 +770,15 @@ def drive_wizard(
                     "last_try": None,
                     "activated": False,
                     "grabbed": False,
+                    "wait": None,
+                    "released": False,
+                    "entry_grabbed": False,
+                    "entry_tabs": 0,
+                    "searches": 0,
                 }
             )
         if stage in CHECK_ROW_STAGES:
-            handle_check_row_page(win, win_w, win_h, search_query, preferred_tokens)
+            handle_check_row_page(win, win_w, win_h, stage, search_query, preferred_tokens)
             return
         btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
         now = time.monotonic()
@@ -804,6 +844,7 @@ def drive_wizard(
         win,
         win_w: int,
         win_h: int,
+        stage: str,
         search_query: str,
         titles: tuple[str, ...],
     ) -> None:
@@ -812,20 +853,57 @@ def drive_wizard(
         GTK4 gives these rows and their CheckButtons no AT-SPI actions, and
         selecting the list row does not toggle the button, so the toggle is a
         real key on the focused row, sent by the host.
+
+        The installer filters its rows only when a key is released in the
+        search entry, so writing the text is followed by a host shift. The
+        timezone rows sit in collapsed country rows that only that filter
+        expands.
         """
         now = time.monotonic()
         last_try = choice_state["last_try"]
-        if last_try is not None and now - last_try < welcome_settle:
+        wait = choice_state["wait"]
+        if last_try is not None and now - last_try < (welcome_settle if wait is None else wait):
             return
         choice_state["last_try"] = now
+        choice_state["wait"] = None
+
+        def send_walk_key(key: str) -> None:
+            choice_state["wait"] = min(welcome_settle, WALK_KEY_INTERVAL)
+            print(f"[gui-install] Requesting host sendkey: {key}", flush=True)
 
         entry = find_search_entry(win, atspi, win_w, win_h=win_h)
         if entry is not None and not choice_state["searched"]:
             set_entry_text(entry, search_query)
             choice_state["searched"] = True
+            choice_state["released"] = False
+            choice_state["entry_tabs"] = 0
+            choice_state["entry_grabbed"] = _grab_focus(entry)
             return
+        if entry is not None and not choice_state["released"]:
+            if choice_state["entry_grabbed"] or _holds_focus(entry, atspi):
+                choice_state["released"] = True
+                print("[gui-install] Requesting host sendkey: shift", flush=True)
+                return
+            if choice_state["entry_tabs"] < MAX_ENTRY_TABS:
+                choice_state["entry_tabs"] += 1
+                send_walk_key("tab")
+                return
+            # Focus never reached the entry; look through the unfiltered rows.
+            choice_state["released"] = True
         radio = find_radio(win, atspi, win_w, titles)
         if radio is None:
+            choice_state["searches"] += 1
+            if stage == "timezone" and choice_state["searches"] >= MAX_TIMEZONE_SEARCHES:
+                # The installer allows Next with no zone; the image keeps its own.
+                btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
+                if btn_next is not None:
+                    print(
+                        f"[gui-install] Warning: no {titles[0]!r} row appeared; "
+                        "keeping the image's timezone",
+                        flush=True,
+                    )
+                    activate(btn_next)
+                    return
             # Rows may still be loading; type the query again next time so
             # the filter runs over them.
             if entry is not None:
@@ -856,19 +934,15 @@ def drive_wizard(
 
         if not choice_state["grabbed"]:
             choice_state["grabbed"] = True
-            comp = radio.get_component_iface()
-            try:
-                if comp is not None and comp.grab_focus():
-                    return
-            except Exception as exc:
-                print(f"[gui-install] Warning: Component.grab_focus failed: {exc}", flush=True)
+            if _grab_focus(radio):
+                return
 
         if _is_walkable_list_row(focused, atspi) and choice_state["downs"] < MAX_LIST_DOWNS:
             choice_state["downs"] += 1
-            print("[gui-install] Requesting host sendkey: down", flush=True)
+            send_walk_key("down")
         else:
             choice_state["downs"] = 0
-            print("[gui-install] Requesting host sendkey: tab", flush=True)
+            send_walk_key("tab")
 
     while time.monotonic() < deadline:
         win = get_window()

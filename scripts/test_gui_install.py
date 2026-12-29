@@ -768,15 +768,32 @@ printf '%s\\n' "$line" >> "{calls}"
             self.assertIn("Install Installs to your internal disk", str(ctx.exception))
             self.assertIn("stall in stage welcome", log.read_text(encoding="utf-8"))
 
-    def _drive_radio_page(self, header, titles, *, grab_focus_works, next_always=False):
-        """Drive a page shaped like the keyboard page in gui-installer-atspi.log.
+    def _drive_radio_page(
+        self,
+        header,
+        titles,
+        *,
+        grab_focus_works,
+        next_always=False,
+        collapsed=False,
+        filter_works=True,
+        start_focus="entry",
+        stall_timeout=1.0,
+        welcome_settle=0.0,
+    ):
+        """Drive a page shaped like the pinned installer's keyboard page.
 
         Each row is a list item holding a radio button, neither with AT-SPI
         actions. Only a real key (host sendkey) on the focused row toggles it;
-        selecting the list item does not.
+        selecting the list item does not. The search applies only when a key
+        is released in the focused search entry: setting the text does nothing.
+
+        With collapsed=True the page is shaped like the timezone page: the
+        rows sit under a collapsed country expander, whose zero-height
+        revealer hides them until a search expands it.
         """
-        state = {"page": "choice", "query": "", "focus": "entry", "checked": None,
-                 "at_next": None, "sendkeys": []}
+        state = {"page": "choice", "query": "", "filter": "", "expanded": not collapsed,
+                 "focus": start_focus, "checked": None, "at_next": None, "sendkeys": []}
         base = ("visible", "showing", "enabled", "sensitive")
 
         class BrokenKeyAtspi(FakeAtspi):
@@ -787,13 +804,23 @@ printf '%s\\n' "$line" >> "{calls}"
         def focused(key):
             return base + (("focused",) if state["focus"] == key else ())
 
+        def focus_on(key):
+            if not grab_focus_works:
+                return {"focus_error": RuntimeError("atspi_error")}
+            return {"on_focus": lambda: state.__setitem__("focus", key)}
+
+        def words(text):
+            return re.sub(r"[^a-z0-9 ]", "", text.lower())
+
+        def shown():
+            return [t for t in titles if words(state["filter"]) in words(t)]
+
         def row(i, title):
             radio = FakeNode(
                 title,
                 FakeAtspi.Role.RADIO_BUTTON,
                 states=focused(("radio", i)) + (("checked",) if state["checked"] == title else ()),
-                on_focus=(lambda: state.__setitem__("focus", ("radio", i))) if grab_focus_works else None,
-                focus_error=None if grab_focus_works else RuntimeError("atspi_error"),
+                **focus_on(("radio", i)),
             )
             return FakeNode(title, FakeAtspi.Role.LIST_ITEM, states=focused(("row", i)), children=[radio])
 
@@ -810,12 +837,23 @@ printf '%s\\n' "$line" >> "{calls}"
                 "", FakeAtspi.Role.ENTRY, states=focused("entry"), editable=True,
                 text_value=state["query"],
                 on_text=lambda val: state.__setitem__("query", val),
+                **focus_on("entry"),
             )
             rows = FakeNode(
                 "", FakeAtspi.Role.LIST,
-                children=[row(i, t) for i, t in enumerate(titles)],
+                children=[row(i, t) for i, t in enumerate(shown())],
                 on_select_child=lambda _idx, _child: None,
             )
+            if collapsed:
+                revealer = FakeNode(
+                    "",
+                    extents=FakeExtents(height=30 if state["expanded"] else 0),
+                    children=[rows],
+                )
+                rows = FakeNode(
+                    "", FakeAtspi.Role.LIST,
+                    children=[FakeNode("United States", FakeAtspi.Role.LIST_ITEM, children=[revealer])],
+                )
             return self._window_with_pages(
                 [FakeNode(header, FakeAtspi.Role.LABEL), entry, rows],
                 next_sensitive=next_always or state["checked"] is not None,
@@ -834,12 +872,17 @@ printf '%s\\n' "$line" >> "{calls}"
                     key = line.split(": ", 1)[1]
                     state["sendkeys"].append(key)
                     focus = state["focus"]
-                    if key == "tab" and focus == "entry":
+                    if focus == "entry" and filter_works and key == "shift":
+                        state["filter"] = state["query"]
+                        state["expanded"] = bool(state["query"]) or not collapsed
+                    elif key == "tab" and focus == "entry":
                         state["focus"] = ("row", 0)
+                    elif key == "tab" and focus == "back":
+                        state["focus"] = "entry"
                     elif key == "down" and focus[0] == "row":
-                        state["focus"] = ("row", min(focus[1] + 1, len(titles) - 1))
-                    elif key == "ret" and focus != "entry":
-                        state["checked"] = titles[focus[1]]
+                        state["focus"] = ("row", min(focus[1] + 1, len(shown()) - 1))
+                    elif key == "ret" and focus[0] in ("row", "radio"):
+                        state["checked"] = shown()[focus[1]]
                 self.seen = len(lines)
                 return n
 
@@ -852,9 +895,9 @@ printf '%s\\n' "$line" >> "{calls}"
                 password="tester",
                 expected_image="ghcr.io/tuna-os/ohio:stable",
                 poll_interval=0.0,
-                timeout=5.0,
-                stall_timeout=1.0,
-                welcome_settle=0.0,
+                timeout=15.0,
+                stall_timeout=stall_timeout,
+                welcome_settle=welcome_settle,
             )
         self.assertTrue(outcome["finished"])
         return state
@@ -866,18 +909,44 @@ printf '%s\\n' "$line" >> "{calls}"
             grab_focus_works=True,
         )
         self.assertEqual(state["at_next"], "English (US)")
-        self.assertEqual(state["sendkeys"], ["ret"])
-        self.assertEqual(state["query"], "English (US)")
+        self.assertEqual(state["sendkeys"], ["shift", "ret"])
+        self.assertEqual(state["filter"], "English (US)")
 
     def test_keyboard_page_walks_to_exact_title_when_grab_focus_fails(self):
-        # "Russian" and "English (US, euro on 5)" both contain "us".
+        # "Russian" and "English (US, euro on 5)" both contain "us"; the
+        # search drops the first once a key is released in the entry.
         state = self._drive_radio_page(
             "Keyboard Layout",
             ["Russian", "English (US, euro on 5)", "English (US)"],
             grab_focus_works=False,
         )
         self.assertEqual(state["at_next"], "English (US)")
-        self.assertEqual(state["sendkeys"], ["tab", "down", "down", "ret"])
+        self.assertEqual(state["sendkeys"], ["shift", "tab", "down", "ret"])
+
+    def test_keyboard_page_tabs_to_the_search_entry_when_grab_focus_fails(self):
+        state = self._drive_radio_page(
+            "Keyboard Layout",
+            ["Russian", "English (US)"],
+            grab_focus_works=False,
+            start_focus="back",
+        )
+        self.assertEqual(state["at_next"], "English (US)")
+        self.assertEqual(state["sendkeys"], ["tab", "shift", "tab", "ret"])
+
+    def test_keyboard_page_walks_a_long_unfiltered_list_within_the_stall_timeout(self):
+        # Walking keys must not wait welcome_settle each: the full layout list
+        # would outlast the stall timeout.
+        self.drv.WALK_KEY_INTERVAL = 0.0
+        state = self._drive_radio_page(
+            "Keyboard Layout",
+            [f"Layout {i}" for i in range(40)] + ["English (US)"],
+            grab_focus_works=False,
+            filter_works=False,
+            welcome_settle=0.2,
+            stall_timeout=4.0,
+        )
+        self.assertEqual(state["at_next"], "English (US)")
+        self.assertEqual(state["sendkeys"].count("down"), 40)
 
     def test_choice_page_never_sends_ret_when_exit_button_is_focused(self):
         state = {"exited": False, "sendkeys": []}
@@ -943,15 +1012,29 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertNotIn("ret", state["sendkeys"])
         self.assertIn("tab", state["sendkeys"])
 
-    def test_timezone_page_checks_a_row_before_next(self):
+    def test_timezone_page_expands_the_country_and_checks_a_row_before_next(self):
         state = self._drive_radio_page(
             "Date & Time",
             ["Newark", "New York"],
             grab_focus_works=True,
             next_always=True,
+            collapsed=True,
         )
         self.assertEqual(state["at_next"], "New York")
-        self.assertEqual(state["query"], "New York")
+        self.assertEqual(state["sendkeys"], ["shift", "ret"])
+
+    def test_timezone_page_keeps_the_image_zone_when_no_row_ever_shows(self):
+        # The installer allows Next with no row selected.
+        state = self._drive_radio_page(
+            "Date & Time",
+            ["New York"],
+            grab_focus_works=True,
+            next_always=True,
+            collapsed=True,
+            filter_works=False,
+        )
+        self.assertEqual(state["at_next"], None)
+        self.assertEqual(state["page"], "done")
 
     def test_is_showing_prunes_off_viewport_list_items_when_win_h_given(self):
         in_view = FakeNode(
