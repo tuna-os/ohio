@@ -257,6 +257,50 @@ class SplashCheck(TempFiles):
         self.assertIn("failures=2", out)
 
 
+class PromptWait(TempFiles):
+    """A person may be slow: the prompt must still be there afterwards (#491)."""
+
+    def answer(self, env, serial_after_wait=PLYMOUTH):
+        """Run qemu mode up to the passphrase. Return (exit code, events)."""
+        serial = self.write("serial.log", PLYMOUTH)
+        events, clock = [], [0.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] > 90:
+                pathlib.Path(serial).write_text(serial_after_wait)
+
+        code = 0
+        with mock.patch.dict(luks.os.environ, env, clear=True), \
+                mock.patch.object(luks.time, "time", lambda: clock[0]), \
+                mock.patch.object(luks.time, "sleep", sleep), \
+                mock.patch.object(luks, "qemu_screendump", return_value=(0.0, "0" * 32)), \
+                mock.patch.object(luks, "qemu_send_passphrase",
+                                  side_effect=lambda *a: events.append(("send", clock[0]))), \
+                mock.patch.object(luks, "run_wait_boot"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                luks.run_qemu(self.missing, "secret", serial)
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, events
+
+    def test_no_wait_by_default(self):
+        code, events = self.answer({})
+        self.assertEqual(code, 0)
+        self.assertEqual(events, [("send", luks.PLYMOUTH_WAIT)])
+
+    def test_passphrase_is_sent_after_the_wait(self):
+        code, events = self.answer({"LUKS_PROMPT_WAIT": "120"})
+        self.assertEqual(code, 0)
+        self.assertEqual(events, [("send", luks.PLYMOUTH_WAIT + 120)])
+
+    def test_emergency_mode_during_the_wait_fails_without_typing(self):
+        code, events = self.answer({"LUKS_PROMPT_WAIT": "120"}, PLYMOUTH + EMERGENCY)
+        self.assertEqual((code, events), (2, []))
+
+
 class Main(unittest.TestCase):
     # mode: (function it calls, number of arguments)
     MODES = {

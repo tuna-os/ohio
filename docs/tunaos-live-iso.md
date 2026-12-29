@@ -98,6 +98,12 @@ just plain-test-qemu ohio
 just luks-test-qemu ohio         # passphrase: testpassphrase
 ```
 
+`LUKS_PROMPT_WAIT=120 just luks-test-qemu ohio` leaves the installed system's
+passphrase prompt unanswered for that many seconds first, and fails if the boot
+drops to emergency mode meanwhile. systemd gives the root device 90 seconds
+unless the installer sets `rootflags=x-systemd.device-timeout=infinity`;
+fisherman does not yet (tuna-os/ohio#491), so CI does not set the wait.
+
 The plain gate takes its recipe from the installer GUI's own code on the
 booted ISO (`scripts/gui-recipe.py` runs the shipped recipe loader and
 processor inside the Flatpak) and runs the fisherman bundled with it. It stops

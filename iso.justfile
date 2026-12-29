@@ -484,7 +484,7 @@ luks-unlock-qemu target:
     WATERMARK=$(mktemp --suffix=.ppm)
     convert files/plymouth/ohio-boot-logo.png -background black -alpha remove -alpha off -depth 8 "ppm:$WATERMARK"
     echo "Unlocking LUKS on installed QEMU VM..."
-    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" python3 "{{target}}/src/luks-unlock.py" qemu \
+    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" LUKS_PROMPT_WAIT="${LUKS_PROMPT_WAIT:-0}" python3 "{{target}}/src/luks-unlock.py" qemu \
         "{{luks-qemu-monitor-installed}}" \
         "$PASSPHRASE" \
         "{{luks-qemu-serial-installed}}"
