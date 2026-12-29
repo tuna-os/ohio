@@ -1,1 +1,1 @@
-First login can run Tuna Setup in place of GNOME Initial Setup. /etc/tuna/initial-setup.conf picks the app (app=gnome by default), and GNOME Initial Setup starts when Tuna Setup is missing or quits early.
+First login runs Tuna Setup, GNOME Initial Setup's first-login pages on Rune with Online Accounts and AI Assistant. app=gnome in /etc/tuna/initial-setup.conf brings back GNOME Initial Setup, which also starts when Tuna Setup is missing or quits early.

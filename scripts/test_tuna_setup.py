@@ -49,11 +49,11 @@ class LauncherTests(unittest.TestCase):
         stamp = f"echo yes >{self.config_home}/gnome-initial-setup-done\n" if writes_stamp else ""
         self.write_program("tuna-setup", f"echo tuna-setup $@ >>$RECORD\n{stamp}exit {exit_status}\n")
 
-    def test_shipped_default_is_gnome_initial_setup(self) -> None:
+    def test_shipped_default_is_tuna_setup(self) -> None:
         self.conf.write_text((FILES / "initial-setup.conf").read_text())
         self.install_tuna_setup(0, True)
         self.launch()
-        self.assertEqual(self.started(), ["gnome-initial-setup --existing-user"])
+        self.assertEqual(self.started(), ["tuna-setup --existing-user"])
 
     def test_configured_app_runs_in_existing_user_mode(self) -> None:
         self.conf.write_text("app=tuna-setup\n")
