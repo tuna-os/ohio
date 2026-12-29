@@ -17,6 +17,8 @@ depends:
 - tuna/spiel/speech-provider-espeak.bst
 - tuna/spiel/libpiper.bst
 - tuna/spiel/speech-provider-piper.bst
+- tuna/spiel/speech-provider-kokoro.bst
+- tuna/spiel/kokoro-model-int8.bst
 - tuna/spiel/piper-voice-en-us-ljspeech-high.bst
 - tuna/spiel/spiel-defaults.bst
 - tuna/spiel/speechd-spiel.bst

@@ -62,6 +62,8 @@ TRACKED = [
      "must match the new libpiper/CMakeLists.txt"),
     ("tuna/spiel/speech-provider-piper.bst", "speech-provider-piper (tuna-os libpiper port)",
      "review: unreleased branch head; cargo2 crates re-tracked"),
+    ("tuna/spiel/speech-provider-kokoro.bst", "speech-provider-kokoro (hanthor)",
+     "review: cargo2 crates re-tracked"),
     ("tuna/spiel/speechd-spiel.bst", "speechd-spiel", "review: unreleased branch head"),
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
@@ -239,6 +241,8 @@ PINNED = {
                        "tuna-os/tunaOS; a new banner is a branding decision",
     "tuna/spiel/piper-voice-en-us-ljspeech-high.bst": "a new voice revision changes what users hear, "
     "and its MODEL_CARD licence chain has to be checked again (piper1-gpl docs/COMMERCIAL_USE.md)",
+    "tuna/spiel/kokoro-model-int8.bst": "a new model release changes what users hear and the "
+    "provider's input names: move it only after testing the provider against it",
     # Apple Silicon (docs/aurora.md).
     **dict.fromkeys(
         ["aurora/linux.bst", "aurora/mesa.bst", "aurora/aura.bst", "aurora/uboot.bst",
