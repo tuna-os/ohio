@@ -104,6 +104,17 @@ class SystemProof(unittest.TestCase):
         self.assertIn("KNOWN: runa-tuna --version starts a second shell", out)
         self.assertIn("fails=0", out)
 
+    def test_a_kept_transient_notification_is_reported(self):
+        section = proof_section('echo "Known issues"', 'echo "System targets"')
+        with tempfile.TemporaryDirectory() as home:
+            queue = Path(home) / ".local/state/tuna-shell/notifications.json"
+            queue.parent.mkdir(parents=True)
+            out = self.run_section(
+                f'HOME={home}\n' + section, sleep="exit 0",
+                notify_send=f'echo "${{@: -1}}" >> {queue}', runa_tuna="exit 0")
+        self.assertIn("KNOWN: a transient notification is kept", out)
+        self.assertIn("fails=0", out)
+
     def test_a_fixed_version_flag_is_noticed(self):
         self.assertIn("FIXED: runa-tuna --version",
                       self.known("echo 'runa-tuna 0.1.0'"))

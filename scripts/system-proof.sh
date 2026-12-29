@@ -632,6 +632,19 @@ if grep -qa 'org\.tuna\.speech' /usr/bin/tuna-settings 2>/dev/null; then
 else
     known "Tuna Settings has no Read Aloud voice settings"
 fi
+# A low-urgency notification has no banner, so a transient one is kept nowhere
+# (tuna-os/tuna-desktop#3707).
+marker="ohio-proof-transient-$$"
+if command -v notify-send >/dev/null && notify-send -e -u low "$marker" 2>/dev/null; then
+    sleep 3
+    if grep -qs "$marker" "$HOME/.local/state/tuna-shell/notifications.json"; then
+        known "a transient notification is kept in history"
+    else
+        fixed "a transient notification is not kept"
+    fi
+else
+    echo "  skipped: could not send a notification"
+fi
 # After every check that reads the shell, because an unfixed runa-tuna starts a
 # second shell here, and the running one is restarted about a minute later.
 if [ "$shell" = runa-tuna ]; then
