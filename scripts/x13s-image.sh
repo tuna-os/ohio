@@ -8,7 +8,8 @@ set -euo pipefail
 
 base=${1:?usage: $0 <base-image> <new-image>}
 target=${2:?usage: $0 <base-image> <new-image>}
-list=$(cd "$(dirname "$0")/.." && pwd)/files/x13s/initramfs.list
+repo=$(cd "$(dirname "$0")/.." && pwd)
+list=$repo/files/x13s/initramfs.list
 
 # Without these there is no disk or no passphrase prompt.
 required="nvme phy_qcom_qmp_pcie msm dispcc_sc8280xp panel_edp pwm_bl i2c_qcom_geni i2c_hid_of"
@@ -75,6 +76,7 @@ mkdir -p "$work/add/usr/lib/modules/$kver"
 cp "$work/full/usr/lib/modules/$kver"/modules.* "$work/add/usr/lib/modules/$kver/"
 
 # The kernel unpacks concatenated archives in order, so later files win.
+cp "$repo/files/x13s/ov5675.yaml" "$work/context/ov5675.yaml"
 cp "$kdir/initramfs.img" "$work/context/initramfs.img"
 (cd "$work/add" && find usr | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) |
     zstd -q -19 >>"$work/context/initramfs.img"
@@ -85,6 +87,8 @@ cat >"$work/context/Containerfile" <<EOT
 FROM $base
 COPY initramfs.img /usr/lib/modules/$kver/initramfs.img
 COPY 10-x13s.toml /usr/lib/bootc/kargs.d/10-x13s.toml
+# Colour matrix for the front camera (from tihonove/x13s-camera-tuning, CC0).
+COPY ov5675.yaml /usr/share/libcamera/ipa/softisp/ov5675.yaml
 EOT
 podman image unmount "$base" >/dev/null
 podman build -q --pull=never --platform linux/arm64 -t "$target" "$work/context"
