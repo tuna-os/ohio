@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -284,6 +285,43 @@ class RuntimeCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if "TUNAOS_BRANDING_OK" in verdict else 1,
                          result.stdout + result.stderr)
         return verdict
+
+    def test_iso_gate_prints_every_failing_check_in_full(self):
+        # tuna-os/ohio#495. The unit writes to journal+console, so every line
+        # on the serial console carries a prefix.
+        self.write("proc/sys/kernel/hostname", "localhost\n")
+        self.entry("boot/efi", "new", "Bluefin " + "x" * 300, self.BOOTED)
+        self.stub("fastfetch", "nothing % useful")
+        report = subprocess.run(
+            ["bash", str(self.root / "usr/libexec/tunaos/verify-sibling-branding")],
+            check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={**os.environ, "SIBLING_BRANDING_ROOT": str(self.root),
+                 "PATH": f"{self.bin}:{os.environ['PATH']}"}).stdout.splitlines()
+        console = [f"[   42.{n:06}] verify-sibling-branding[812]: {line}"
+                   for n, line in enumerate(report)]
+        # Later boot messages and passing lines must not push a failure out.
+        console += [f"[   43.000000] x[1]:   ok: [filler] {n}" for n in range(40)]
+        serial = self.write("serial.log", "".join(f"{line}\r\n" for line in console))
+
+        workflow = (ROOT / ".github/workflows/build-iso.yml").read_text()
+        section = workflow[workflow.index("          # The booted system must show the brand"):]
+        section = textwrap.dedent(section[:section.index("\n      - name:")])
+        self.stub("sudo", "")
+        (self.bin / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+        result = subprocess.run(
+            ["bash", "-e", "-c", section.replace("/tmp/serial.log", str(serial))],
+            check=False, capture_output=True, text=True, timeout=60,
+            env={**os.environ, "GITHUB_EVENT_NAME": "workflow_call",
+                 "PATH": f"{self.bin}:{os.environ['PATH']}"})
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        failures = [line.strip() for line in report if line.strip().startswith("FAIL: [")]
+        self.assertEqual(len(failures), 3, report)
+        annotation = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+        self.assertEqual(len(annotation), 1, result.stdout)
+        for failure in [report[-1], *failures]:
+            self.assertIn(failure, result.stdout.replace("\r", ""))
+            self.assertIn(failure.replace("%", "%25"), annotation[0])
 
     def assert_failed(self, checks: str) -> None:
         self.assertRegex(self.verdict(), rf"^TUNAOS_BRANDING_FAIL .* failed={re.escape(checks)}$")
