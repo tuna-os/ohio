@@ -218,7 +218,6 @@ config:
     cat > "%{install-root}${FIREFOX_SYSTEMCONFIG}/policies/policies.json" <<'EOF'
     {
       "policies": {
-        "SkipTermsOfUse": true,
         "OfferToSaveLoginsDefault": false
       }
     }

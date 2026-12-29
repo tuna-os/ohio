@@ -1379,7 +1379,7 @@ class SpeechDefaultsTests(unittest.TestCase):
 
 
 class FirefoxSystemconfigTests(unittest.TestCase):
-    """Flatpak Firefox systemconfig policies and reversible defaults (tuna-os/ohio#461)."""
+    """Flatpak Firefox systemconfig policies and reversible defaults (tuna-os/ohio#461, #474)."""
 
     COMMON = ROOT / "elements/bluefin/common.bst"
 
@@ -1397,9 +1397,9 @@ class FirefoxSystemconfigTests(unittest.TestCase):
         margin = min(indents) if indents else 0
         return "\n".join(line[margin:] if len(line) >= margin else line for line in lines)
 
-    def test_policies_skip_terms_and_disable_password_prompt_by_default(self) -> None:
+    def test_policies_omit_skip_terms_and_disable_password_prompt_by_default(self) -> None:
         policies = json.loads(self._heredoc("policies/policies.json"))["policies"]
-        self.assertIs(policies["SkipTermsOfUse"], True)
+        self.assertNotIn("SkipTermsOfUse", policies)
         self.assertIs(policies["OfferToSaveLoginsDefault"], False)
         self.assertNotIn("OfferToSaveLogins", policies)
 
