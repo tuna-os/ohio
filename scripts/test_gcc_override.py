@@ -41,6 +41,22 @@ class GccOverrideTests(unittest.TestCase):
         self.assertIn('#define TUNA_COLOR_FILTER_SCHEMA "org.tuna.shell.color-filter"', text)
         self.assertTrue(re.search(r'^\+.*g_settings_bind \(self->color_filter_settings, "enabled"', text, re.M))
 
+    def test_accessibility_offers_a_speech_page_that_spiel_and_orca_follow(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("panels/universal-access/cc-ua-speech-page.c", text)
+        self.assertRegex(text, re.compile(r"^\+template \$CcUaSpeechPage: Adw\.NavigationPage \{$", re.M))
+        self.assertRegex(text, re.compile(r'^\+#define ORCA_SPEECH_PATH "/org/gnome/orca/default/speech/"$', re.M))
+        self.assertRegex(text, re.compile(r'^\+ +g_settings_set_string \(self->orca_speech_settings, "synthesizer",$', re.M))
+        self.assertRegex(text, re.compile(r'^\+ +\$CcListRow voice_row \{$', re.M))
+        self.assertRegex(text, re.compile(r"^\+.*;Speech;Voice;Text;to;speech;TTS;Read;aloud;Piper;eSpeak;Narrator;", re.M))
+        self.assertIn("- tuna/spiel/libspiel.bst\n", ELEMENT.read_text())
+
+    def test_the_speech_page_writes_the_voice_to_tunas_read_aloud(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn('#define TUNA_SPEECH_SCHEMA "org.tuna.speech"', text)
+        for key in ("provider", "voice", "rate", "pitch", "shortcuts-enabled", "read-notifications"):
+            self.assertRegex(text, re.compile(rf'^\+.*"{key}"', re.M))
+
     def test_online_accounts_names_providers_it_has_no_strings_for(self) -> None:
         # The Matrix provider showed as "Other" (tuna-desktop#1546).
         text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))

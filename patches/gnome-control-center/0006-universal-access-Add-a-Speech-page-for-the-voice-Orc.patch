@@ -1,0 +1,760 @@
+From 4ab26b2406e91f9cdafc4bd3c157ebdb23ba2248 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Mon, 28 Dec 2026 23:15:25 +0000
+Subject: [PATCH] universal-access: Add a Speech page for the voice Orca and
+ Spiel use
+
+Settings has no place to pick the speech voice. Orca and other Spiel
+clients speak through libspiel, whose providers (eSpeak NG, Piper) are
+only reachable from Orca's own Preferences.
+
+Add a Speech row to Accessibility, and a Voice row below Screen Reader
+on Seeing, that open a page with the voice (provider and voice name, for
+the user's language), speed, pitch and a Test Voice button that speaks a
+sample through Spiel. The choice is written to libspiel (default-voice and
+the language mapping) and to Orca (speech-server-factory, synthesizer,
+voice family, rate, pitch), so Orca follows and other Spiel clients use it.
+Orca's keys are written only where its schemas are installed.
+
+The panel's keywords gain speech, voice, text to speech, tts, read aloud,
+piper, espeak, narrator and screen reader terms, so Settings' search and
+the shell's search provider find it.
+
+Upstream-Status: Inappropriate [depends on libspiel and Orca's settings layout; not in GNOME]
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ panels/universal-access/cc-ua-panel.blp       |  11 +
+ panels/universal-access/cc-ua-panel.c         |   4 +
+ panels/universal-access/cc-ua-seeing-page.blp |   8 +
+ panels/universal-access/cc-ua-speech-page.blp |  83 ++++
+ panels/universal-access/cc-ua-speech-page.c   | 469 ++++++++++++++++++
+ panels/universal-access/cc-ua-speech-page.h   |  14 +
+ .../gnome-universal-access-panel.desktop.in   |   2 +-
+ panels/universal-access/meson.build           |   4 +-
+ .../universal-access.gresource.xml            |   1 +
+ 9 files changed, 594 insertions(+), 2 deletions(-)
+ create mode 100644 panels/universal-access/cc-ua-speech-page.blp
+ create mode 100644 panels/universal-access/cc-ua-speech-page.c
+ create mode 100644 panels/universal-access/cc-ua-speech-page.h
+
+diff --git a/panels/universal-access/cc-ua-panel.blp b/panels/universal-access/cc-ua-panel.blp
+index 2677f41..390f068 100644
+--- a/panels/universal-access/cc-ua-panel.blp
++++ b/panels/universal-access/cc-ua-panel.blp
+@@ -34,6 +34,14 @@ template $CcUaPanel: $CcPanel {
+           action-target: "'hearing'";
+         }
+ 
++        $CcListRow speech_row {
++          title: _("S_peech");
++          icon-name: "audio-speakers-symbolic";
++          show-arrow: true;
++          action-name: "navigation.push";
++          action-target: "'speech'";
++        }
++
+         $CcListRow typing_row {
+           title: _("_Typing");
+           icon-name: "org.gnome.Settings-accessibility-typing-symbolic";
+@@ -67,6 +75,9 @@ template $CcUaPanel: $CcPanel {
+   [subpage]
+   $CcUaHearingPage hearing_page {}
+ 
++  [subpage]
++  $CcUaSpeechPage speech_page {}
++
+   [subpage]
+   $CcUaTypingPage typing_page {}
+ 
+diff --git a/panels/universal-access/cc-ua-panel.c b/panels/universal-access/cc-ua-panel.c
+index 8aa96fb..34270e4 100644
+--- a/panels/universal-access/cc-ua-panel.c
++++ b/panels/universal-access/cc-ua-panel.c
+@@ -39,6 +39,7 @@
+ #include "cc-ua-panel.h"
+ #include "cc-ua-resources.h"
+ #include "cc-ua-seeing-page.h"
++#include "cc-ua-speech-page.h"
+ #include "cc-ua-typing-page.h"
+ #include "cc-ua-zoom-page.h"
+ 
+@@ -48,6 +49,7 @@ struct _CcUaPanel {
+     AdwSwitchRow *show_ua_menu_row;
+     CcListRow *seeing_row;
+     CcListRow *hearing_row;
++    CcListRow *speech_row;
+     CcListRow *typing_row;
+     CcListRow *mouse_row;
+     CcListRow *zoom_row;
+@@ -92,12 +94,14 @@ cc_ua_panel_class_init (CcUaPanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcUaPanel, show_ua_menu_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaPanel, seeing_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaPanel, hearing_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaPanel, speech_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaPanel, typing_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaPanel, mouse_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaPanel, zoom_row);
+ 
+     g_type_ensure (CC_TYPE_UA_SEEING_PAGE);
+     g_type_ensure (CC_TYPE_UA_HEARING_PAGE);
++    g_type_ensure (CC_TYPE_UA_SPEECH_PAGE);
+     g_type_ensure (CC_TYPE_UA_TYPING_PAGE);
+     g_type_ensure (CC_TYPE_UA_MOUSE_PAGE);
+     g_type_ensure (CC_TYPE_UA_ZOOM_PAGE);
+diff --git a/panels/universal-access/cc-ua-seeing-page.blp b/panels/universal-access/cc-ua-seeing-page.blp
+index 638196c..35ee8a6 100644
+--- a/panels/universal-access/cc-ua-seeing-page.blp
++++ b/panels/universal-access/cc-ua-seeing-page.blp
+@@ -35,6 +35,14 @@ template $CcUaSeeingPage: Adw.NavigationPage {
+             activated => $configure_screen_reader_activated_cb(template);
+             end-icon-name: "external-link-symbolic";
+           }
++
++          $CcListRow voice_row {
++            title: _("_Voice");
++            subtitle: _("Choose the voice, speed and pitch");
++            show-arrow: true;
++            action-name: "navigation.push";
++            action-target: "'speech'";
++          }
+         }
+       }
+ 
+diff --git a/panels/universal-access/cc-ua-speech-page.blp b/panels/universal-access/cc-ua-speech-page.blp
+new file mode 100644
+index 0000000..de549f9
+--- /dev/null
++++ b/panels/universal-access/cc-ua-speech-page.blp
+@@ -0,0 +1,83 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $CcUaSpeechPage: Adw.NavigationPage {
++  title: _("Speech");
++  tag: "speech";
++  showing => $showing_cb(template);
++
++  child: Adw.ToolbarView {
++    [top]
++    Adw.HeaderBar {}
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup {
++        description: _("The screen reader and other apps that speak use this voice");
++
++        Adw.ComboRow voice_row {
++          title: _("_Voice");
++          use-underline: true;
++          enable-search: true;
++          sensitive: false;
++          notify::selected => $voice_selected_cb(template);
++        }
++
++        Adw.ActionRow {
++          title: _("_Speed");
++          use-underline: true;
++          activatable-widget: speed_scale;
++
++          Scale speed_scale {
++            valign: center;
++            width-request: 220;
++            draw-value: false;
++            adjustment: Adjustment speed_adjustment {
++              lower: 0;
++              upper: 100;
++              step-increment: 5;
++              page-increment: 10;
++              value: 50;
++            };
++            value-changed => $voice_properties_changed_cb(template);
++
++            accessibility {
++              label: _("Speed");
++            }
++          }
++        }
++
++        Adw.ActionRow {
++          title: _("_Pitch");
++          use-underline: true;
++          activatable-widget: pitch_scale;
++
++          Scale pitch_scale {
++            valign: center;
++            width-request: 220;
++            draw-value: false;
++            adjustment: Adjustment pitch_adjustment {
++              lower: 0;
++              upper: 10;
++              step-increment: 0.5;
++              page-increment: 1;
++              value: 5;
++            };
++            value-changed => $voice_properties_changed_cb(template);
++
++            accessibility {
++              label: _("Pitch");
++            }
++          }
++        }
++
++        Adw.ButtonRow test_row {
++          title: _("_Test Voice");
++          use-underline: true;
++          start-icon-name: "audio-speakers-symbolic";
++          sensitive: false;
++          activated => $test_activated_cb(template);
++        }
++      }
++    };
++  };
++}
+diff --git a/panels/universal-access/cc-ua-speech-page.c b/panels/universal-access/cc-ua-speech-page.c
+new file mode 100644
+index 0000000..80f787e
+--- /dev/null
++++ b/panels/universal-access/cc-ua-speech-page.c
+@@ -0,0 +1,469 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include <config.h>
++
++#include <glib/gi18n-lib.h>
++#include <math.h>
++#include <spiel/spiel.h>
++
++#include "cc-ua-speech-page.h"
++
++#define SPIEL_SCHEMA "org.monotonous.libspiel"
++#define ORCA_SPEECH_SCHEMA "org.gnome.Orca.Speech"
++#define ORCA_VOICE_SCHEMA "org.gnome.Orca.Voice"
++#define ORCA_SPEECH_PATH "/org/gnome/orca/default/speech/"
++#define ORCA_VOICE_PATH "/org/gnome/orca/default/voice-sets/default/default/"
++#define ORCA_SPIEL_FACTORY "spiel"
++#define SPEED_NORMAL 50
++
++struct _CcUaSpeechPage {
++    AdwNavigationPage parent_instance;
++
++    AdwComboRow *voice_row;
++    GtkScale *speed_scale;
++    GtkScale *pitch_scale;
++    AdwButtonRow *test_row;
++
++    SpielSpeaker *speaker;
++    GCancellable *cancellable;
++    GPtrArray *voices;
++    char *language;
++    gboolean updating;
++
++    GSettings *spiel_settings;
++    GSettings *orca_speech_settings;
++    GSettings *orca_voice_settings;
++};
++
++G_DEFINE_FINAL_TYPE (CcUaSpeechPage, cc_ua_speech_page, ADW_TYPE_NAVIGATION_PAGE)
++
++static void
++voice_list_free_func (gpointer voice)
++{
++    g_object_unref (voice);
++}
++
++static GSettings *
++new_settings_if_installed (const char *schema_id, const char *path)
++{
++    GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++    g_autoptr(GSettingsSchema) schema = NULL;
++
++    if (source)
++        schema = g_settings_schema_source_lookup (source, schema_id, TRUE);
++
++    if (!schema)
++        return NULL;
++
++    if (path)
++        return g_settings_new_with_path (schema_id, path);
++
++    return g_settings_new (schema_id);
++}
++
++static char *
++primary_language (const char *tag)
++{
++    g_autofree char *lowered = g_ascii_strdown (tag, -1);
++    g_auto(GStrv) parts = g_strsplit_set (lowered, "-_.@", 2);
++
++    return g_strdup (parts[0]);
++}
++
++static gboolean
++voice_speaks_language (SpielVoice *voice, const char *language)
++{
++    const char * const *languages = spiel_voice_get_languages (voice);
++
++    for (guint i = 0; languages && languages[i]; i++)
++      {
++        g_autofree char *voice_language = primary_language (languages[i]);
++
++        if (g_str_equal (voice_language, language))
++            return TRUE;
++      }
++
++    return FALSE;
++}
++
++static gboolean
++same_voice (SpielVoice *a, SpielVoice *b)
++{
++    return g_str_equal (spiel_provider_get_well_known_name (spiel_voice_get_provider (a)),
++                        spiel_provider_get_well_known_name (spiel_voice_get_provider (b))) &&
++           g_str_equal (spiel_voice_get_identifier (a), spiel_voice_get_identifier (b));
++}
++
++static gboolean
++list_has_voice (GPtrArray *voices, SpielVoice *voice)
++{
++    for (guint i = 0; i < voices->len; i++)
++      {
++        if (same_voice (g_ptr_array_index (voices, i), voice))
++            return TRUE;
++      }
++
++    return FALSE;
++}
++
++static char *
++voice_label (SpielVoice *voice)
++{
++    return g_strdup_printf ("%s - %s",
++                            spiel_provider_get_name (spiel_voice_get_provider (voice)),
++                            spiel_voice_get_name (voice));
++}
++
++static int
++compare_voice_labels (gconstpointer a, gconstpointer b)
++{
++    g_autofree char *label_a = voice_label ((SpielVoice *) a);
++    g_autofree char *label_b = voice_label ((SpielVoice *) b);
++
++    return g_utf8_collate (label_a, label_b);
++}
++
++static SpielVoice *
++find_orca_voice (CcUaSpeechPage *self)
++{
++    g_autofree char *synthesizer = NULL;
++    g_autofree char *voice_name = NULL;
++    SpielVoice *first_of_provider = NULL;
++
++    if (!self->orca_speech_settings || !self->orca_voice_settings)
++        return NULL;
++
++    synthesizer = g_settings_get_string (self->orca_speech_settings, "synthesizer");
++    voice_name = g_settings_get_string (self->orca_voice_settings, "family-name");
++
++    for (guint i = 0; i < self->voices->len; i++)
++      {
++        SpielVoice *voice = g_ptr_array_index (self->voices, i);
++        SpielProvider *provider = spiel_voice_get_provider (voice);
++
++        if (!g_str_equal (spiel_provider_get_well_known_name (provider), synthesizer))
++            continue;
++
++        if (g_str_equal (spiel_voice_get_name (voice), voice_name))
++            return voice;
++
++        if (!first_of_provider)
++            first_of_provider = voice;
++      }
++
++    return first_of_provider;
++}
++
++static SpielVoice *
++find_spiel_default_voice (CcUaSpeechPage *self)
++{
++    g_autofree char *provider_name = NULL;
++    g_autofree char *voice_identifier = NULL;
++    g_autoptr(GVariant) default_voice = NULL;
++    g_autoptr(GVariant) value = NULL;
++
++    if (!self->spiel_settings)
++        return NULL;
++
++    default_voice = g_settings_get_value (self->spiel_settings, "default-voice");
++    value = g_variant_get_maybe (default_voice);
++    if (!value)
++        return NULL;
++
++    g_variant_get (value, "(ss)", &provider_name, &voice_identifier);
++
++    for (guint i = 0; i < self->voices->len; i++)
++      {
++        SpielVoice *voice = g_ptr_array_index (self->voices, i);
++
++        if (g_str_equal (spiel_provider_get_well_known_name (spiel_voice_get_provider (voice)), provider_name) &&
++            g_str_equal (spiel_voice_get_identifier (voice), voice_identifier))
++            return voice;
++      }
++
++    return NULL;
++}
++
++static SpielVoice *
++selected_voice (CcUaSpeechPage *self)
++{
++    guint selected = adw_combo_row_get_selected (self->voice_row);
++
++    if (selected == GTK_INVALID_LIST_POSITION || selected >= self->voices->len)
++        return NULL;
++
++    return g_ptr_array_index (self->voices, selected);
++}
++
++static void
++rebuild_voice_list (CcUaSpeechPage *self)
++{
++    GListModel *all_voices;
++    g_autoptr(GtkStringList) labels = gtk_string_list_new (NULL);
++    g_autoptr(GPtrArray) voices = g_ptr_array_new_with_free_func (voice_list_free_func);
++    SpielVoice *current;
++    guint position = 0;
++
++    if (!self->speaker)
++        return;
++
++    all_voices = spiel_speaker_get_voices (self->speaker);
++    for (guint i = 0; i < g_list_model_get_n_items (all_voices); i++)
++      {
++        g_autoptr(SpielVoice) voice = g_list_model_get_item (all_voices, i);
++
++        if (voice_speaks_language (voice, self->language) && !list_has_voice (voices, voice))
++            g_ptr_array_add (voices, g_object_ref (voice));
++      }
++    g_ptr_array_sort_values (voices, compare_voice_labels);
++
++    g_clear_pointer (&self->voices, g_ptr_array_unref);
++    self->voices = g_steal_pointer (&voices);
++
++    current = find_orca_voice (self);
++    if (!current)
++        current = find_spiel_default_voice (self);
++
++    for (guint i = 0; i < self->voices->len; i++)
++      {
++        g_autofree char *label = voice_label (g_ptr_array_index (self->voices, i));
++
++        gtk_string_list_append (labels, label);
++        if (current && same_voice (current, g_ptr_array_index (self->voices, i)))
++            position = i;
++      }
++
++    self->updating = TRUE;
++    adw_combo_row_set_model (self->voice_row, G_LIST_MODEL (labels));
++    adw_combo_row_set_selected (self->voice_row, position);
++    self->updating = FALSE;
++
++    gtk_widget_set_sensitive (GTK_WIDGET (self->voice_row), self->voices->len > 0);
++    gtk_widget_set_sensitive (GTK_WIDGET (self->test_row), self->voices->len > 0);
++}
++
++static GVariant *
++language_voice_mapping_with (GSettings *settings, const char *language, SpielVoice *voice)
++{
++    g_autoptr(GVariant) mapping = g_settings_get_value (settings, "language-voice-mapping");
++    GVariantBuilder builder;
++    GVariantIter iter;
++    const char *key;
++    const char *provider;
++    const char *identifier;
++
++    g_variant_builder_init (&builder, G_VARIANT_TYPE ("a{s(ss)}"));
++    g_variant_iter_init (&iter, mapping);
++    while (g_variant_iter_next (&iter, "{&s(&s&s)}", &key, &provider, &identifier))
++      {
++        if (!g_str_equal (key, language))
++            g_variant_builder_add (&builder, "{s(ss)}", key, provider, identifier);
++      }
++
++    g_variant_builder_add (&builder, "{s(ss)}", language,
++                           spiel_provider_get_well_known_name (spiel_voice_get_provider (voice)),
++                           spiel_voice_get_identifier (voice));
++
++    return g_variant_builder_end (&builder);
++}
++
++static void
++save_spiel_voice (CcUaSpeechPage *self, SpielVoice *voice)
++{
++    const char *provider_name = spiel_provider_get_well_known_name (spiel_voice_get_provider (voice));
++    GVariant *default_voice = g_variant_new ("(ss)", provider_name, spiel_voice_get_identifier (voice));
++
++    if (!self->spiel_settings)
++        return;
++
++    g_settings_set_value (self->spiel_settings, "default-voice", g_variant_new_maybe (NULL, default_voice));
++    g_settings_set_value (self->spiel_settings, "language-voice-mapping",
++                          language_voice_mapping_with (self->spiel_settings, self->language, voice));
++}
++
++static void
++save_orca_voice (CcUaSpeechPage *self, SpielVoice *voice)
++{
++    if (!self->orca_speech_settings || !self->orca_voice_settings)
++        return;
++
++    g_settings_set_string (self->orca_speech_settings, "speech-server-factory", ORCA_SPIEL_FACTORY);
++    g_settings_set_string (self->orca_speech_settings, "synthesizer",
++                           spiel_provider_get_well_known_name (spiel_voice_get_provider (voice)));
++    g_settings_set_string (self->orca_voice_settings, "family-name", spiel_voice_get_name (voice));
++    g_settings_set_string (self->orca_voice_settings, "family-lang", self->language);
++    g_settings_set_boolean (self->orca_voice_settings, "established", TRUE);
++}
++
++static void
++save_orca_speed_and_pitch (CcUaSpeechPage *self)
++{
++    if (!self->orca_voice_settings)
++        return;
++
++    g_settings_set_int (self->orca_voice_settings, "rate", (int) gtk_range_get_value (GTK_RANGE (self->speed_scale)));
++    g_settings_set_double (self->orca_voice_settings, "pitch", gtk_range_get_value (GTK_RANGE (self->pitch_scale)));
++    g_settings_set_boolean (self->orca_voice_settings, "established", TRUE);
++}
++
++static void
++voice_selected_cb (CcUaSpeechPage *self)
++{
++    SpielVoice *voice = selected_voice (self);
++
++    if (self->updating || !voice)
++        return;
++
++    save_spiel_voice (self, voice);
++    save_orca_voice (self, voice);
++}
++
++static void
++voice_properties_changed_cb (CcUaSpeechPage *self)
++{
++    if (!self->updating)
++        save_orca_speed_and_pitch (self);
++}
++
++/* Orca's 0-100 speed scale and 0-10 pitch scale as its Spiel backend maps them */
++static double
++spiel_rate_for_speed (double speed)
++{
++    double rate;
++
++    if (speed >= 100)
++        return 10.0;
++
++    rate = speed / 50.0;
++    if (speed > SPEED_NORMAL)
++        rate += fmod (rate, 1.0) * 9;
++
++    return CLAMP (rate, 0.1, 10.0);
++}
++
++static void
++test_activated_cb (CcUaSpeechPage *self)
++{
++    SpielVoice *voice = selected_voice (self);
++    g_autoptr(SpielUtterance) utterance = NULL;
++
++    if (!self->speaker || !voice)
++        return;
++
++    utterance = spiel_utterance_new (_("This is how your computer will sound when it speaks."));
++    spiel_utterance_set_voice (utterance, voice);
++    spiel_utterance_set_rate (utterance, spiel_rate_for_speed (gtk_range_get_value (GTK_RANGE (self->speed_scale))));
++    spiel_utterance_set_pitch (utterance, CLAMP (gtk_range_get_value (GTK_RANGE (self->pitch_scale)) / 5.0, 0.0, 2.0));
++
++    spiel_speaker_cancel (self->speaker);
++    spiel_speaker_speak (self->speaker, utterance);
++}
++
++static void
++speaker_ready_cb (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++    CcUaSpeechPage *self;
++    g_autoptr(GError) error = NULL;
++    SpielSpeaker *speaker = spiel_speaker_new_finish (result, &error);
++
++    if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        return;
++
++    self = CC_UA_SPEECH_PAGE (user_data);
++    if (error)
++      {
++        g_warning ("Could not connect to Spiel: %s", error->message);
++        return;
++      }
++
++    self->speaker = speaker;
++    g_signal_connect_object (spiel_speaker_get_voices (speaker), "items-changed",
++                             G_CALLBACK (rebuild_voice_list), self, G_CONNECT_SWAPPED);
++    rebuild_voice_list (self);
++}
++
++static void
++showing_cb (CcUaSpeechPage *self)
++{
++    if (!self->speaker && !self->cancellable)
++      {
++        self->cancellable = g_cancellable_new ();
++        spiel_speaker_new (self->cancellable, speaker_ready_cb, self);
++      }
++}
++
++static void
++load_voice_properties (CcUaSpeechPage *self)
++{
++    if (!self->orca_voice_settings)
++        return;
++
++    self->updating = TRUE;
++    gtk_range_set_value (GTK_RANGE (self->speed_scale), g_settings_get_int (self->orca_voice_settings, "rate"));
++    gtk_range_set_value (GTK_RANGE (self->pitch_scale), g_settings_get_double (self->orca_voice_settings, "pitch"));
++    self->updating = FALSE;
++}
++
++static void
++cc_ua_speech_page_dispose (GObject *object)
++{
++    CcUaSpeechPage *self = CC_UA_SPEECH_PAGE (object);
++
++    if (self->cancellable)
++        g_cancellable_cancel (self->cancellable);
++
++    if (self->speaker)
++        spiel_speaker_cancel (self->speaker);
++
++    g_clear_object (&self->cancellable);
++    g_clear_object (&self->speaker);
++    g_clear_object (&self->spiel_settings);
++    g_clear_object (&self->orca_speech_settings);
++    g_clear_object (&self->orca_voice_settings);
++    g_clear_pointer (&self->voices, g_ptr_array_unref);
++    g_clear_pointer (&self->language, g_free);
++
++    G_OBJECT_CLASS (cc_ua_speech_page_parent_class)->dispose (object);
++}
++
++static void
++cc_ua_speech_page_class_init (CcUaSpeechPageClass *klass)
++{
++    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
++    GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++    object_class->dispose = cc_ua_speech_page_dispose;
++
++    gtk_widget_class_set_template_from_resource (widget_class,
++                                                 "/org/gnome/control-center/universal-access/cc-ua-speech-page.ui");
++
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, voice_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, speed_scale);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, pitch_scale);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, test_row);
++
++    gtk_widget_class_bind_template_callback (widget_class, showing_cb);
++    gtk_widget_class_bind_template_callback (widget_class, voice_selected_cb);
++    gtk_widget_class_bind_template_callback (widget_class, voice_properties_changed_cb);
++    gtk_widget_class_bind_template_callback (widget_class, test_activated_cb);
++}
++
++static void
++cc_ua_speech_page_init (CcUaSpeechPage *self)
++{
++    const char * const *locales = g_get_language_names ();
++
++    gtk_widget_init_template (GTK_WIDGET (self));
++
++    self->language = primary_language (locales[0]);
++    self->voices = g_ptr_array_new_with_free_func (voice_list_free_func);
++    self->spiel_settings = new_settings_if_installed (SPIEL_SCHEMA, NULL);
++    self->orca_speech_settings = new_settings_if_installed (ORCA_SPEECH_SCHEMA, ORCA_SPEECH_PATH);
++    self->orca_voice_settings = new_settings_if_installed (ORCA_VOICE_SCHEMA, ORCA_VOICE_PATH);
++
++    gtk_scale_add_mark (self->speed_scale, SPEED_NORMAL, GTK_POS_BOTTOM, NULL);
++    gtk_scale_add_mark (self->pitch_scale, 5, GTK_POS_BOTTOM, NULL);
++    load_voice_properties (self);
++}
+diff --git a/panels/universal-access/cc-ua-speech-page.h b/panels/universal-access/cc-ua-speech-page.h
+new file mode 100644
+index 0000000..40eb5b0
+--- /dev/null
++++ b/panels/universal-access/cc-ua-speech-page.h
+@@ -0,0 +1,14 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#pragma once
++
++#include <adwaita.h>
++
++G_BEGIN_DECLS
++
++#define CC_TYPE_UA_SPEECH_PAGE (cc_ua_speech_page_get_type ())
++G_DECLARE_FINAL_TYPE (CcUaSpeechPage, cc_ua_speech_page, CC, UA_SPEECH_PAGE, AdwNavigationPage)
++
++G_END_DECLS
+diff --git a/panels/universal-access/gnome-universal-access-panel.desktop.in b/panels/universal-access/gnome-universal-access-panel.desktop.in
+index 625390a..12751d2 100644
+--- a/panels/universal-access/gnome-universal-access-panel.desktop.in
++++ b/panels/universal-access/gnome-universal-access-panel.desktop.in
+@@ -11,4 +11,4 @@ StartupNotify=true
+ Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-DetailsSettings;
+ OnlyShowIn=GNOME;Unity;
+ # Translators: Search terms to find the Accessibility panel. Do NOT translate or localize the semicolons! The list MUST also end with a semicolon!
+-Keywords=Keyboard;Mouse;a11y;Accessibility;Universal;Access;Contrast;Cursor;Sound;Zoom;Screen;Reader;big;high;large;text;font;size;AccessX;Sticky;Keys;Slow;Bounce;Mouse;Double;click;Delay;Speed;Assist;Repeat;Blink;Pointer;find;locate;visual;hearing;audio;typing;animations;overamplification;magnify;magnifier;magnification;
++Keywords=Keyboard;Mouse;a11y;Accessibility;Universal;Access;Contrast;Cursor;Sound;Zoom;Screen;Reader;big;high;large;text;font;size;AccessX;Sticky;Keys;Slow;Bounce;Mouse;Double;click;Delay;Speed;Assist;Repeat;Blink;Pointer;find;locate;visual;hearing;audio;typing;animations;overamplification;magnify;magnifier;magnification;Speech;Voice;Text;to;speech;TTS;Read;aloud;Piper;eSpeak;Narrator;Orca;
+diff --git a/panels/universal-access/meson.build b/panels/universal-access/meson.build
+index b06c13a..9480176 100644
+--- a/panels/universal-access/meson.build
++++ b/panels/universal-access/meson.build
+@@ -16,6 +16,7 @@ ui_sources = files(
+   'cc-ua-mouse-page.blp',
+   'cc-ua-panel.blp',
+   'cc-ua-seeing-page.blp',
++  'cc-ua-speech-page.blp',
+   'cc-ua-typing-page.blp',
+   'cc-ua-zoom-page.blp',
+ )
+@@ -37,6 +38,7 @@ sources = files(
+   'cc-ua-hearing-page.c',
+   'cc-ua-mouse-page.c',
+   'cc-ua-seeing-page.c',
++  'cc-ua-speech-page.c',
+   'cc-ua-typing-page.c',
+   'cc-ua-zoom-page.c',
+ )
+@@ -49,7 +51,7 @@ sources += gnome.compile_resources(
+   dependencies: blueprints,
+ )
+ 
+-deps = common_deps + [m_dep]
++deps = common_deps + [m_dep, dependency('spiel-1.0')]
+ 
+ panels_libs += static_library(
+   cappletname,
+diff --git a/panels/universal-access/universal-access.gresource.xml b/panels/universal-access/universal-access.gresource.xml
+index 08eac08..67b712c 100644
+--- a/panels/universal-access/universal-access.gresource.xml
++++ b/panels/universal-access/universal-access.gresource.xml
+@@ -6,6 +6,7 @@
+     <file preprocess="xml-stripblanks">cc-ua-hearing-page.ui</file>
+     <file preprocess="xml-stripblanks">cc-ua-mouse-page.ui</file>
+     <file preprocess="xml-stripblanks">cc-ua-seeing-page.ui</file>
++    <file preprocess="xml-stripblanks">cc-ua-speech-page.ui</file>
+     <file preprocess="xml-stripblanks">cc-ua-typing-page.ui</file>
+     <file preprocess="xml-stripblanks">cc-ua-zoom-page.ui</file>
+     <file>left_ptr_24px.png</file>
+-- 
+2.56.0
+

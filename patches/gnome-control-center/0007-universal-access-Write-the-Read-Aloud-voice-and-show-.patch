@@ -1,0 +1,315 @@
+From 35ed738c98b0cef65ce1c779467b30fdb0cecb9a Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Mon, 28 Dec 2026 23:48:20 +0000
+Subject: [PATCH] universal-access: Write the Read Aloud voice and show its
+ settings on Speech
+
+Tuna Desktop's Read Aloud (org.tuna.speech) speaks with the voice, speed
+and pitch the user picks. Write them there as well as to Orca and libspiel,
+and, where the schema is installed, add a Read Aloud group to the Speech
+page: the shortcuts switch, the Speak Selection shortcut (opening Keyboard
+to change it) and reading notifications.
+
+Upstream-Status: Inappropriate [Tuna Desktop setting; GNOME has no Read Aloud]
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ panels/universal-access/cc-ua-speech-page.blp |  39 ++++
+ panels/universal-access/cc-ua-speech-page.c   | 166 +++++++++++++++---
+ 2 files changed, 185 insertions(+), 20 deletions(-)
+
+diff --git a/panels/universal-access/cc-ua-speech-page.blp b/panels/universal-access/cc-ua-speech-page.blp
+index de549f9..4cf3889 100644
+--- a/panels/universal-access/cc-ua-speech-page.blp
++++ b/panels/universal-access/cc-ua-speech-page.blp
+@@ -78,6 +78,45 @@ template $CcUaSpeechPage: Adw.NavigationPage {
+           activated => $test_activated_cb(template);
+         }
+       }
++
++      Adw.PreferencesGroup read_aloud_group {
++        visible: false;
++        title: _("Read Aloud");
++        description: _("Speaks selected text or a window when asked, without a screen reader. It stays quiet while Orca is running.");
++
++        Adw.SwitchRow read_aloud_shortcuts_row {
++          title: _("_Speak Selection and Read Window");
++          subtitle: _("Turn the Read Aloud shortcuts on");
++          use-underline: true;
++        }
++
++        Adw.ActionRow speak_selection_row {
++          title: _("Speak Selection S_hortcut");
++          use-underline: true;
++          activatable: true;
++          activated => $speak_selection_shortcut_activated_cb(template);
++
++          [suffix]
++          Label speak_selection_shortcut_label {
++            valign: center;
++
++            styles [
++              "dim-label",
++            ]
++          }
++
++          [suffix]
++          Image {
++            icon-name: "go-next-symbolic";
++          }
++        }
++
++        Adw.SwitchRow read_notifications_row {
++          title: _("Read _Notifications");
++          subtitle: _("Speak each notification as it arrives");
++          use-underline: true;
++        }
++      }
+     };
+   };
+ }
+diff --git a/panels/universal-access/cc-ua-speech-page.c b/panels/universal-access/cc-ua-speech-page.c
+index 80f787e..b414e8c 100644
+--- a/panels/universal-access/cc-ua-speech-page.c
++++ b/panels/universal-access/cc-ua-speech-page.c
+@@ -9,6 +9,7 @@
+ #include <spiel/spiel.h>
+ 
+ #include "cc-ua-speech-page.h"
++#include "shell/cc-window.h"
+ 
+ #define SPIEL_SCHEMA "org.monotonous.libspiel"
+ #define ORCA_SPEECH_SCHEMA "org.gnome.Orca.Speech"
+@@ -16,6 +17,13 @@
+ #define ORCA_SPEECH_PATH "/org/gnome/orca/default/speech/"
+ #define ORCA_VOICE_PATH "/org/gnome/orca/default/voice-sets/default/default/"
+ #define ORCA_SPIEL_FACTORY "spiel"
++#define TUNA_SPEECH_SCHEMA "org.tuna.speech"
++#define TUNA_KEYBINDINGS_SCHEMA "org.tuna.shell.keybindings"
++#define TUNA_SPEAK_SELECTION_KEY "speak-selection"
++#define TUNA_MIN_RATE 0.5
++#define TUNA_MAX_RATE 3.0
++#define TUNA_MIN_PITCH 0.5
++#define TUNA_MAX_PITCH 2.0
+ #define SPEED_NORMAL 50
+ 
+ struct _CcUaSpeechPage {
+@@ -25,6 +33,11 @@ struct _CcUaSpeechPage {
+     GtkScale *speed_scale;
+     GtkScale *pitch_scale;
+     AdwButtonRow *test_row;
++    GtkWidget *read_aloud_group;
++    AdwSwitchRow *read_aloud_shortcuts_row;
++    AdwSwitchRow *read_notifications_row;
++    AdwActionRow *speak_selection_row;
++    GtkLabel *speak_selection_shortcut_label;
+ 
+     SpielSpeaker *speaker;
+     GCancellable *cancellable;
+@@ -35,6 +48,8 @@ struct _CcUaSpeechPage {
+     GSettings *spiel_settings;
+     GSettings *orca_speech_settings;
+     GSettings *orca_voice_settings;
++    GSettings *tuna_speech_settings;
++    GSettings *tuna_keybindings_settings;
+ };
+ 
+ G_DEFINE_FINAL_TYPE (CcUaSpeechPage, cc_ua_speech_page, ADW_TYPE_NAVIGATION_PAGE)
+@@ -308,26 +323,6 @@ save_orca_speed_and_pitch (CcUaSpeechPage *self)
+     g_settings_set_boolean (self->orca_voice_settings, "established", TRUE);
+ }
+ 
+-static void
+-voice_selected_cb (CcUaSpeechPage *self)
+-{
+-    SpielVoice *voice = selected_voice (self);
+-
+-    if (self->updating || !voice)
+-        return;
+-
+-    save_spiel_voice (self, voice);
+-    save_orca_voice (self, voice);
+-}
+-
+-static void
+-voice_properties_changed_cb (CcUaSpeechPage *self)
+-{
+-    if (!self->updating)
+-        save_orca_speed_and_pitch (self);
+-}
+-
+-/* Orca's 0-100 speed scale and 0-10 pitch scale as its Spiel backend maps them */
+ static double
+ spiel_rate_for_speed (double speed)
+ {
+@@ -343,6 +338,66 @@ spiel_rate_for_speed (double speed)
+     return CLAMP (rate, 0.1, 10.0);
+ }
+ 
++static char *
++provider_short_name (SpielVoice *voice)
++{
++    const char *well_known_name = spiel_provider_get_well_known_name (spiel_voice_get_provider (voice));
++    g_auto(GStrv) parts = g_strsplit (well_known_name, ".", -1);
++
++    return g_ascii_strdown (g_strv_length (parts) > 1 ? parts[1] : parts[0], -1);
++}
++
++static void
++save_tuna_voice (CcUaSpeechPage *self, SpielVoice *voice)
++{
++    g_autofree char *provider = NULL;
++
++    if (!self->tuna_speech_settings)
++        return;
++
++    provider = provider_short_name (voice);
++    g_settings_set_string (self->tuna_speech_settings, "provider", provider);
++    g_settings_set_string (self->tuna_speech_settings, "voice", spiel_voice_get_identifier (voice));
++}
++
++static void
++save_tuna_speed_and_pitch (CcUaSpeechPage *self)
++{
++    double speed = gtk_range_get_value (GTK_RANGE (self->speed_scale));
++    double pitch = gtk_range_get_value (GTK_RANGE (self->pitch_scale));
++
++    if (!self->tuna_speech_settings)
++        return;
++
++    g_settings_set_double (self->tuna_speech_settings, "rate",
++                           CLAMP (spiel_rate_for_speed (speed), TUNA_MIN_RATE, TUNA_MAX_RATE));
++    g_settings_set_double (self->tuna_speech_settings, "pitch",
++                           CLAMP (pitch / 5.0, TUNA_MIN_PITCH, TUNA_MAX_PITCH));
++}
++
++static void
++voice_selected_cb (CcUaSpeechPage *self)
++{
++    SpielVoice *voice = selected_voice (self);
++
++    if (self->updating || !voice)
++        return;
++
++    save_spiel_voice (self, voice);
++    save_orca_voice (self, voice);
++    save_tuna_voice (self, voice);
++}
++
++static void
++voice_properties_changed_cb (CcUaSpeechPage *self)
++{
++    if (!self->updating)
++      {
++        save_orca_speed_and_pitch (self);
++        save_tuna_speed_and_pitch (self);
++      }
++}
++
+ static void
+ test_activated_cb (CcUaSpeechPage *self)
+ {
+@@ -394,6 +449,68 @@ showing_cb (CcUaSpeechPage *self)
+       }
+ }
+ 
++static gboolean
++settings_has_key (GSettings *settings, const char *key)
++{
++    g_autoptr(GSettingsSchema) schema = NULL;
++
++    g_object_get (settings, "settings-schema", &schema, NULL);
++
++    return g_settings_schema_has_key (schema, key);
++}
++
++static void
++update_speak_selection_shortcut (CcUaSpeechPage *self)
++{
++    g_auto(GStrv) accelerators = g_settings_get_strv (self->tuna_keybindings_settings, TUNA_SPEAK_SELECTION_KEY);
++    g_autofree char *label = NULL;
++    guint key = 0;
++    GdkModifierType modifiers = 0;
++
++    if (accelerators[0] && gtk_accelerator_parse (accelerators[0], &key, &modifiers))
++        label = gtk_accelerator_get_label (key, modifiers);
++
++    gtk_label_set_label (self->speak_selection_shortcut_label, label ? label : _("Disabled"));
++}
++
++static void
++speak_selection_shortcut_activated_cb (CcUaSpeechPage *self)
++{
++    g_autoptr(GError) error = NULL;
++    CcWindow *window = CC_WINDOW (gtk_widget_get_root (GTK_WIDGET (self)));
++
++    if (!cc_window_set_active_panel_from_id (window, "keyboard", NULL, &error))
++        g_warning ("Failed to activate 'keyboard' panel: %s", error->message);
++}
++
++static void
++setup_read_aloud (CcUaSpeechPage *self)
++{
++    self->tuna_speech_settings = new_settings_if_installed (TUNA_SPEECH_SCHEMA, NULL);
++    self->tuna_keybindings_settings = new_settings_if_installed (TUNA_KEYBINDINGS_SCHEMA, NULL);
++
++    if (!self->tuna_speech_settings)
++        return;
++
++    g_settings_bind (self->tuna_speech_settings, "shortcuts-enabled", self->read_aloud_shortcuts_row, "active",
++                     G_SETTINGS_BIND_DEFAULT);
++    g_settings_bind (self->tuna_speech_settings, "read-notifications", self->read_notifications_row, "active",
++                     G_SETTINGS_BIND_DEFAULT);
++
++    if (self->tuna_keybindings_settings && settings_has_key (self->tuna_keybindings_settings, TUNA_SPEAK_SELECTION_KEY))
++      {
++        g_signal_connect_object (self->tuna_keybindings_settings, "changed::" TUNA_SPEAK_SELECTION_KEY,
++                                 G_CALLBACK (update_speak_selection_shortcut), self, G_CONNECT_SWAPPED);
++        update_speak_selection_shortcut (self);
++      }
++    else
++      {
++        gtk_widget_set_visible (GTK_WIDGET (self->speak_selection_row), FALSE);
++      }
++
++    gtk_widget_set_visible (self->read_aloud_group, TRUE);
++}
++
+ static void
+ load_voice_properties (CcUaSpeechPage *self)
+ {
+@@ -422,6 +539,8 @@ cc_ua_speech_page_dispose (GObject *object)
+     g_clear_object (&self->spiel_settings);
+     g_clear_object (&self->orca_speech_settings);
+     g_clear_object (&self->orca_voice_settings);
++    g_clear_object (&self->tuna_speech_settings);
++    g_clear_object (&self->tuna_keybindings_settings);
+     g_clear_pointer (&self->voices, g_ptr_array_unref);
+     g_clear_pointer (&self->language, g_free);
+ 
+@@ -443,11 +562,17 @@ cc_ua_speech_page_class_init (CcUaSpeechPageClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, speed_scale);
+     gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, pitch_scale);
+     gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, test_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, read_aloud_group);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, read_aloud_shortcuts_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, read_notifications_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, speak_selection_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, speak_selection_shortcut_label);
+ 
+     gtk_widget_class_bind_template_callback (widget_class, showing_cb);
+     gtk_widget_class_bind_template_callback (widget_class, voice_selected_cb);
+     gtk_widget_class_bind_template_callback (widget_class, voice_properties_changed_cb);
+     gtk_widget_class_bind_template_callback (widget_class, test_activated_cb);
++    gtk_widget_class_bind_template_callback (widget_class, speak_selection_shortcut_activated_cb);
+ }
+ 
+ static void
+@@ -466,4 +591,5 @@ cc_ua_speech_page_init (CcUaSpeechPage *self)
+     gtk_scale_add_mark (self->speed_scale, SPEED_NORMAL, GTK_POS_BOTTOM, NULL);
+     gtk_scale_add_mark (self->pitch_scale, 5, GTK_POS_BOTTOM, NULL);
+     load_voice_properties (self);
++    setup_read_aloud (self);
+ }
+-- 
+2.56.0
+

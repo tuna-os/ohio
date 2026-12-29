@@ -1,7 +1,10 @@
 # Orca speaks through Spiel by default, with the eSpeak NG provider: instant
 # key echo at high rates (17.5 ms median against Speech Dispatcher's 25 ms
 # with the forked libspiel), and Say All that follows SSML marks. Piper is a
-# synthesizer choice away in Orca's Preferences (Speech, Synthesizer).
+# synthesizer choice away in Settings > Accessibility > Speech (or Orca's
+# Preferences). Orca speaks everything, key echo and Say All, with one
+# synthesizer, so Piper for reading and eSpeak NG for key echo is not
+# possible; the Speech page sets it for both.
 #
 # These go in the distro dconf system database, for Orca's default profile.
 # Stock Orca reads only user values and would ignore them; Ohio's
