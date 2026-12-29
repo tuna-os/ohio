@@ -20,7 +20,8 @@ trap 'umount "$ROOT" 2>/dev/null || true; rmdir "$ROOT"' EXIT
 mount "$PART" "$ROOT"
 
 shopt -s nullglob
-etcs=("$ROOT"/state/deploy/*/etc)
+# The installer GUI puts a btrfs root in the @ subvolume.
+etcs=("$ROOT"/state/deploy/*/etc "$ROOT"/@/state/deploy/*/etc)
 (( ${#etcs[@]} )) || { echo "no composefs deployment /etc under $PART" >&2; ls -la "$ROOT" "$ROOT/state" >&2 || true; exit 1; }
 
 for etc in "${etcs[@]}"; do

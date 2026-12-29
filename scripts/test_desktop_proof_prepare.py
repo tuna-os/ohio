@@ -14,8 +14,8 @@ PREPARE = Path(__file__).resolve().parent / "desktop-proof-prepare.sh"
 # it, which also leaves the mount point empty for the script's rmdir. dconf
 # records its arguments, with the mount point cut off.
 STUBS = {
-    "mount": 'mkdir -p "$2/state/deploy/test/etc"\n',
-    "umount": 'mv "$1/state" "$RECORD/state"\n',
+    "mount": 'mkdir -p "$2/$SUBVOL/state/deploy/test/etc"\n',
+    "umount": 'mv "$1"/* "$RECORD/"\n',
     "dconf": 'echo "$1 ${2#*/state/}" >"$RECORD/dconf"\nexit "$DCONF_STATUS"\n',
 }
 
@@ -27,7 +27,7 @@ class DesktopProofPrepareTests(unittest.TestCase):
         self.record = Path(tmp.name)
         self.etc = self.record / "state/deploy/test/etc"
 
-    def prepare(self, dconf_status: int = 0) -> subprocess.CompletedProcess[str]:
+    def prepare(self, dconf_status: int = 0, subvol: str = ".") -> subprocess.CompletedProcess[str]:
         bindir = self.record / "bin"
         bindir.mkdir()
         for name, body in STUBS.items():
@@ -37,7 +37,7 @@ class DesktopProofPrepareTests(unittest.TestCase):
         return subprocess.run(
             ["bash", str(PREPARE), "/dev/fake", "ohiotest"],
             env=dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
-                     RECORD=str(self.record), DCONF_STATUS=str(dconf_status)),
+                     RECORD=str(self.record), DCONF_STATUS=str(dconf_status), SUBVOL=subvol),
             capture_output=True, text=True, check=False, timeout=60)
 
     def test_logs_the_user_in_automatically(self) -> None:
@@ -62,6 +62,13 @@ class DesktopProofPrepareTests(unittest.TestCase):
         unit = self.etc / "systemd/user/gnome-initial-setup-first-login.service"
         self.assertTrue(unit.is_symlink(), "the first-login Initial Setup is not masked")
         self.assertEqual(os.readlink(unit), "/dev/null")
+
+    def test_finds_the_deployment_in_the_btrfs_root_subvolume(self) -> None:
+        # The installer GUI's recipe asks for btrfs subvolumes.
+        self.etc = self.record / "@/state/deploy/test/etc"
+        result = self.prepare(subvol="@")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.etc / "gdm/custom.conf").is_file())
 
     def test_a_dconf_failure_stops_the_install(self) -> None:
         self.assertNotEqual(self.prepare(dconf_status=1).returncode, 0)
