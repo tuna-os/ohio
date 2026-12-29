@@ -446,6 +446,7 @@ config:
     for patch in patches/rune-*.patch; do
       patch -d .deps/rune -p1 < "$patch"
     done
+    sed -i 's/^\[workspace\]$/[workspace]\nexclude = [".deps"]/' Cargo.toml
     cat >> Cargo.toml <<'PATCH'
 
     [patch."https://github.com/anomalyco/rune"]
