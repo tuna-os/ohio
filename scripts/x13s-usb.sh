@@ -19,23 +19,23 @@ kargs=(--karg splash --karg quiet --karg systemd.firstboot=no)
 
 rm -f "$out"
 truncate -s "$size" "$out"
-# bootc reads partition types from the udev database right after it creates
-# the partitions. A loop device's new partitions are not in it yet, so keep
-# refreshing it while bootc runs.
-(while :; do udevadm trigger --subsystem-match=block --action=change 2>/dev/null; udevadm settle -t 2 2>/dev/null; sleep 0.3; done) &
-refresher=$!
-trap 'kill $refresher 2>/dev/null || true' EXIT
+# bootc has to run from a container whose lsblk can report partition types.
+# Ohio's lsblk cannot, and bootc mounts the host's /run/udev, which also
+# disables its blkid fallback, so installing from Ohio's own bootc fails with
+# "root partition 2 has type <none>". Run bootc from another image instead and
+# point it at the Ohio image.
+installer=${INSTALLER:-quay.io/fedora/fedora-bootc:44}
+podman image exists "$installer" || podman pull -q "$installer" >/dev/null
 podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-    -e RUST_LOG -v /var/lib/containers:/var/lib/containers -v /dev:/dev \
-    -v "$(dirname "$out"):/data" "$image" \
+    -v /var/lib/containers:/var/lib/containers -v /dev:/dev \
+    -v "$(dirname "$out"):/data" "$installer" \
     bootc install to-disk --via-loopback "/data/${out##*/}" --wipe --generic-image \
-    --filesystem btrfs --composefs-backend --bootloader systemd "${kargs[@]}"
-kill "$refresher" 2>/dev/null || true
+    --filesystem btrfs --composefs-backend --bootloader systemd "${kargs[@]}" \
+    --source-imgref "containers-storage:$image" --target-imgref "$image"
 
 work=$(mktemp -d)
 loop=
 cleanup() {
-    kill "$refresher" 2>/dev/null || true
     umount "$work" 2>/dev/null || true
     [ -z "$loop" ] || losetup -d "$loop"
     rmdir "$work"
