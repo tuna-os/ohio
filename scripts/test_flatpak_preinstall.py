@@ -1073,6 +1073,148 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
             self.assertTrue(state_path.is_file())
             self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
 
+    def test_etc_differently_named_override_changes_branch(self) -> None:
+        wrapper = self._real_execstart_target()
+        firefox_beta = "app/org.mozilla.firefox/x86_64/beta"
+        firefox_stable = "app/org.mozilla.firefox/x86_64/stable"
+        other_core = [
+            "app/io.github.kolunmi.Bazaar/x86_64/stable",
+            "app/org.tunaos.blueshell/x86_64/stable",
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            env, fp_state, _, _, _, etc_pre = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": [firefox_beta, *other_core],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": [firefox_stable, firefox_beta, other_core[0]],
+                        "flatpark": [other_core[1]],
+                    },
+                },
+            )
+            (etc_pre / "firefox-beta.preinstall").write_text(
+                "[Flatpak Preinstall org.mozilla.firefox]\nBranch=beta\n",
+                encoding="utf-8",
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            installed = json.loads(fp_state.read_text(encoding="utf-8"))["installed"]
+            self.assertIn(firefox_beta, installed)
+            self.assertNotIn(firefox_stable, installed)
+            state_data = json.loads(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).read_text(encoding="utf-8"))
+            self.assertIn("app/org.mozilla.firefox/beta", state_data["completed"])
+            self.assertNotIn("app/org.mozilla.firefox/stable", state_data["completed"])
+
+    def test_etc_same_named_partial_override_preserves_usr_branch(self) -> None:
+        wrapper = self._real_execstart_target()
+        firefox_stable = "app/org.mozilla.firefox/x86_64/stable"
+        firefox_beta = "app/org.mozilla.firefox/x86_64/beta"
+        other_core = [
+            "app/io.github.kolunmi.Bazaar/x86_64/stable",
+            "app/org.tunaos.blueshell/x86_64/stable",
+        ]
+        # Same filename as /usr with only CollectionID= must preserve Branch=stable.
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            env, _, _, _, _, etc_pre = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": [firefox_stable, *other_core],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": [firefox_stable, firefox_beta, other_core[0]],
+                        "flatpark": [other_core[1]],
+                    },
+                },
+            )
+            (etc_pre / "org.mozilla.firefox.preinstall").write_text(
+                "[Flatpak Preinstall org.mozilla.firefox]\nCollectionID=org.flathub.Stable\n",
+                encoding="utf-8",
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            state_data = json.loads(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).read_text(encoding="utf-8"))
+            self.assertIn("app/org.mozilla.firefox/stable", state_data["completed"])
+            self.assertNotIn("app/org.mozilla.firefox/*", state_data["completed"])
+
+        # Only beta installed while stable is published must fail (not match '*').
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            env, _, _, _, _, etc_pre = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": [firefox_beta, *other_core],
+                    "install_on_online": [],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": [firefox_stable, firefox_beta, other_core[0]],
+                        "flatpark": [other_core[1]],
+                    },
+                },
+            )
+            (etc_pre / "org.mozilla.firefox.preinstall").write_text(
+                "[Flatpak Preinstall org.mozilla.firefox]\nCollectionID=org.flathub.Stable\n",
+                encoding="utf-8",
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("org.mozilla.firefox", r.stderr)
+
+    def test_omitted_branch_defaults_to_master(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+        master_ref = "app/org.example.MasterApp/x86_64/master"
+        stable_ref = "app/org.example.MasterApp/x86_64/stable"
+        preinstall_text = "[Flatpak Preinstall org.example.MasterApp]\nIsRuntime=false\n"
+
+        with tempfile.TemporaryDirectory() as d:
+            env, _, _, _, _, _ = self._setup_env(
+                Path(d),
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": [*core_refs, master_ref],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": [*core_refs[:2], master_ref, stable_ref],
+                        "flatpark": core_refs[2:],
+                    },
+                },
+                extra_preinstalls={"org.example.MasterApp.preinstall": preinstall_text},
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            state_data = json.loads(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).read_text(encoding="utf-8"))
+            self.assertIn("app/org.example.MasterApp/master", state_data["completed"])
+            self.assertNotIn("app/org.example.MasterApp/*", state_data["completed"])
+
+        # Installing only stable must not satisfy an omitted Branch= (which means master).
+        with tempfile.TemporaryDirectory() as d:
+            env, _, _, _, _, _ = self._setup_env(
+                Path(d),
+                {
+                    "online": True,
+                    "installed": [*core_refs, stable_ref],
+                    "install_on_online": [],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": [*core_refs[:2], master_ref, stable_ref],
+                        "flatpark": core_refs[2:],
+                    },
+                },
+                extra_preinstalls={"org.example.MasterApp.preinstall": preinstall_text},
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("org.example.MasterApp", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

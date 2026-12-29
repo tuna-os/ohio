@@ -53,12 +53,19 @@ SECTION_PREFIX = "Flatpak Preinstall "
 class PreinstallRef:
     is_runtime: bool
     ref_id: str
-    branch: str | None
+    branch: str
 
     @property
     def key(self) -> str:
         kind = "runtime" if self.is_runtime else "app"
-        return f"{kind}/{self.ref_id}/{self.branch or '*'}"
+        return f"{kind}/{self.ref_id}/{self.branch}"
+
+
+@dataclass
+class _PreinstallEntry:
+    is_runtime: bool = False
+    branch: str = "master"
+    install: bool = True
 
 
 def parse_bool(raw: str, default: bool) -> bool:
@@ -71,26 +78,19 @@ def parse_bool(raw: str, default: bool) -> bool:
 
 
 def _collect_preinstall_paths(usr_dir: Path, etc_dir: Path) -> list[Path]:
-    """Return ordered .preinstall paths: /usr first (unshadowed), then /etc."""
-    etc_entries: dict[str, Path] = {}
-    if etc_dir.is_dir():
-        for entry in sorted(etc_dir.iterdir()):
-            if entry.name.endswith(".preinstall"):
-                etc_entries[entry.name] = entry
-
+    """Return ordered .preinstall paths: /usr first, then /etc."""
     paths: list[Path] = []
-    if usr_dir.is_dir():
-        for entry in sorted(usr_dir.iterdir()):
-            if entry.name.endswith(".preinstall") and entry.name not in etc_entries:
-                paths.append(entry)
-    for name in sorted(etc_entries):
-        paths.append(etc_entries[name])
+    for directory in (usr_dir, etc_dir):
+        if directory.is_dir():
+            for entry in sorted(directory.iterdir()):
+                if entry.name.endswith(".preinstall"):
+                    paths.append(entry)
     return paths
 
 
 def load_declared_refs(usr_dir: Path, etc_dir: Path) -> list[PreinstallRef]:
-    """Collect active declared preinstall refs, honoring /etc overrides and masks."""
-    entries: dict[tuple[bool, str, str | None], bool] = {}
+    """Collect active declared preinstall refs, merging /usr then /etc by ID."""
+    entries: dict[str, _PreinstallEntry] = {}
     for path in _collect_preinstall_paths(usr_dir, etc_dir):
         try:
             if path.is_symlink() and os.readlink(path) == "/dev/null":
@@ -116,21 +116,18 @@ def load_declared_refs(usr_dir: Path, etc_dir: Path) -> list[PreinstallRef]:
             ref_id = section[len(SECTION_PREFIX):].strip()
             if not ref_id:
                 continue
-            is_runtime = parse_bool(parser.get(section, "IsRuntime", fallback="false"), False)
-            branch_raw = parser.get(section, "Branch", fallback="").strip()
-            branch: str | None = branch_raw or None
-            install = parse_bool(parser.get(section, "Install", fallback="true"), True)
-            if not install and branch is None:
-                # An Install=false override without Branch disables all branches for that ID.
-                for key in list(entries):
-                    if key[0] == is_runtime and key[1] == ref_id:
-                        entries[key] = False
-            entries[(is_runtime, ref_id, branch)] = install
+            entry = entries.setdefault(ref_id, _PreinstallEntry())
+            if parser.has_option(section, "IsRuntime"):
+                entry.is_runtime = parse_bool(parser.get(section, "IsRuntime"), entry.is_runtime)
+            if parser.has_option(section, "Branch"):
+                entry.branch = parser.get(section, "Branch").strip() or "master"
+            if parser.has_option(section, "Install"):
+                entry.install = parse_bool(parser.get(section, "Install"), entry.install)
 
     return [
-        PreinstallRef(is_runtime=is_rt, ref_id=ref_id, branch=branch)
-        for (is_rt, ref_id, branch), install in entries.items()
-        if install
+        PreinstallRef(is_runtime=entry.is_runtime, ref_id=ref_id, branch=entry.branch)
+        for ref_id, entry in entries.items()
+        if entry.install
     ]
 
 
@@ -198,12 +195,7 @@ def parse_remote_names(stdout: str) -> list[str]:
 
 
 def matches_ref_set(entry: PreinstallRef, ref_set: set[tuple[bool, str, str]]) -> bool:
-    for is_runtime, ref_id, branch in ref_set:
-        if is_runtime != entry.is_runtime or ref_id != entry.ref_id:
-            continue
-        if entry.branch is None or branch == entry.branch:
-            return True
-    return False
+    return (entry.is_runtime, entry.ref_id, entry.branch) in ref_set
 
 
 def load_state(state_file: Path) -> tuple[set[str], set[str]]:
