@@ -118,6 +118,25 @@ config:
     rm -f expected-configs.orig
 
   - |
+    # Options that the shared audit expects and that this kernel cannot enable
+    # on arm64 (legacy PCI network cards and x86-only drivers).
+    if [ "%{arch}" = aarch64 ]; then
+      for sym in TYPHOON VORTEX NE2K_PCI ADAPTEC_STARFIRE ET131X AQTION BNA CHELSIO_T1 \
+                 CHELSIO_T1_1G CHELSIO_T3 CHELSIO_T4 CHELSIO_T4VF ENIC NET_TULIP \
+                 DE2104X DM9102 TULIP ULI526X WINBOND_840 DL2K BE2NET BE2NET_BE2 \
+                 BE2NET_BE3 BE2NET_LANCER BE2NET_SKYHAWK GVE KSZ884X_PCI NATSEMI \
+                 NS83820 R6040 SC92031 SIS190 SIS900 CASSINI HAPPYMEAL NIU SUNGEM \
+                 TEHUTI VIA_RHINE VIA_VELOCITY INPUT_SOC_BUTTON_ARRAY INTEL_SKL_INT3472 \
+                 PATA_PCMCIA SCSI_ISCI SENSORS_SURFACE_FAN SENSORS_SURFACE_TEMP \
+                 SND_AMD_ASOC_ACP63 SND_AMD_ASOC_REMBRANDT SND_AMD_ASOC_RENOIR \
+                 SND_SOC_AMD_ACP_PCI SND_SOC_SOF_AMD_ACP70 SND_SOC_SOF_AMD_RENOIR \
+                 TOUCHSCREEN_DMI VBOXSF_FS VIDEO_INTEL_IPU7 VMWARE_VMCI_VSOCKETS \
+                 XEN_PVH; do
+        sed -i "/^\(CONFIG_\)\{0,1\}${sym}$/d" expected-configs
+      done
+    fi
+
+  - |
     make -j1 olddefconfig
 
   - |
