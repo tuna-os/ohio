@@ -150,4 +150,11 @@ if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
 	$SSH 'ROOT_PART=/dev/vda2; [ -b /dev/vda3 ] && ROOT_PART=/dev/vda3; sudo bash /tmp/initial-setup-proof-prepare.sh "$ROOT_PART"'
 fi
 
+if [[ "${TUNA_SETUP_PROOF:-0}" == 1 ]]; then
+	echo "Tuna Setup proof: first login runs tuna-setup on the installed system..."
+	$SCP "${SCRIPT_DIR}/tuna-setup-proof-prepare.sh" liveuser@127.0.0.1:/tmp/tuna-setup-proof-prepare.sh
+	# shellcheck disable=SC2016
+	$SSH 'ROOT_PART=/dev/vda2; [ -b /dev/vda3 ] && ROOT_PART=/dev/vda3; sudo bash /tmp/tuna-setup-proof-prepare.sh "$ROOT_PART"'
+fi
+
 install_qemu_shutdown

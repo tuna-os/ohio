@@ -1,0 +1,1 @@
+First login runs Tuna Setup, GNOME Initial Setup's first-login pages on Rune with Online Accounts and AI Assistant. app=gnome in /etc/tuna/initial-setup.conf brings back GNOME Initial Setup, which also starts when Tuna Setup is missing or quits early.

@@ -12,6 +12,9 @@ depends:
   - tuna/greeter.bst
   # Tuna Desktop on Rune: an extra, experimental session to pick at login.
   - tuna/runa.bst
+  # Tuna Setup, first login's pages on Rune; GNOME Initial Setup stays the
+  # fallback (elements/tuna/tuna-setup.bst).
+  - tuna/tuna-setup.bst
   # Spiel speech synthesis: libspiel, the eSpeak NG and Piper speech
   # providers and the default Piper voice (docs/speech.md).
   - tuna/spiel/spiel.bst
