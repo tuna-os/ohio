@@ -1,0 +1,1 @@
+Read Aloud: Super+Alt+V speaks the selected text and Super+Alt+W reads the window, through Spiel with a small controller, in both shells. Notifications can be read aloud, and Quick Settings can show a Read Aloud tile.

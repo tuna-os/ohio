@@ -3479,6 +3479,8 @@ depends:
 - freedesktop-sdk.bst:components/python3.bst
 # Extensions that declare dbus-talk (Valent, BudsLink) do not start without it.
 - freedesktop-sdk.bst:components/xdg-dbus-proxy.bst
+# tuna-read-aloud speaks through libspiel's spiel tool.
+- tuna/spiel/libspiel.bst
 
 environment:
   TUNA_VERSION: v1.0.0-beta.3+main
@@ -3496,7 +3498,7 @@ config:
     # has them: the crash-to-agent service (tuna-desktop#1927), the tuna-mcp
     # server (#1920) and the dictation IBus engine (#1925).
     agents=""
-    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation; do
+    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation read-aloud:tuna-read-aloud; do
       if grep -q "\"crates/${crate%%:*}\"" Cargo.toml; then
         agents="$agents -p ${crate#*:}"
       fi
@@ -3561,6 +3563,18 @@ config:
         "%{install-root}%{datadir}/ibus/component/tuna-dictation.xml"
       install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
         "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+    fi
+  - |
+    # Read Aloud (tuna-desktop#3565): D-Bus activated on the first Speak
+    # Selection, it speaks through libspiel and never beside Orca.
+    if [ -x target/release/tuna-read-aloud ]; then
+      install -Dm0755 target/release/tuna-read-aloud "%{install-root}%{bindir}/tuna-read-aloud"
+      install -Dm0644 share/systemd/user/tuna-read-aloud.service \
+        "%{install-root}%{prefix}/lib/systemd/user/tuna-read-aloud.service"
+      install -Dm0644 share/dbus-1/services/org.tuna.ReadAloud.service \
+        "%{install-root}%{datadir}/dbus-1/services/org.tuna.ReadAloud.service"
+      install -Dm0644 share/glib-2.0/schemas/org.tuna.speech.gschema.xml \
+        "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml"
     fi
   - install -Dm0755 packaging/marlin/tuna-geoclue-agent-policy "%{install-root}%{prefix}/libexec/tuna-geoclue-agent-policy"
   - install -d "%{install-root}%{datadir}/tuna-desktop/icons"
