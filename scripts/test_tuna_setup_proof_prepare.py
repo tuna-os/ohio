@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Run tuna-setup-proof-prepare.sh against a fake installed disk."""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+PREPARE = Path(__file__).resolve().parent / "tuna-setup-proof-prepare.sh"
+STUBS = {
+    "mount": 'mkdir -p "$2/state/deploy/test/etc/systemd/user"\n'
+             'ln -s /dev/null "$2/state/deploy/test/etc/systemd/user/gnome-initial-setup-first-login.service"\n',
+    "umount": 'mv "$1/state" "$RECORD/state"\n',
+}
+
+
+class TunaSetupProofPrepareTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.record = Path(tmp.name)
+        self.etc = self.record / "state/deploy/test/etc"
+        bindir = self.record / "bin"
+        bindir.mkdir()
+        for name, body in STUBS.items():
+            stub = bindir / name
+            stub.write_text("#!/usr/bin/bash\n" + body)
+            stub.chmod(0o755)
+        self.result = subprocess.run(
+            ["bash", str(PREPARE), "/dev/fake"],
+            env=dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", RECORD=str(self.record)),
+            capture_output=True, text=True, check=False, timeout=60)
+
+    def test_selects_tuna_setup(self) -> None:
+        self.assertEqual(self.result.returncode, 0, self.result.stderr)
+        self.assertEqual((self.etc / "tuna/initial-setup.conf").read_text(), "app=tuna-setup\n")
+
+    def test_first_login_unit_is_no_longer_masked(self) -> None:
+        self.assertFalse((self.etc / "systemd/user/gnome-initial-setup-first-login.service").exists())
+
+    def test_marker_unit_is_enabled(self) -> None:
+        wants = self.etc / "systemd/system/multi-user.target.wants/ohio-tuna-setup-proof.service"
+        self.assertTrue(wants.is_symlink())
+        self.assertIn("OHIO_TUNA_SETUP_OK", (self.etc / "ohio-e2e/tuna-setup-proof.sh").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
