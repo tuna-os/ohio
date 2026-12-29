@@ -17,7 +17,7 @@
 #     authenticates (scripts/pam-auth-check.py runs that stack);
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
-#   - the experimental Runa session is installed beside the default one;
+#   - the default session runs Runa, and the GTK fallback session is installed;
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
@@ -110,6 +110,27 @@ fi
 state=$(systemctl --user is-active localsearch-3.service)
 if [ "$state" = active ]; then ok "localsearch-3.service is active"; else fail "localsearch-3.service is $state"; fi
 
+echo "Default session"
+# The proof logs in to the default session, "Tuna Desktop" (tuna.desktop),
+# which runs Runa; the GTK shell is tuna-gtk.desktop (elements/tuna/runa.bst).
+# The checks below read that shell's lines in the journal.
+shell=runa-tuna
+if grep -qx 'Exec=env TUNA_SHELL_BIN=runa-tuna tuna-session' /usr/share/wayland-sessions/tuna.desktop &&
+   [ -f /usr/share/wayland-sessions/tuna-gtk.desktop ]; then
+    ok "the default session runs Runa, with the GTK fallback beside it"
+    # Runa hands over to the GTK shell where it can't draw: that is a failure here.
+    if pgrep -x runa-tuna >/dev/null; then
+        ok "runa-tuna is the running shell"
+    else
+        fail "runa-tuna is not running: $(journal | grep 'runa-tuna: ' | tail -3 | tr '\n' ' ')"
+    fi
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates Runa as the default session"
+    shell=tuna-shell-gtk
+else
+    fail "tuna.desktop does not run Runa, or tuna-gtk.desktop is missing"
+fi
+
 echo "GeoClue"
 # Like gnome-shell, Tuna's shell registers its agent when GeoClue's bus name
 # appears, and GeoClue is D-Bus-activated by its first client (time zone,
@@ -124,7 +145,7 @@ else
 fi
 agent=""
 for _ in $(seq 1 12); do
-    agent=$(journal | grep 'tuna-shell-gtk: location agent \(not \)\?registered' | tail -1)
+    agent=$(journal | grep "$shell: location agent \(not \)\?registered" | tail -1)
     [ -n "$agent" ] && break
     sleep 5
 done
@@ -395,17 +416,6 @@ for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwait
     if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
 done
 
-echo "Runa session"
-# An extra session to pick at login (elements/tuna/runa.bst). The proof's own
-# session is the default one, so this checks only that Runa is installed.
-if [ -x /usr/bin/runa-tuna ] && [ -f /usr/share/wayland-sessions/runa.desktop ]; then
-    ok "the Runa session is installed"
-elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
-    echo "  skipped: the installed payload predates Runa"
-else
-    fail "the Runa session is not installed"
-fi
-
 echo "Tuna dock"
 # Ohio ships Tuna's built-in Dash to Dock on (files/dconf/09-tuna-dock), as
 # Dakota ships the extension: a fresh account's session shows it.
@@ -424,7 +434,7 @@ else
     # The shell logs each time the dock shows or hides.
     shown=""
     for _ in $(seq 1 30); do
-        shown=$(journal --grep 'tuna-shell-gtk: dock shown' | tail -1 || true)
+        shown=$(journal --grep "$shell: dock shown" | tail -1 || true)
         [ -n "$shown" ] && break
         sleep 2
     done
@@ -446,14 +456,14 @@ else
     if [ "$got" = true ]; then ok "org.tuna.shell.blur enabled = true from the distro database"; else fail "org.tuna.shell.blur enabled = $got"; fi
     blurred=""
     for _ in $(seq 1 30); do
-        blurred=$(journal --grep 'tuna-shell-gtk: shell blur: panel true' | tail -1 || true)
+        blurred=$(journal --grep "$shell: shell blur: panel true" | tail -1 || true)
         [ -n "$blurred" ] && break
         sleep 2
     done
     if [ -n "$blurred" ]; then
         ok "the session blurs behind the bar ($blurred)"
     else
-        fail "the session never blurred the bar: $(journal --grep 'tuna-shell-gtk: shell blur' | tail -2 | tr '\n' ' ')"
+        fail "the session never blurred the bar: $(journal --grep "$shell: shell blur" | tail -2 | tr '\n' ' ')"
     fi
 fi
 
