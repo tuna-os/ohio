@@ -298,10 +298,12 @@ def start_flatpak_preinstall():
     """Install the image's preinstalled Flatpaks now that /var is on the disk.
 
     flatpak-preinstall.service is masked for the whole live boot, from the
-    kernel command line, so it cannot be started here: the same command runs
-    as a transient unit with that service's settings. It needs a network and
-    gives up without one. The installed system's first boot runs the real
-    service, which then installs whatever is still missing.
+    kernel command line, so it cannot be started here: the transient unit runs
+    /usr/libexec/ohio-flatpak-preinstall (falling back to flatpak preinstall
+    -y if absent) with network-online ordering and bounded retries (3 times at
+    30 s in 600 s) when declared refs stay missing, e.g. without a network.
+    The installed system's first boot runs flatpak-preinstall.service, which
+    installs whatever is still missing and retries when connectivity arrives.
     """
     # An image whose Flatpak has no preinstall command has nothing to run.
     if quiet('flatpak', 'preinstall', '--help').returncode != 0:

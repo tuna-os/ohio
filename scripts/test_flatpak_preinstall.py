@@ -2,14 +2,18 @@
 """Regression tests for Ohio's offline-honest Flatpak preinstall and retry."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 DROPIN_DIR = ROOT / "files/service-overrides/flatpak-preinstall.service.d"
@@ -19,6 +23,7 @@ NM_DISPATCHER = ROOT / "files/service-overrides/NetworkManager/dispatcher.d/80-o
 FIRSTBOOT_BST = ROOT / "elements/bluefin/firstboot-services.bst"
 DAEMON_PY = ROOT / "files/live-iso/installer/daemon.py"
 INSTALLER_UI_PY = ROOT / "files/live-iso/installer/ui/installer.py"
+LIVE_ISO_DOC = ROOT / "docs/live-iso.md"
 
 CORE_APPS = (
     "org.mozilla.firefox",
@@ -39,6 +44,40 @@ calls_log = pathlib.Path(os.environ["FAKE_FLATPAK_CALLS"])
 with calls_log.open("a", encoding="utf-8") as fh:
     fh.write(" ".join(args) + "\n")
 
+def parse_ref(raw):
+    parts = raw.split("/")
+    if len(parts) == 4 and parts[0] in ("app", "runtime"):
+        return parts[0], parts[1], parts[2], parts[3]
+    raise ValueError(f"test fixture ref must be 4-part: {raw!r}")
+
+def format_rows(raw_refs, args, is_list_cmd):
+    columns = None
+    want_app = "--app" in args
+    want_runtime = "--runtime" in args
+    for a in args:
+        if a.startswith("--columns="):
+            columns = [c.split(":", 1)[0] for c in a.split("=", 1)[1].split(",")]
+    rows = []
+    for raw in raw_refs:
+        kind, ref_id, arch, branch = parse_ref(raw)
+        if want_app and not want_runtime and kind != "app":
+            continue
+        if want_runtime and not want_app and kind != "runtime":
+            continue
+        if columns == ["ref"]:
+            # Real `flatpak list --columns=ref` outputs 3-part ID/arch/branch
+            # (without app/ or runtime/), while `remote-ls --columns=ref`
+            # outputs 4-part app|runtime/ID/arch/branch.
+            rows.append(f"{ref_id}/{arch}/{branch}" if is_list_cmd else raw)
+        elif columns == ["application", "branch"]:
+            # Real flatpak outputs tab-separated columns with no header when stdout is piped.
+            rows.append(f"{ref_id}\t{branch}")
+        elif columns == ["application"]:
+            rows.append(ref_id)
+        else:
+            rows.append(raw)
+    return rows
+
 cmd = args[0] if args else ""
 if cmd == "preinstall":
     if "--help" in args:
@@ -54,7 +93,13 @@ if cmd == "preinstall":
         sys.exit(0)
     to_install = state.get("install_on_online", [])
     installed = list(state.get("installed", []))
+    offline_remotes = set(state.get("offline_remotes", []))
+    remote_refs = state.get("remote_refs", {})
     for ref in to_install:
+        # If remote_refs maps remotes, only install refs on online remotes.
+        hosts = [r for r, refs in remote_refs.items() if ref in refs]
+        if hosts and all(r in offline_remotes for r in hosts):
+            continue
         if ref not in installed:
             installed.append(ref)
     state["installed"] = installed
@@ -62,22 +107,32 @@ if cmd == "preinstall":
     sys.exit(0)
 
 if cmd == "list":
-    for ref in state.get("installed", []):
-        print(ref)
+    if "list_stdout_override" in state:
+        sys.stdout.write(state["list_stdout_override"])
+        sys.exit(state.get("list_exit", 0))
+    for line in format_rows(state.get("installed", []), args, is_list_cmd=True):
+        print(line)
     sys.exit(0)
 
 if cmd == "remotes":
+    if "remotes_stdout_override" in state:
+        sys.stdout.write(state["remotes_stdout_override"])
+        sys.exit(state.get("remotes_exit", 0))
     for remote in state.get("remotes", []):
         print(remote)
     sys.exit(0)
 
 if cmd == "remote-ls":
     remote = args[-1] if args else ""
-    if not state.get("online", False):
+    if not state.get("online", False) or remote in set(state.get("offline_remotes", [])):
         print(f"error: Unable to load summary from remote {remote}: Network is unreachable", file=sys.stderr)
         sys.exit(1)
-    for ref in state.get("remote_refs", {}).get(remote, []):
-        print(ref)
+    override = state.get("remote_ls_stdout_override", {})
+    if remote in override:
+        sys.stdout.write(override[remote])
+        sys.exit(0)
+    for line in format_rows(state.get("remote_refs", {}).get(remote, []), args, is_list_cmd=False):
+        print(line)
     sys.exit(0)
 
 sys.exit(0)
@@ -233,8 +288,12 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
         unit_entries = sections.get("Unit", [])
         self.assertIn(("Wants", "network-online.target"), unit_entries)
         self.assertIn(("After", "network-online.target"), unit_entries)
+        self.assertIn(("StartLimitIntervalSec", "600"), unit_entries)
+        self.assertIn(("StartLimitBurst", "3"), unit_entries)
         svc_entries = sections.get("Service", [])
         self.assertIn(("RemainAfterExit", "yes"), svc_entries)
+        self.assertIn(("Restart", "on-failure"), svc_entries)
+        self.assertIn(("RestartSec", "30"), svc_entries)
         self._real_execstart_target()
 
         self.assertTrue(NM_DISPATCHER.is_file(), f"Missing dispatcher: {NM_DISPATCHER}")
@@ -532,14 +591,302 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
             self.assertNotEqual(r4.returncode, 0)
 
     def test_live_installer_uses_ohio_preinstall_and_keeps_notices(self) -> None:
-        daemon = DAEMON_PY.read_text(encoding="utf-8")
-        fn = daemon[daemon.index("def start_flatpak_preinstall("):daemon.index("def end_users(")]
+        daemon_src = DAEMON_PY.read_text(encoding="utf-8")
+        fn = daemon_src[daemon_src.index("def start_flatpak_preinstall("):daemon_src.index("def end_users(")]
         self.assertIn("/usr/libexec/ohio-flatpak-preinstall", fn)
+        self.assertNotIn("gives up without", fn)
+
+        live_doc = LIVE_ISO_DOC.read_text(encoding="utf-8")
+        self.assertIn("/usr/libexec/ohio-flatpak-preinstall", live_doc)
+        self.assertIn("3 times at 30 s", live_doc)
+
+        # Load daemon.py with minimal stubs for D-Bus/GLib/local helpers and
+        # exercise both the wrapper path and the os.access fallback path.
+        fake_dbus = types.ModuleType("dbus")
+        fake_dbus.DBusException = Exception
+        fake_dbus_service = types.ModuleType("dbus.service")
+        fake_dbus_service.Object = object
+        fake_dbus_service.signal = lambda *a, **kw: (lambda f: f)
+        fake_dbus_service.method = lambda *a, **kw: (lambda f: f)
+        fake_dbus_mainloop = types.ModuleType("dbus.mainloop")
+        fake_dbus_mainloop_glib = types.ModuleType("dbus.mainloop.glib")
+        fake_dbus_mainloop.glib = fake_dbus_mainloop_glib
+        fake_dbus.service = fake_dbus_service
+        fake_dbus.mainloop = fake_dbus_mainloop
+        fake_gi = types.ModuleType("gi")
+        fake_gi_repo = types.ModuleType("gi.repository")
+        fake_gi_repo.GLib = mock.MagicMock()
+        fake_gi.repository = fake_gi_repo
+
+        stubs = {
+            "dbus": fake_dbus,
+            "dbus.service": fake_dbus_service,
+            "dbus.mainloop": fake_dbus_mainloop,
+            "dbus.mainloop.glib": fake_dbus_mainloop_glib,
+            "gi": fake_gi,
+            "gi.repository": fake_gi_repo,
+            "disks": types.ModuleType("disks"),
+            "origin": types.ModuleType("origin"),
+            "strength": types.ModuleType("strength"),
+        }
+        prev = {k: sys.modules.get(k) for k in stubs}
+        sys.modules.update(stubs)
+        writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec = importlib.util.spec_from_file_location("ohio_installer_daemon_test", DAEMON_PY)
+            daemon = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(daemon)
+        finally:
+            sys.dont_write_bytecode = writes
+            for k, old in prev.items():
+                if old is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = old
+
+        for wrapper_executable, expected_cmd in (
+            (True, ["/usr/libexec/ohio-flatpak-preinstall"]),
+            (False, ["/usr/bin/flatpak", "preinstall", "-y"]),
+        ):
+            recorded: list[tuple[str, ...]] = []
+
+            def fake_quiet(*args):
+                recorded.append(args)
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with mock.patch.object(daemon, "quiet", side_effect=fake_quiet), \
+                 mock.patch.object(daemon.os, "unlink", side_effect=FileNotFoundError), \
+                 mock.patch.object(daemon.os, "access", return_value=wrapper_executable) as mock_access:
+                daemon.start_flatpak_preinstall()
+
+            mock_access.assert_called_once_with("/usr/libexec/ohio-flatpak-preinstall", os.X_OK)
+            self.assertEqual(len(recorded), 2)
+            self.assertEqual(recorded[0], ("flatpak", "preinstall", "--help"))
+            systemd_run_args = recorded[1]
+            self.assertEqual(systemd_run_args[0], "systemd-run")
+            self.assertIn("--unit=dakota-flatpak-preinstall", systemd_run_args)
+            self.assertIn("Restart=on-failure", systemd_run_args)
+            self.assertIn("RestartSec=30", systemd_run_args)
+            self.assertIn("StartLimitIntervalSec=600", systemd_run_args)
+            self.assertIn("StartLimitBurst=3", systemd_run_args)
+            self.assertEqual(list(systemd_run_args[-len(expected_cmd):]), expected_cmd)
 
         ui = INSTALLER_UI_PY.read_text(encoding="utf-8")
         self.assertIn("def apps_state():", ui)
         for state in ("'installing'", "'done'", "'failed'"):
             self.assertIn(state, ui)
+
+    def test_pre_existing_user_removal_without_state_file_succeeds_online(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            # Upgrade from before wrapper existed: no state file, Firefox already
+            # removed by the user while Bazaar and Blueshell are installed.
+            env, fp_state, _, _, _, _ = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": core_refs[1:],
+                    "install_on_online": [],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": core_refs[:2],
+                        "flatpark": core_refs[2:],
+                    },
+                },
+            )
+            r1 = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            state_data = json.loads(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).read_text(encoding="utf-8"))
+            self.assertIn("app/org.mozilla.firefox/stable", state_data["completed"])
+
+            # Subsequent offline boot must also stay green.
+            fp = json.loads(fp_state.read_text(encoding="utf-8"))
+            fp["online"] = False
+            fp_state.write_text(json.dumps(fp), encoding="utf-8")
+            r2 = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+
+    def test_unreachable_unrelated_remote_does_not_fail_resolved_run(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            # Pre-existing removal of Firefox (available on reachable flathub)
+            # while an unrelated user remote is unreachable.
+            env, fp_state, _, _, _, _ = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": core_refs[1:],
+                    "install_on_online": [],
+                    "remotes": ["stale-remote", "flathub", "flatpark"],
+                    "offline_remotes": ["stale-remote"],
+                    "remote_refs": {
+                        "flathub": core_refs[:2],
+                        "flatpark": core_refs[2:],
+                    },
+                },
+            )
+            r_ok = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            # Fresh boot where flatpark is unreachable and Blueshell is unresolved
+            # must still fail non-zero.
+            env, _, _, _, _, _ = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": core_refs,
+                    "remotes": ["flathub", "flatpark"],
+                    "offline_remotes": ["flatpark"],
+                    "remote_refs": {
+                        "flathub": core_refs[:2],
+                        "flatpark": core_refs[2:],
+                    },
+                },
+            )
+            r_fail = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertNotEqual(r_fail.returncode, 0, r_fail.stdout + r_fail.stderr)
+
+    def test_unparseable_non_empty_listing_fails_nonzero(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+
+        for bad_state in (
+            {"online": True, "list_stdout_override": "unexpected single column\n", "remotes": ["flathub"], "remote_refs": {"flathub": core_refs}},
+            {"online": True, "installed": [], "remotes": ["flathub"], "remote_ls_stdout_override": {"flathub": "unparseable-output\n"}},
+            {"online": True, "installed": [], "remotes_stdout_override": "unexpected remote header\n"},
+        ):
+            with tempfile.TemporaryDirectory() as d:
+                env, _, _, _, _, _ = self._setup_env(Path(d), bad_state)
+                r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+                self.assertNotEqual(r.returncode, 0, f"expected failure for {bad_state}: {r.stdout}{r.stderr}")
+                self.assertFalse(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).exists())
+
+    def test_dispatcher_activating_and_auto_restart_branches(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            env, fp_state, _, sc_state, sc_calls, _ = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": core_refs,
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {"flathub": core_refs[:2], "flatpark": core_refs[2:]},
+                },
+            )
+            # In-flight activation (SubState=start) must not be interrupted.
+            sc_state.write_text(
+                json.dumps(
+                    {
+                        "units": {
+                            "flatpak-preinstall.service": {
+                                "LoadState": "loaded",
+                                "ActiveState": "activating",
+                                "SubState": "start",
+                                "Result": "success",
+                                "ExecMainStartTimestampMonotonic": "1",
+                                "ExecStart": [str(wrapper)],
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r_start = subprocess.run(
+                [str(NM_DISPATCHER), "", "connectivity-change"],
+                env={**env, "CONNECTIVITY_STATE": "FULL"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(r_start.returncode, 0, r_start.stderr)
+            calls_start = sc_calls.read_text(encoding="utf-8")
+            self.assertNotIn("start ", calls_start)
+            self.assertNotIn("restart ", calls_start)
+
+            # Pending auto-restart timer (SubState=auto-restart) must trigger an
+            # immediate reset-failed + restart --no-block.
+            sc_calls.write_text("", encoding="utf-8")
+            sc_state.write_text(
+                json.dumps(
+                    {
+                        "units": {
+                            "flatpak-preinstall.service": {
+                                "LoadState": "loaded",
+                                "ActiveState": "activating",
+                                "SubState": "auto-restart",
+                                "Result": "exit-code",
+                                "ExecMainStartTimestampMonotonic": "1",
+                                "ExecStart": [str(wrapper)],
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r_restart = subprocess.run(
+                [str(NM_DISPATCHER), "", "connectivity-change"],
+                env={**env, "CONNECTIVITY_STATE": "FULL"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(r_restart.returncode, 0, r_restart.stderr)
+            calls_restart = sc_calls.read_text(encoding="utf-8")
+            self.assertIn("reset-failed flatpak-preinstall.service", calls_restart)
+            self.assertIn("restart --no-block flatpak-preinstall.service", calls_restart)
+            self.assertEqual(
+                set(json.loads(fp_state.read_text(encoding="utf-8"))["installed"]),
+                set(core_refs),
+            )
+
+    def test_etc_override_install_false_wins_regardless_of_filename_and_runtimes(self) -> None:
+        wrapper = self._real_execstart_target()
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            runtime_ref = "runtime/org.freedesktop.Platform/x86_64/24.08"
+            core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+            env, _, _, _, _, etc_pre = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": [*core_refs, runtime_ref],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": [*core_refs[:2], runtime_ref],
+                        "flatpark": core_refs[2:],
+                    },
+                },
+                extra_preinstalls={
+                    "org.example.MissingApp.preinstall": "[Flatpak Preinstall org.example.MissingApp]\nBranch=stable\nIsRuntime=false\n",
+                    "org.freedesktop.Platform.preinstall": "[Flatpak Preinstall org.freedesktop.Platform]\nBranch=24.08\nIsRuntime=true\n",
+                },
+            )
+            # Name sorts BEFORE org.example.MissingApp.preinstall, yet lives in /etc.
+            (etc_pre / "00-disable-missing.preinstall").write_text(
+                "[Flatpak Preinstall org.example.MissingApp]\nInstall=false\n",
+                encoding="utf-8",
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            state_data = json.loads(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).read_text(encoding="utf-8"))
+            self.assertIn("runtime/org.freedesktop.Platform/24.08", state_data["completed"])
+            self.assertNotIn("app/org.example.MissingApp/stable", state_data["completed"])
 
     def test_state_file_permissions_are_owner_only(self) -> None:
         wrapper = self._real_execstart_target()

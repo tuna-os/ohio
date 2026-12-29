@@ -26,7 +26,6 @@ import tempfile
 DEFAULT_USR_PREINSTALL_DIR = Path("/usr/share/flatpak/preinstall.d")
 DEFAULT_ETC_PREINSTALL_DIR = Path("/etc/flatpak/preinstall.d")
 DEFAULT_STATE_FILE = Path("/var/lib/ohio/flatpak-preinstall-state.json")
-DEFAULT_REPO_CONFIG = Path("/var/lib/flatpak/repo/config")
 
 SECTION_PREFIX = "Flatpak Preinstall "
 
@@ -52,19 +51,28 @@ def parse_bool(raw: str, default: bool) -> bool:
     return default
 
 
+def _collect_preinstall_paths(usr_dir: Path, etc_dir: Path) -> list[Path]:
+    """Return ordered .preinstall paths: /usr first (unshadowed), then /etc."""
+    etc_entries: dict[str, Path] = {}
+    if etc_dir.is_dir():
+        for entry in sorted(etc_dir.iterdir()):
+            if entry.name.endswith(".preinstall"):
+                etc_entries[entry.name] = entry
+
+    paths: list[Path] = []
+    if usr_dir.is_dir():
+        for entry in sorted(usr_dir.iterdir()):
+            if entry.name.endswith(".preinstall") and entry.name not in etc_entries:
+                paths.append(entry)
+    for name in sorted(etc_entries):
+        paths.append(etc_entries[name])
+    return paths
+
+
 def load_declared_refs(usr_dir: Path, etc_dir: Path) -> list[PreinstallRef]:
     """Collect active declared preinstall refs, honoring /etc overrides and masks."""
-    files_by_name: dict[str, Path] = {}
-    for directory in (usr_dir, etc_dir):
-        if not directory.is_dir():
-            continue
-        for entry in sorted(directory.iterdir()):
-            if entry.name.endswith(".preinstall"):
-                files_by_name[entry.name] = entry
-
     entries: dict[tuple[bool, str, str | None], bool] = {}
-    for name in sorted(files_by_name):
-        path = files_by_name[name]
+    for path in _collect_preinstall_paths(usr_dir, etc_dir):
         try:
             if path.is_symlink() and os.readlink(path) == "/dev/null":
                 continue
@@ -107,18 +115,38 @@ def load_declared_refs(usr_dir: Path, etc_dir: Path) -> list[PreinstallRef]:
     ]
 
 
-def parse_ref_lines(stdout: str) -> set[tuple[bool, str, str]]:
-    """Parse `flatpak list/remote-ls --columns=ref` lines into (is_runtime, id, branch)."""
+def parse_app_branch_lines(stdout: str, is_runtime: bool) -> set[tuple[bool, str, str]]:
+    """Parse `flatpak list/remote-ls --columns=application:f,branch:f` lines.
+
+    When stdout is not a TTY (or FLATPAK_FANCY_OUTPUT=0), Flatpak omits the
+    header and prints `<id>\\t<branch>` per row without ellipsizing (`:f`,
+    flatpak-list(1), flatpak-remote-ls(1), app/flatpak-table-printer.c). Any
+    non-empty line that does not parse as `<id> <branch>` raises ValueError so
+    format mismatches are never treated as an empty listing.
+    """
     refs: set[tuple[bool, str, str]] = set()
     for raw in stdout.splitlines():
         line = raw.strip()
         if not line:
             continue
-        parts = line.split("/")
-        if len(parts) != 4 or parts[0] not in ("app", "runtime"):
-            continue
-        refs.add((parts[0] == "runtime", parts[1], parts[3]))
+        parts = line.split()
+        if len(parts) != 2 or "/" in parts[0] or "/" in parts[1]:
+            raise ValueError(f"unexpected flatpak listing line: {line!r}")
+        refs.add((is_runtime, parts[0], parts[1]))
     return refs
+
+
+def parse_remote_names(stdout: str) -> list[str]:
+    """Parse `flatpak remotes --system --columns=name` output."""
+    remotes: list[str] = []
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if any(ch.isspace() for ch in line) or "/" in line:
+            raise ValueError(f"unexpected flatpak remotes line: {line!r}")
+        remotes.append(line)
+    return remotes
 
 
 def matches_ref_set(entry: PreinstallRef, ref_set: set[tuple[bool, str, str]]) -> bool:
@@ -128,30 +156,6 @@ def matches_ref_set(entry: PreinstallRef, ref_set: set[tuple[bool, str, str]]) -
         if entry.branch is None or branch == entry.branch:
             return True
     return False
-
-
-def load_manual_removals(repo_config: Path) -> set[tuple[bool, str, str]]:
-    """Best-effort read of Flatpak's recorded manual removals from repo/config."""
-    if not repo_config.is_file():
-        return set()
-    parser = configparser.RawConfigParser(interpolation=None, strict=False)
-    parser.optionxform = str  # type: ignore[assignment]
-    try:
-        parser.read_string(repo_config.read_text(encoding="utf-8"))
-    except (OSError, configparser.Error):
-        return set()
-    raw = parser.get("core", "xa.manual-remove", fallback="").strip()
-    if not raw:
-        return set()
-    removed: set[tuple[bool, str, str]] = set()
-    for item in raw.split(";"):
-        token = item.strip()
-        if not token:
-            continue
-        parts = token.split("/")
-        if len(parts) == 4 and parts[0] in ("app", "runtime"):
-            removed.add((parts[0] == "runtime", parts[1], parts[3]))
-    return removed
 
 
 def load_state(state_file: Path) -> tuple[set[str], set[str]]:
@@ -208,15 +212,64 @@ def run_flatpak(flatpak_bin: str, args: list[str], env: dict[str, str], capture:
     )
 
 
+class FlatpakCommandError(RuntimeError):
+    def __init__(self, message: str, returncode: int = 1) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+
+
+def query_refs(
+    flatpak_bin: str,
+    env: dict[str, str],
+    subcommand: str,
+    need_apps: bool,
+    need_runtimes: bool,
+    extra_args: list[str] | None = None,
+) -> set[tuple[bool, str, str]]:
+    """Query installed or remote refs via `--columns=application:f,branch:f`."""
+    refs: set[tuple[bool, str, str]] = set()
+    tail = extra_args or []
+    for is_runtime, flag in ((False, "--app"), (True, "--runtime")):
+        if (is_runtime and not need_runtimes) or (not is_runtime and not need_apps):
+            continue
+        proc = run_flatpak(
+            flatpak_bin,
+            [subcommand, "--system", flag, "--columns=application:f,branch:f", *tail],
+            env,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise FlatpakCommandError(detail or f"exit {proc.returncode}", proc.returncode)
+        refs.update(parse_app_branch_lines(proc.stdout, is_runtime=is_runtime))
+    return refs
+
+
 def main() -> int:
     flatpak_bin = os.environ.get("OHIO_FLATPAK_BIN") or shutil.which("flatpak") or "/usr/bin/flatpak"
     usr_dir = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_USR_DIR", str(DEFAULT_USR_PREINSTALL_DIR)))
     etc_dir = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_ETC_DIR", str(DEFAULT_ETC_PREINSTALL_DIR)))
     state_file = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_STATE", str(DEFAULT_STATE_FILE)))
-    repo_config = Path(os.environ.get("OHIO_FLATPAK_REPO_CONFIG", str(DEFAULT_REPO_CONFIG)))
 
     child_env = dict(os.environ)
     child_env.setdefault("LC_ALL", "C.UTF-8")
+    child_env["FLATPAK_FANCY_OUTPUT"] = "0"
+
+    declared = load_declared_refs(usr_dir, etc_dir)
+    need_apps = any(not e.is_runtime for e in declared)
+    need_runtimes = any(e.is_runtime for e in declared)
+    state_file_existed = state_file.is_file()
+
+    had_pre_existing_declared = False
+    if declared and not state_file_existed:
+        try:
+            pre_existing = query_refs(flatpak_bin, child_env, "list", need_apps, need_runtimes)
+        except ValueError as exc:
+            print(f"ohio-flatpak-preinstall: invalid flatpak list output: {exc}", file=sys.stderr)
+            return 1
+        except (OSError, FlatpakCommandError):
+            # If /var/lib/flatpak is not initialized yet, preinstall -y below will handle it.
+            pre_existing = set()
+        had_pre_existing_declared = any(matches_ref_set(e, pre_existing) for e in declared)
 
     try:
         preinstall_proc = run_flatpak(flatpak_bin, ["preinstall", "-y"], child_env, capture=False)
@@ -226,84 +279,134 @@ def main() -> int:
     if preinstall_proc.returncode != 0:
         return preinstall_proc.returncode
 
-    declared = load_declared_refs(usr_dir, etc_dir)
     if not declared:
         return 0
 
     try:
-        list_proc = run_flatpak(flatpak_bin, ["list", "--system", "--columns=ref"], child_env)
+        installed_refs = query_refs(flatpak_bin, child_env, "list", need_apps, need_runtimes)
     except OSError as exc:
         print(f"ohio-flatpak-preinstall: error listing installed flatpaks: {exc}", file=sys.stderr)
         return 1
-    if list_proc.returncode != 0:
-        detail = (list_proc.stderr or list_proc.stdout or "").strip()
-        print(f"ohio-flatpak-preinstall: flatpak list failed: {detail}", file=sys.stderr)
-        return list_proc.returncode
+    except FlatpakCommandError as exc:
+        print(f"ohio-flatpak-preinstall: flatpak list failed: {exc}", file=sys.stderr)
+        return exc.returncode
+    except ValueError as exc:
+        print(f"ohio-flatpak-preinstall: invalid flatpak list output: {exc}", file=sys.stderr)
+        return 1
 
-    installed_refs = parse_ref_lines(list_proc.stdout)
-    manual_removals = load_manual_removals(repo_config)
     prev_completed, prev_unpublished = load_state(state_file)
+    declared_keys = {e.key for e in declared}
 
     now_installed_keys = {entry.key for entry in declared if matches_ref_set(entry, installed_refs)}
-    completed = (prev_completed & {e.key for e in declared}) | now_installed_keys
-    unpublished = (prev_unpublished & {e.key for e in declared}) - completed
+    completed = (prev_completed & declared_keys) | now_installed_keys
+    unpublished = (prev_unpublished & declared_keys) - completed
 
     pending_missing = [
         entry
         for entry in declared
-        if entry.key not in completed
-        and entry.key not in unpublished
-        and not matches_ref_set(entry, manual_removals)
+        if entry.key not in completed and entry.key not in unpublished
     ]
 
     if not pending_missing:
         save_state(state_file, completed, unpublished)
         return 0
 
-    remotes_proc = run_flatpak(flatpak_bin, ["remotes", "--system", "--columns=name"], child_env)
-    remotes = [line.strip() for line in remotes_proc.stdout.splitlines() if line.strip()]
-    if remotes_proc.returncode != 0 or not remotes:
+    try:
+        remotes_proc = run_flatpak(flatpak_bin, ["remotes", "--system", "--columns=name"], child_env)
+    except OSError as exc:
+        print(f"ohio-flatpak-preinstall: error listing flatpak remotes: {exc}", file=sys.stderr)
+        return 1
+    if remotes_proc.returncode != 0:
+        missing_names = ", ".join(entry.ref_id for entry in pending_missing)
+        detail = (remotes_proc.stderr or remotes_proc.stdout or "").strip()
+        print(
+            f"ohio-flatpak-preinstall: preinstall exited 0 while declared refs remain uninstalled "
+            f"({missing_names}) and listing remotes failed: {detail}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        remotes = parse_remote_names(remotes_proc.stdout)
+    except ValueError as exc:
+        print(f"ohio-flatpak-preinstall: invalid flatpak remotes output: {exc}", file=sys.stderr)
+        return 1
+    if not remotes:
         missing_names = ", ".join(entry.ref_id for entry in pending_missing)
         print(
             f"ohio-flatpak-preinstall: preinstall exited 0 while declared refs remain uninstalled "
-            f"({missing_names}) and no reachable remotes were verified",
+            f"({missing_names}) and no configured remotes were found",
             file=sys.stderr,
         )
         return 1
 
+    pending_apps = any(not e.is_runtime for e in pending_missing)
+    pending_runtimes = any(e.is_runtime for e in pending_missing)
     published_refs: set[tuple[bool, str, str]] = set()
+    unreachable_remotes: list[tuple[str, str]] = []
     for remote in remotes:
-        rls = run_flatpak(flatpak_bin, ["remote-ls", "--system", "--columns=ref", remote], child_env)
-        if rls.returncode != 0:
-            missing_names = ", ".join(entry.ref_id for entry in pending_missing)
-            detail = (rls.stderr or rls.stdout or "").strip()
+        try:
+            published_refs.update(
+                query_refs(
+                    flatpak_bin,
+                    child_env,
+                    "remote-ls",
+                    pending_apps,
+                    pending_runtimes,
+                    extra_args=[remote],
+                )
+            )
+        except ValueError as exc:
             print(
-                f"ohio-flatpak-preinstall: remote '{remote}' unreachable while declared refs remain "
-                f"uninstalled ({missing_names}): {detail}",
+                f"ohio-flatpak-preinstall: invalid flatpak remote-ls output for '{remote}': {exc}",
                 file=sys.stderr,
             )
             return 1
-        published_refs.update(parse_ref_lines(rls.stdout))
+        except (OSError, FlatpakCommandError) as exc:
+            unreachable_remotes.append((remote, str(exc)))
 
     still_available = [entry for entry in pending_missing if matches_ref_set(entry, published_refs)]
+    unresolved = [entry for entry in pending_missing if not matches_ref_set(entry, published_refs)]
+
     if still_available:
-        missing_names = ", ".join(entry.ref_id for entry in still_available)
+        if not state_file_existed and had_pre_existing_declared:
+            # System upgraded from before this wrapper existed: preinstall had
+            # already run and Flatpak respected the user's removal of these refs.
+            completed.update(entry.key for entry in still_available)
+            print(
+                "ohio-flatpak-preinstall: respecting pre-existing user removal(s): "
+                + ", ".join(entry.ref_id for entry in still_available),
+                file=sys.stderr,
+            )
+        else:
+            missing_names = ", ".join(entry.ref_id for entry in still_available)
+            print(
+                f"ohio-flatpak-preinstall: declared refs available on configured remotes were not "
+                f"installed: {missing_names}",
+                file=sys.stderr,
+            )
+            return 1
+
+    if unresolved and unreachable_remotes:
+        missing_names = ", ".join(entry.ref_id for entry in unresolved)
+        remote_details = "; ".join(f"{name}: {err}" for name, err in unreachable_remotes)
         print(
-            f"ohio-flatpak-preinstall: declared refs available on configured remotes were not "
-            f"installed: {missing_names}",
+            f"ohio-flatpak-preinstall: declared refs remain uninstalled ({missing_names}) "
+            f"while remote(s) were unreachable ({remote_details})",
             file=sys.stderr,
         )
         return 1
 
-    # All configured remotes were reachable and none of pending_missing are
-    # published there yet (e.g. an app declared ahead of FlatPark listing).
-    unpublished.update(entry.key for entry in pending_missing)
+    if unresolved:
+        # No remote was unreachable and none of `unresolved` are published yet
+        # (e.g. an app declared ahead of FlatPark listing).
+        unpublished.update(entry.key for entry in unresolved)
+        print(
+            "ohio-flatpak-preinstall: unpublished preinstall ref(s) skipped: "
+            + ", ".join(entry.ref_id for entry in unresolved),
+            file=sys.stderr,
+        )
+
     save_state(state_file, completed, unpublished)
-    print(
-        "ohio-flatpak-preinstall: unpublished preinstall ref(s) skipped: "
-        + ", ".join(entry.ref_id for entry in pending_missing),
-        file=sys.stderr,
-    )
     return 0
 
 
