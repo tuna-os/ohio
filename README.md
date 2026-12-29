@@ -59,7 +59,7 @@ brew install tuna-os/tap/bluefin-cli
 sudo bootc switch ghcr.io/tuna-os/ohio-nvidia:stable
 ```
 
-Use `:testing` for the daily build. `ohio-nvidia:stable` moves in lockstep with `ohio:stable` (same commit, same gates).
+Use `ghcr.io/tuna-os/ohio-nvidia:testing` for the daily build. `ohio-nvidia:stable` moves in lockstep with `ohio:stable` (same commit, same gates).
 
 Hardware floor: Turing and newer only (GTX 16xx, RTX 20xx–50xx). Pascal and older GPUs are not supported by this image. CI proves the image is well-formed, but real-hardware validation is still pending, so the variant is experimental ([#201](https://github.com/tuna-os/ohio/issues/201)).
 
