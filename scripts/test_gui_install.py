@@ -411,6 +411,82 @@ class GuiInstallTests(unittest.TestCase):
                 timeout=2.0,
             )
 
+    def _drive_confirm(self, win_or_factory, *, timeout=2.0):
+        get_window = win_or_factory if callable(win_or_factory) else lambda: win_or_factory
+        return self.drv.drive_wizard(
+            get_window=get_window,
+            atspi=FakeAtspi,
+            fullname="Ohio Test",
+            username="ohiotest",
+            password="ohiotest",
+            expected_image="ghcr.io/tuna-os/ohio:stable",
+            poll_interval=0.0,
+            timeout=timeout,
+            welcome_settle=0.0,
+        )
+
+    def _installer_confirm_page(self, filesystem, on_install):
+        """The confirm page as bootc-installer 3.0.0 shows it: the heading is
+        "Install Ohio", not the template's "Confirm installation"."""
+        below_fold = ("visible", "sensitive")
+        return self._window_with_pages(
+            [
+                FakeNode("Install Ohio", FakeAtspi.Role.LABEL),
+                FakeNode("Summary", FakeAtspi.Role.LABEL),
+                FakeNode(
+                    "Filesystem",
+                    FakeAtspi.Role.LIST_ITEM,
+                    states=below_fold,
+                    extents=FakeExtents(0, 700, 400, 40),
+                    children=[FakeNode(filesystem, FakeAtspi.Role.LABEL, states=below_fold)],
+                ),
+                FakeNode("What the install changes", FakeAtspi.Role.LABEL),
+                FakeNode("Install", FakeAtspi.Role.PUSH_BUTTON, on_activate=on_install),
+                FakeNode("Install from: ghcr.io/tuna-os/ohio:stable", FakeAtspi.Role.LIST_ITEM),
+            ],
+            next_sensitive=False,
+        )
+
+    def test_confirm_page_headed_install_ohio_is_verified_before_install(self):
+        clicks = []
+        win = self._installer_confirm_page("XFS", lambda: clicks.append("install"))
+        with self.assertRaisesRegex(RuntimeError, "XFS"):
+            self._drive_confirm(win)
+        self.assertEqual(clicks, [])
+
+    def test_confirm_page_headed_install_ohio_installs_a_btrfs_summary(self):
+        state = {"done": False}
+        confirm = self._installer_confirm_page("Btrfs", lambda: state.update(done=True))
+        done = self._window_with_pages(
+            [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            outcome = self._drive_confirm(lambda: done if state["done"] else confirm)
+        self.assertTrue(outcome["finished"])
+        self.assertIn("Stage: confirm", out.getvalue())
+
+    def test_welcome_fallback_never_clicks_install_after_a_later_stage(self):
+        clicks = []
+        seen = {"user": False}
+        user = self._window_with_pages(
+            [FakeNode("Create User", FakeAtspi.Role.LABEL)], next_sensitive=False
+        )
+        unknown = self._window_with_pages(
+            [FakeNode("Install", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: clicks.append("install"))],
+            next_sensitive=False,
+        )
+
+        def get_window():
+            if not seen["user"]:
+                seen["user"] = True
+                return user
+            return unknown
+
+        with self.assertRaises(TimeoutError):
+            self._drive_confirm(get_window, timeout=0.2)
+        self.assertEqual(clicks, [])
+
     def test_fails_fast_on_installation_failed(self):
         win = self._window_with_pages(
             [
