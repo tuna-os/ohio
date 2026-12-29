@@ -22,14 +22,31 @@ source "${SCRIPT_DIR}/lib-install-qemu.sh"
 
 install_qemu_init
 
+sendkey_live() {
+	local key="$1"
+	if [[ ! "${key}" =~ ^[a-z0-9_-]+$ ]]; then
+		echo "[gui-install-host] Ignoring invalid sendkey request: ${key}" >&2
+		return 0
+	fi
+	local socat_prefix=""
+	if ! test -w "${MONITOR_LIVE}" 2>/dev/null; then socat_prefix="sudo"; fi
+	echo "[gui-install-host] Sending QEMU monitor key: ${key}"
+	echo "sendkey ${key}" | $socat_prefix socat - "UNIX-CONNECT:${MONITOR_LIVE}" >/dev/null || true
+}
+
 if [[ "${GUI_INSTALL:-0}" == 1 ]]; then
 	echo "GUI install mode: driving autostarted org.bootcinstaller.Installer..."
 	$SCP "${SCRIPT_DIR}/gui-install-guest.py" liveuser@127.0.0.1:/tmp/gui-install-guest.py
 	GUI_RC=0
-	$SSH "python3 /tmp/gui-install-guest.py \
+	$SSH "python3 -u /tmp/gui-install-guest.py \
 		--fullname 'Ohio Test' --username ohiotest --password ohiotest \
 		--expected-image '${PAYLOAD_IMAGE}' --timeout 1800 --stall-timeout 300 \
-		--atspi-log /tmp/gui-installer-atspi.log" || GUI_RC=$?
+		--atspi-log /tmp/gui-installer-atspi.log" </dev/null | while IFS= read -r line || [[ -n "$line" ]]; do
+		printf '%s\n' "$line"
+		if [[ "$line" == "[gui-install] Requesting host sendkey: "* ]]; then
+			sendkey_live "${line#"[gui-install] Requesting host sendkey: "}"
+		fi
+	done || GUI_RC=${PIPESTATUS[0]}
 
 	# The accessible-tree dumps (every stage change, stall and timeout).
 	GUI_ATSPI_OUT="${GUI_ATSPI_LOG:-output/gui-installer-atspi.log}"

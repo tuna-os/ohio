@@ -374,17 +374,39 @@ def write_dump(path: str | None, reason: str, root) -> str:
     return dump
 
 
-def send_return(atspi) -> None:
-    atspi.generate_keyboard_event(RETURN_KEYVAL, None, atspi.KeySynthType.PRESSRELEASE)
+def send_return(atspi) -> bool:
+    try:
+        ok = bool(
+            atspi.generate_keyboard_event(
+                RETURN_KEYVAL, None, atspi.KeySynthType.PRESSRELEASE
+            )
+        )
+    except Exception as exc:
+        print(
+            f"[gui-install] Warning: AT-SPI generate_keyboard_event failed: {exc}",
+            flush=True,
+        )
+        return False
+    if not ok:
+        print(
+            "[gui-install] Warning: AT-SPI generate_keyboard_event returned False",
+            flush=True,
+        )
+    return ok
 
 
 def focus_and_press_return(node, atspi) -> bool:
     comp = node.get_component_iface()
     if comp is None:
         return False
-    comp.grab_focus()
-    send_return(atspi)
-    return True
+    try:
+        comp.grab_focus()
+    except Exception as exc:
+        print(
+            f"[gui-install] Warning: Component.grab_focus failed: {exc}",
+            flush=True,
+        )
+    return send_return(atspi)
 
 
 def verify_confirm_summary(summary_text: str, expected_image: str) -> None:
@@ -480,8 +502,13 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Progress page (Cancel button visible)
-        if find_button(win, atspi, win_w, "Cancel") is not None and "confirm changes" not in lower:
+        # Progress page (Cancel button, "Do not power off the computer.", or
+        # "Show Console Output" in bootc-installer 3.0+)
+        if (
+            find_button(win, atspi, win_w, "Cancel") is not None
+            or "do not power off the computer" in lower
+            or find_button(win, atspi, win_w, "Show Console Output") is not None
+        ) and "confirm changes" not in lower and "confirm installation" not in lower:
             log_stage("installing")
             time.sleep(poll_interval)
             continue
@@ -588,7 +615,9 @@ def drive_wizard(
 
         # Welcome page: the action interface first; when the page does not
         # change within welcome_settle seconds, focus the row and send Return,
-        # then look for a Next or Install button by name, and start over.
+        # then look for a Next or Install button by name, then request a
+        # host-side QEMU sendkey ret (for Wayland where AT-SPI actions and
+        # keyboard synthesis cannot trigger GtkListBoxRow), and start over.
         for node in iter_showing(win, atspi, win_w):
             if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
                 txt = subtree_text(node).strip().lower()
@@ -596,7 +625,7 @@ def drive_wizard(
                     log_stage("welcome")
                     now = time.monotonic()
                     if welcome_last_try is None or now - welcome_last_try >= welcome_settle:
-                        method = ("action", "keyboard", "button")[welcome_tries % 3]
+                        method = ("action", "keyboard", "button", "host-sendkey")[welcome_tries % 4]
                         welcome_tries += 1
                         welcome_last_try = now
                         print(f"[gui-install] Welcome: trying {method}", flush=True)
@@ -604,12 +633,14 @@ def drive_wizard(
                             activate(node)
                         elif method == "keyboard":
                             focus_and_press_return(node, atspi)
-                        else:
+                        elif method == "button":
                             for label in ("Next", "Install"):
                                 btn = find_button(win, atspi, win_w, label, require_sensitive=True)
                                 if btn is not None:
                                     activate(btn)
                                     break
+                        else:
+                            print("[gui-install] Requesting host sendkey: ret", flush=True)
                     break
 
         # Generic header Next fallback

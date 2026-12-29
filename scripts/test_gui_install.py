@@ -7,7 +7,11 @@ verifies the CI wiring in test-plain-install.yml and promote-stable.yml.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -508,6 +512,207 @@ class GuiInstallTests(unittest.TestCase):
         )
         self.assertTrue(outcome["finished"])
         self.assertEqual(KeyAtspi.key_events, [0xFF0D])
+
+    def test_welcome_survives_keyboard_synthesis_error_and_requests_host_sendkey(self):
+        # Match gui-installer-atspi.log: Welcome row has LIST_ITEM role,
+        # focused state, child labels, and NO AT-SPI actions; both grab_focus
+        # and generate_keyboard_event fail on Wayland.
+        state = {"page": "welcome", "sendkeys": []}
+
+        class BrokenKeyAtspi(FakeAtspi):
+            @classmethod
+            def generate_keyboard_event(cls, keyval, keystring, synth_type):
+                raise RuntimeError("wayland keyboard synthesis unsupported")
+
+        def make_page():
+            if state["page"] == "done":
+                return self._window_with_pages(
+                    [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+                )
+            row = FakeNode(
+                "Install Ohio",
+                FakeAtspi.Role.LIST_ITEM,
+                states=("visible", "showing", "enabled", "sensitive", "focusable", "focused"),
+                children=[
+                    FakeNode("Install Ohio", FakeAtspi.Role.LABEL),
+                    FakeNode("Installs to your internal disk.", FakeAtspi.Role.LABEL),
+                ],
+                on_activate=None,
+                focus_error=RuntimeError("atspi_error"),
+            )
+            return FakeNode(
+                "bootc Installer",
+                FakeAtspi.Role.FRAME,
+                extents=FakeExtents(0, 0, 900, 680),
+                children=[
+                    row,
+                    FakeNode("Power Off", FakeAtspi.Role.LIST_ITEM),
+                    FakeNode("Credits", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: None),
+                ],
+            )
+
+        # Simulate the host reading stdout and driving QEMU sendkey ret.
+        class HostWatcher(io.StringIO):
+            def write(self, s):
+                n = super().write(s)
+                if "[gui-install] Requesting host sendkey: ret" in self.getvalue():
+                    if "ret" not in state["sendkeys"]:
+                        state["sendkeys"].append("ret")
+                        state["page"] = "done"
+                return n
+
+        buf = HostWatcher()
+        with contextlib.redirect_stdout(buf):
+            outcome = self.drv.drive_wizard(
+                get_window=make_page,
+                atspi=BrokenKeyAtspi,
+                fullname="Test",
+                username="tester",
+                password="tester",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.0,
+                timeout=5.0,
+                welcome_settle=0.0,
+            )
+        out = buf.getvalue()
+        self.assertTrue(outcome["finished"])
+        self.assertEqual(state["sendkeys"], ["ret"])
+        self.assertIn("grab_focus", out)
+        self.assertIn("generate_keyboard_event", out)
+
+    def test_installing_stage_detected_without_cancel_button(self):
+        # In gui-installer-atspi.log the Installing page has "Do not power off
+        # the computer." and "Show Console Output", with no "Cancel" button.
+        started = time.monotonic()
+
+        def make_page():
+            if time.monotonic() - started >= 0.25:
+                return self._window_with_pages(
+                    [
+                        FakeNode("Finished!", FakeAtspi.Role.LABEL),
+                        FakeNode("Reboot Now", FakeAtspi.Role.PUSH_BUTTON),
+                    ],
+                    next_sensitive=False,
+                )
+            return self._window_with_pages(
+                [
+                    FakeNode("Installing", FakeAtspi.Role.LABEL),
+                    FakeNode("0:00 elapsed", FakeAtspi.Role.LABEL),
+                    FakeNode("Do not power off the computer.", FakeAtspi.Role.LABEL),
+                    FakeNode("Copy Console Log", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: None),
+                    FakeNode("Show Console Output", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: None),
+                ],
+                next_sensitive=False,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "atspi.log"
+            outcome = self.drv.drive_wizard(
+                get_window=make_page,
+                atspi=FakeAtspi,
+                fullname="Test",
+                username="tester",
+                password="tester",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.02,
+                timeout=5.0,
+                stall_timeout=0.1,
+                atspi_log=str(log),
+            )
+            dump = log.read_text(encoding="utf-8")
+        self.assertTrue(outcome["finished"])
+        self.assertIn("stage installing", dump)
+
+    def test_plain_install_qemu_forwards_host_sendkey_to_monitor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            calls = root / "calls.log"
+            monitor = root / "monitor.sock"
+            monitor.touch()
+            (root / "ohio").mkdir()
+            (root / "ohio" / "bootloader").write_text("systemd\n", encoding="utf-8")
+
+            # Fake sshpass handles scp and ssh commands for plain-install-qemu.sh.
+            sshpass_stub = bindir / "sshpass"
+            sshpass_stub.write_text(
+                f"""#!/usr/bin/env bash
+if [[ " $* " == *" scp "* ]]; then
+    for last; do :; done
+    if [[ "$last" == *"output/"* ]]; then
+        if [[ "$last" == *debug.log ]]; then
+            printf '%s\\n' \\
+                'Live media: using bootc image ghcr.io/tuna-os/ohio:testing' \\
+                'Generated fisherman recipe: disk=/dev/vda, image=ghcr.io/tuna-os/ohio:testing, encryption=none' \\
+                'Installation complete!' > "$last"
+        else
+            : > "$last"
+        fi
+    fi
+    exit 0
+fi
+cmd="${{@: -1}}"
+case "$cmd" in
+    *"media-input.json"*)
+        printf '{{"image":"ghcr.io/tuna-os/ohio:testing","targetImgref":"ghcr.io/tuna-os/ohio:testing"}}\\n'
+        ;;
+    *"gui-install-guest.py"*)
+        echo "[gui-install] Stage: welcome"
+        echo "[gui-install] Requesting host sendkey: ret"
+        exit "${{FAKE_GUI_RC:-0}}"
+        ;;
+esac
+exit 0
+""",
+                encoding="utf-8",
+            )
+            sshpass_stub.chmod(0o755)
+
+            socat_stub = bindir / "socat"
+            socat_stub.write_text(
+                f"""#!/usr/bin/env bash
+read -r line
+printf '%s\\n' "$line" >> "{calls}"
+""",
+                encoding="utf-8",
+            )
+            socat_stub.chmod(0o755)
+
+            sleep_stub = bindir / "sleep"
+            sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            sleep_stub.chmod(0o755)
+
+            env = dict(
+                os.environ,
+                PATH=f"{bindir}:{os.environ['PATH']}",
+                GUI_INSTALL="1",
+                GUI_ATSPI_LOG=str(root / "output" / "atspi.log"),
+                GUI_INSTALLER_LOG=str(root / "output" / "debug.log"),
+            )
+            res = subprocess.run(
+                ["bash", str(ROOT / "scripts" / "plain-install-qemu.sh"), str(root / "ohio"), "2222", str(monitor)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            recorded = calls.read_text(encoding="utf-8").splitlines()
+            self.assertIn("sendkey ret", recorded)
+
+            # Non-zero exit from gui-install-guest.py must not be masked by the pipe.
+            env_fail = dict(env, FAKE_GUI_RC="7")
+            res_fail = subprocess.run(
+                ["bash", str(ROOT / "scripts" / "plain-install-qemu.sh"), str(root / "ohio"), "2222", str(monitor)],
+                cwd=root,
+                env=env_fail,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_fail.returncode, 7, msg=res_fail.stdout + res_fail.stderr)
 
     def test_stall_raises_with_tree_dump_before_overall_timeout(self):
         win = self._welcome_window()
