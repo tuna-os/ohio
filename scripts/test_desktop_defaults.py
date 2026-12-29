@@ -282,6 +282,36 @@ class InitialSetupAiAssistantTests(unittest.TestCase):
             (ROOT / "elements/tuna/agents.bst").read_text(),
         )
 
+    def test_timezone_page_is_complete_without_a_selected_location(self) -> None:
+        patches = sorted(self.PATCHES.glob("0003-*.patch"))
+        self.assertEqual(len(patches), 1, patches)
+        patch = patches[0].read_text()
+        self.assertRegex(patch, r"\nUpstream-Status: Pending\b")
+        self.assertRegex(patch, r"\nExit: .+")
+        self.assertIn("a/gnome-initial-setup/pages/timezone/gis-timezone-page.c", patch)
+        self.assertEqual(
+            patch.count("-  gis_page_set_complete (GIS_PAGE (page), (location != NULL));"),
+            2,
+        )
+        self.assertIn("-  page->is_complete = (location != NULL);", patch)
+        self.assertEqual(
+            patch.count("+  gis_page_set_complete (GIS_PAGE (page), TRUE);"),
+            2,
+        )
+        self.assertEqual(patch.count("+  page->is_complete = TRUE;"), 2)
+        self.assertIn(
+            "-  update_timezone (page, location);\n"
+            "-  queue_set_timezone (page, location->zone);\n"
+            "+  if (location != NULL)\n"
+            "+    {\n"
+            "+      update_timezone (page, location);\n"
+            "+      queue_set_timezone (page, location->zone);\n"
+            "+    }",
+            patch,
+        )
+        element = self.ELEMENT.read_text()
+        self.assertRegex(element, r"(?m)^# - 0003\b")
+
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
 class OfficeSuitePreinstallTests(unittest.TestCase):
