@@ -7,6 +7,8 @@ it, so no image tool or VM is needed.
 """
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -175,6 +177,56 @@ class LargeTextUnit(unittest.TestCase):
             self.assertIn("text-scaling-factor=1.25", keyfile.read_text())
         self.assertIn("system-db:ohio-e2e", (self.record / "dconf/profile/gnome-initial-setup").read_text())
         self.assertEqual((self.record / "dconf.log").read_text(), "update\n")
+
+    def test_guest_gives_up_well_before_the_host(self):
+        serial, slept = self.record / "ttyS0", self.record / "slept"
+        script = (self.etc / "ohio-e2e/initial-setup-proof.sh").read_text()
+        script = script.replace("/dev/ttyS0", str(serial))
+        stubs = 'pgrep() { return 1; }; ps() { :; }; sleep() { echo "$1" >> "$RECORD/slept"; }\n'
+        result = subprocess.run(["bash", "-c", stubs + script], env=self.env, check=False, timeout=60)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("OHIO_INITIAL_SETUP_FAIL", serial.read_text())
+        host = re.search(r"^BOOT_DEADLINE = (\d+)", (ROOT / "ohio/src/luks-unlock.py").read_text(), re.M)
+        # The host's clock starts with QEMU, so leave it time for the boot itself.
+        self.assertLessEqual(sum(map(int, slept.read_text().split())), int(host[1]) // 2)
+
+
+class FailedProof(unittest.TestCase):
+    """plain-test-qemu with the VM steps stubbed: what a failed proof prints."""
+
+    def harness(self, proof):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fake = pathlib.Path(tmp.name)
+        just = shutil.which("just")
+        stubs = {
+            "sudo": 'exec "$@"\n',
+            # Every sub-recipe succeeds but the wait for the installed boot.
+            "just": '[[ " $* " == *" plain-wait-boot "* ]] || exit 0\n'
+                    'seq -f "serial line %g" 1 500 > "$FAKE/serial.log"\nexit 1\n',
+        }
+        for name, body in stubs.items():
+            (fake / name).write_text("#!/usr/bin/bash\n" + body)
+            (fake / name).chmod(0o755)
+        env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", FAKE=str(fake),
+                   INITIAL_SETUP_PROOF=proof)
+        return subprocess.run(
+            [just, "--justfile", str(ROOT / "iso.justfile"), "--working-directory", str(ROOT),
+             f"plain-qemu-serial-installed={fake / 'serial.log'}", "plain-test-qemu", "ohio"],
+            env=env, capture_output=True, text=True, check=False, timeout=60)
+
+    @unittest.skipUnless(shutil.which("just"), "just is not installed")
+    def test_prints_the_serial_tail(self):
+        result = self.harness("1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("serial line 500\n", result.stdout + result.stderr)
+        self.assertNotIn("serial line 1\n", result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("just"), "just is not installed")
+    def test_other_runs_print_no_tail(self):
+        result = self.harness("0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("serial line", result.stdout + result.stderr)
 
 
 class Wiring(unittest.TestCase):

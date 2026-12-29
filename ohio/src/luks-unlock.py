@@ -179,7 +179,7 @@ def hold_at_prompt(serial_log: str, seconds: int):
 
 
 def qemu_check_serial(serial_log: str) -> str:
-    """Return a display-manager, login, Plymouth, or emergency marker; else ''.
+    """Return a proof, display-manager, login, Plymouth, or emergency marker; else ''.
 
     Checks for systemd unit messages that appear on the serial console when the
     installed system has console=ttyS0 in its kernel cmdline.
@@ -197,6 +197,10 @@ def qemu_check_serial(serial_log: str) -> str:
     content_flat = ' '.join(content.split())
     if "emergency mode" in content or "emergency shell" in content:
         return "emergency"
+    # The Initial Setup proof's guest unit (initial-setup-proof-prepare.sh).
+    # GDM's "Started" line may never reach the serial console on that boot.
+    if "OHIO_INITIAL_SETUP_OK" in content or "OHIO_INITIAL_SETUP_FAIL" in content:
+        return "initial-setup-proof"
     # systemd serial output (ANSI-stripped, whitespace-collapsed):
     #   "OK ] Started gdm.service - GNOME Display Manager."
     if "Started gnome-initial-setup" in content_flat:
@@ -560,7 +564,7 @@ def run_wait_boot(monitor_sock: str, screenshot_path: str, serial_log: str):
         if state == "emergency":
             print("[luks-unlock] ERROR: installed system entered emergency mode", file=sys.stderr)
             sys.exit(1)
-        if state in ("gdm", "sddm", "gnome-initial-setup", "login"):
+        if state in ("gdm", "sddm", "gnome-initial-setup", "login", "initial-setup-proof"):
             print(f"[luks-unlock] Boot marker {state!r}; requiring a stable GUI...", flush=True)
             run_wait_live(monitor_sock, screenshot_path)
             print("[luks-unlock] Installed system booted successfully", flush=True)

@@ -123,6 +123,18 @@ class CheckSerial(TempFiles):
     def test_missing_log(self):
         self.assertEqual(luks.qemu_check_serial(self.missing), "")
 
+    def test_initial_setup_proof_markers_are_boot_markers(self):
+        # A real proof boot: GDM's "Started" line never reaches the serial log.
+        starting = "         Starting gdm.service - GNOME Display Manager...\n"
+        for marker in ("OHIO_INITIAL_SETUP_OK", "OHIO_INITIAL_SETUP_FAIL"):
+            with self.subTest(marker=marker):
+                state = self.check(f"{starting}{marker}\r\n")
+                self.assertEqual(state, "initial-setup-proof")
+                with mock.patch.object(luks, "run_wait_live") as wait_live, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    luks.run_wait_boot(self.missing, self.missing, self.write("serial.log", marker))
+                wait_live.assert_called_once()
+
     def test_invalid_utf8(self):
         self.assertEqual(self.check(b"\xff\xfe garbage\n" + GDM.encode()), "gdm")
 
