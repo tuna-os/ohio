@@ -185,7 +185,8 @@ def save_state(state_file: Path, completed: set[str], unpublished: set[str]) -> 
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(payload)
-            os.chmod(tmp_path, 0o644)
+            # Root-only state (/var/lib/ohio): nothing unprivileged reads it.
+            os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, state_file)
         except Exception:
             try:

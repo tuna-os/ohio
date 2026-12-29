@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -539,6 +540,31 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
         self.assertIn("def apps_state():", ui)
         for state in ("'installing'", "'done'", "'failed'"):
             self.assertIn(state, ui)
+
+    def test_state_file_permissions_are_owner_only(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            env, _, _, _, _, _ = self._setup_env(
+                temp,
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": core_refs,
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {
+                        "flathub": core_refs[:2],
+                        "flatpark": core_refs[2:],
+                    },
+                },
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            state_path = Path(env["OHIO_FLATPAK_PREINSTALL_STATE"])
+            self.assertTrue(state_path.is_file())
+            self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
 
 
 if __name__ == "__main__":
