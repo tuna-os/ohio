@@ -28,7 +28,13 @@ if [[ "${GUI_INSTALL:-0}" == 1 ]]; then
 	GUI_RC=0
 	$SSH "python3 /tmp/gui-install-guest.py \
 		--fullname 'Ohio Test' --username ohiotest --password ohiotest \
-		--expected-image '${PAYLOAD_IMAGE}' --timeout 1800" || GUI_RC=$?
+		--expected-image '${PAYLOAD_IMAGE}' --timeout 1800 --stall-timeout 300 \
+		--atspi-log /tmp/gui-installer-atspi.log" || GUI_RC=$?
+
+	# The accessible-tree dumps (every stage change, stall and timeout).
+	GUI_ATSPI_OUT="${GUI_ATSPI_LOG:-output/gui-installer-atspi.log}"
+	mkdir -p "$(dirname "${GUI_ATSPI_OUT}")"
+	$SCP "liveuser@127.0.0.1:/tmp/gui-installer-atspi.log" "${GUI_ATSPI_OUT}" 2>/dev/null || true
 
 	GUI_LOG_OUT="${GUI_INSTALLER_LOG:-output/gui-installer-debug.log}"
 	mkdir -p "$(dirname "${GUI_LOG_OUT}")"

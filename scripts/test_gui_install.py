@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -38,6 +40,9 @@ class FakeStates:
 
     def contains(self, state: str) -> bool:
         return state in self._states
+
+    def get_states(self) -> list[str]:
+        return sorted(self._states)
 
 
 class FakeExtents:
@@ -113,6 +118,7 @@ class FakeNode:
         extents: FakeExtents | None = None,
         children: list["FakeNode"] | None = None,
         on_activate=None,
+        on_focus=None,
         on_text=None,
         text_value: str = "",
         editable: bool = False,
@@ -125,6 +131,7 @@ class FakeNode:
         self._extents = extents or FakeExtents()
         self.children = list(children or [])
         self.on_activate = on_activate
+        self.on_focus = on_focus
         self.on_text = on_text
         self.text_value = text_value
         self._editable = editable
@@ -142,6 +149,9 @@ class FakeNode:
     def get_state_set(self) -> FakeStates:
         return FakeStates(*self.states)
 
+    def get_role_name(self) -> str:
+        return self._role
+
     def get_child_count(self) -> int:
         return len(self.children)
 
@@ -149,7 +159,7 @@ class FakeNode:
         return self.children[idx]
 
     def get_component_iface(self):
-        return FakeComponent(self._extents)
+        return FakeComponent(self._extents, self.on_focus)
 
     def get_action_iface(self):
         return FakeAction("click", self.on_activate) if self.on_activate else None
@@ -187,6 +197,16 @@ class FakeAtspi:
     class CoordType:
         WINDOW = 1
 
+    class KeySynthType:
+        PRESSRELEASE = "pressrelease"
+
+    key_events: list = []
+
+    @classmethod
+    def generate_keyboard_event(cls, keyval, keystring, synth_type):
+        cls.key_events.append((keyval, synth_type))
+        return True
+
 
 class GuiInstallTests(unittest.TestCase):
     def setUp(self):
@@ -204,7 +224,7 @@ class GuiInstallTests(unittest.TestCase):
             on_activate=on_next,
         )
         return FakeNode(
-            "Ohio Installer",
+            "Installer",
             FakeAtspi.Role.FRAME,
             extents=FakeExtents(0, 0, 900, 680),
             children=[self.btn_next, *pages],
@@ -392,10 +412,89 @@ class GuiInstallTests(unittest.TestCase):
         )
         self.assertIs(picked, en_row)
 
+    def _welcome_window(self, on_row_action=None, on_focus=None):
+        row = FakeNode(
+            "Install Installs to your internal disk",
+            FakeAtspi.Role.LIST_ITEM,
+            on_activate=on_row_action or (lambda: None),
+            on_focus=on_focus,
+        )
+        return self._window_with_pages([row], next_sensitive=False)
+
+    def test_welcome_falls_back_to_keyboard_when_do_action_has_no_effect(self):
+        state = {"page": "welcome", "focused": False}
+
+        class KeyAtspi(FakeAtspi):
+            key_events: list = []
+
+            @classmethod
+            def generate_keyboard_event(cls, keyval, keystring, synth_type):
+                cls.key_events.append(keyval)
+                if state["focused"] and keyval == 0xFF0D:
+                    state["page"] = "done"
+                return True
+
+        def make_page():
+            if state["page"] == "done":
+                return self._window_with_pages(
+                    [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+                )
+            # do_action succeeds but does nothing; only focus plus Return advances.
+            return self._welcome_window(
+                on_focus=lambda: state.__setitem__("focused", True)
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "atspi.log"
+            outcome = self.drv.drive_wizard(
+                get_window=make_page,
+                atspi=KeyAtspi,
+                fullname="Test",
+                username="tester",
+                password="tester",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.0,
+                timeout=5.0,
+                welcome_settle=0.0,
+                atspi_log=str(log),
+            )
+            dump = log.read_text(encoding="utf-8")
+        self.assertTrue(outcome["finished"])
+        self.assertEqual(KeyAtspi.key_events, [0xFF0D])
+        self.assertIn("stage welcome", dump)
+        self.assertIn("[list_item]", dump)
+        self.assertIn("actions=click", dump)
+        self.assertIn("states=", dump)
+        self.assertIn("description=", dump)
+
+    def test_stall_raises_with_tree_dump_before_overall_timeout(self):
+        win = self._welcome_window()
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "atspi.log"
+            started = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, "stalled") as ctx:
+                self.drv.drive_wizard(
+                    get_window=lambda: win,
+                    atspi=FakeAtspi,
+                    fullname="Test",
+                    username="tester",
+                    password="tester",
+                    expected_image="ghcr.io/tuna-os/ohio:stable",
+                    poll_interval=0.01,
+                    timeout=60.0,
+                    stall_timeout=0.2,
+                    welcome_settle=0.05,
+                    atspi_log=str(log),
+                )
+            self.assertLess(time.monotonic() - started, 10.0)
+            self.assertIn("Install Installs to your internal disk", str(ctx.exception))
+            self.assertIn("stall in stage welcome", log.read_text(encoding="utf-8"))
+
     def test_workflow_gates_stable_promotion_on_gui_plain_install(self):
         plain_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
         self.assertIn("GUI_INSTALL=1", plain_yml)
         self.assertIn("scripts/gui-install-guest.py", plain_yml)
+        self.assertIn("output/gui-installer-atspi.log", plain_yml)
 
         promote_yml = (WORKFLOWS / "promote-stable.yml").read_text(encoding="utf-8")
         self.assertIn("uses: ./.github/workflows/test-plain-install.yml", promote_yml)

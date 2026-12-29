@@ -321,6 +321,7 @@ jobs:
             output/branding-proof.log
             output/desktop-session-state.log
             output/gui-installer-debug.log
+            output/gui-installer-atspi.log
           if-no-files-found: warn
           retention-days: 14
 

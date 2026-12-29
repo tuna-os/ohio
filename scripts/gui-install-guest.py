@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Callable
 
 
@@ -298,6 +299,94 @@ def find_encryption_switch(root, atspi, win_w: int):
     return None
 
 
+RETURN_KEYVAL = 0xFF0D  # XK_Return
+DUMP_MAX_NODES = 1500
+
+
+def _state_names(node) -> list[str]:
+    try:
+        states = node.get_state_set().get_states()
+    except Exception:
+        return []
+    return sorted(str(getattr(s, "value_nick", s)) for s in states)
+
+
+def _action_names(node) -> list[str]:
+    try:
+        action = node.get_action_iface()
+        if action is None:
+            return []
+        return [action.get_action_name(i) or "" for i in range(action.get_n_actions())]
+    except Exception:
+        return []
+
+
+def _role_name(node) -> str:
+    try:
+        return str(node.get_role_name())
+    except Exception:
+        return str(node.get_role())
+
+
+def dump_tree(root, max_nodes: int = DUMP_MAX_NODES) -> str:
+    """Render the whole accessible tree: role, name, description, states, actions."""
+    if root is None:
+        return "(no installer window on AT-SPI)"
+    lines: list[str] = []
+    stack = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if node is None:
+            continue
+        if len(lines) >= max_nodes:
+            lines.append(f"... truncated after {max_nodes} nodes")
+            break
+        try:
+            lines.append(
+                "{indent}[{role}] name={name!r} description={desc!r} states={states} actions={actions}".format(
+                    indent="  " * depth,
+                    role=_role_name(node),
+                    name=node.get_name() or "",
+                    desc=node.get_description() or "",
+                    states=",".join(_state_names(node)),
+                    actions=",".join(_action_names(node)),
+                )
+            )
+            count = node.get_child_count()
+        except Exception as exc:
+            lines.append(f"{'  ' * depth}(unreadable node: {exc})")
+            continue
+        for idx in range(count - 1, -1, -1):
+            stack.append((node.get_child_at_index(idx), depth + 1))
+    return "\n".join(lines)
+
+
+def write_dump(path: str | None, reason: str, root) -> str:
+    """Append a tree dump under a heading to path (when set); return the dump."""
+    dump = dump_tree(root)
+    if path:
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(f"=== {reason} (t={time.strftime('%H:%M:%S')}) ===\n{dump}\n\n")
+        except OSError as exc:
+            print(f"[gui-install] Cannot write {path}: {exc}", flush=True)
+    return dump
+
+
+def send_return(atspi) -> None:
+    atspi.generate_keyboard_event(RETURN_KEYVAL, None, atspi.KeySynthType.PRESSRELEASE)
+
+
+def focus_and_press_return(node, atspi) -> bool:
+    comp = node.get_component_iface()
+    if comp is None:
+        return False
+    comp.grab_focus()
+    send_return(atspi)
+    return True
+
+
 def verify_confirm_summary(summary_text: str, expected_image: str) -> None:
     lower = summary_text.lower()
     if "xfs" in lower:
@@ -326,20 +415,43 @@ def drive_wizard(
     expected_image: str,
     poll_interval: float = 0.5,
     timeout: float = 1800.0,
+    stall_timeout: float = 300.0,
+    welcome_settle: float = 3.0,
+    atspi_log: str | None = None,
 ) -> dict:
-    deadline = time.monotonic() + timeout
+    """Drive the wizard to Done.
+
+    timeout bounds the whole run. stall_timeout bounds the time without a
+    stage change, except while the install itself runs. On a stage change,
+    a stall and a timeout the accessible tree is dumped to atspi_log.
+    """
+    start = time.monotonic()
+    deadline = start + timeout
     last_stage = ""
+    last_change = start
+    cur_win = None
     user_filled = False
     confirmed = False
+    welcome_tries = 0
+    welcome_last_try: float | None = None
 
     def log_stage(stage: str) -> None:
-        nonlocal last_stage
+        nonlocal last_stage, last_change
         if stage != last_stage:
             print(f"[gui-install] Stage: {stage}", flush=True)
             last_stage = stage
+            last_change = time.monotonic()
+            write_dump(atspi_log, f"stage {stage}", cur_win)
 
     while time.monotonic() < deadline:
         win = get_window()
+        cur_win = win
+        if last_stage != "installing" and time.monotonic() - last_change > stall_timeout:
+            dump = write_dump(atspi_log, f"stall in stage {last_stage or 'none'}", win)
+            raise RuntimeError(
+                f"GUI installer stalled: no stage change for {stall_timeout:.0f}s "
+                f"(last stage: {last_stage or 'none'}). Accessible tree:\n{dump}"
+            )
         if win is None:
             time.sleep(poll_interval)
             continue
@@ -474,15 +586,31 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Welcome page
+        # Welcome page: the action interface first; when the page does not
+        # change within welcome_settle seconds, focus the row and send Return,
+        # then look for a Next or Install button by name, and start over.
         for node in iter_showing(win, atspi, win_w):
             if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
                 txt = subtree_text(node).strip().lower()
                 if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
-                    if node.get_action_iface() is not None:
-                        log_stage("welcome")
-                        activate(node)
-                        break
+                    log_stage("welcome")
+                    now = time.monotonic()
+                    if welcome_last_try is None or now - welcome_last_try >= welcome_settle:
+                        method = ("action", "keyboard", "button")[welcome_tries % 3]
+                        welcome_tries += 1
+                        welcome_last_try = now
+                        print(f"[gui-install] Welcome: trying {method}", flush=True)
+                        if method == "action":
+                            activate(node)
+                        elif method == "keyboard":
+                            focus_and_press_return(node, atspi)
+                        else:
+                            for label in ("Next", "Install"):
+                                btn = find_button(win, atspi, win_w, label, require_sensitive=True)
+                                if btn is not None:
+                                    activate(btn)
+                                    break
+                    break
 
         # Generic header Next fallback
         btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
@@ -491,7 +619,11 @@ def drive_wizard(
 
         time.sleep(poll_interval)
 
-    raise TimeoutError(f"GUI installation did not finish within {timeout:.0f}s (last stage: {last_stage})")
+    dump = write_dump(atspi_log, f"timeout in stage {last_stage or 'none'}", get_window())
+    raise TimeoutError(
+        f"GUI installation did not finish within {timeout:.0f}s (last stage: {last_stage or 'none'}). "
+        f"Accessible tree:\n{dump}"
+    )
 
 
 def main() -> int:
@@ -501,6 +633,8 @@ def main() -> int:
     parser.add_argument("--password", default="ohiotest")
     parser.add_argument("--expected-image", default="ghcr.io/tuna-os/ohio:testing")
     parser.add_argument("--timeout", type=float, default=1800.0)
+    parser.add_argument("--stall-timeout", type=float, default=300.0)
+    parser.add_argument("--atspi-log", default="/tmp/gui-installer-atspi.log")
     args = parser.parse_args()
 
     ensure_session_env()
@@ -519,6 +653,8 @@ def main() -> int:
         password=args.password,
         expected_image=args.expected_image,
         timeout=args.timeout,
+        stall_timeout=args.stall_timeout,
+        atspi_log=args.atspi_log,
     )
     print(f"[gui-install] Completed: finished={outcome['finished']}", flush=True)
     return 0
