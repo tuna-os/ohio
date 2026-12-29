@@ -915,6 +915,88 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertTrue(outcome["finished"])
         self.assertEqual(state["sendkeys"], ["tab", "ret"])
 
+    def test_keyboard_page_walks_list_rows_with_down_when_focused_row_does_not_match(self):
+        # Wayland: no AT-SPI actions, no keyboard synthesis, and the search
+        # filter had no effect. Tab enters the list on its first row, which is
+        # not the wanted layout; only the arrow keys move between rows.
+        layouts = ["Afghan", "Albanian", "English (UK)", "English (US)", "French"]
+        state = {"page": "keyboard", "focus": "entry", "row": 0, "selected": None, "sendkeys": []}
+
+        class BrokenKeyAtspi(FakeAtspi):
+            @classmethod
+            def generate_keyboard_event(cls, keyval, keystring, synth_type):
+                raise RuntimeError("wayland keyboard synthesis unsupported")
+
+        def make_page():
+            if state["page"] == "done":
+                return self._window_with_pages(
+                    [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+                )
+            base = ("visible", "showing", "enabled", "sensitive")
+            entry = FakeNode(
+                "",
+                FakeAtspi.Role.ENTRY,
+                states=base + (("focused",) if state["focus"] == "entry" else ()),
+                editable=True,
+            )
+            rows = [
+                FakeNode(
+                    name,
+                    FakeAtspi.Role.LIST_ITEM,
+                    states=base + (("focused",) if state["focus"] == "list" and state["row"] == i else ()),
+                    focus_error=RuntimeError("atspi_error"),
+                )
+                for i, name in enumerate(layouts)
+            ]
+            return self._window_with_pages(
+                [
+                    FakeNode("Keyboard Layout", FakeAtspi.Role.LABEL),
+                    entry,
+                    FakeNode("", FakeAtspi.Role.LIST, children=rows),
+                ],
+                next_sensitive=(state["selected"] == "English (US)"),
+                on_next=lambda: state.__setitem__("page", "done"),
+            )
+
+        class HostWatcher(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self._seen = 0
+
+            def write(self, s):
+                n = super().write(s)
+                lines = self.getvalue().splitlines()
+                for line in lines[self._seen:]:
+                    if not line.startswith("[gui-install] Requesting host sendkey: "):
+                        continue
+                    key = line.split(": ", 1)[1]
+                    state["sendkeys"].append(key)
+                    if key == "tab" and state["focus"] == "entry":
+                        state["focus"] = "list"
+                    elif key == "down" and state["focus"] == "list":
+                        state["row"] = min(state["row"] + 1, len(layouts) - 1)
+                    elif key == "ret" and state["focus"] == "list":
+                        state["selected"] = layouts[state["row"]]
+                self._seen = len(lines)
+                return n
+
+        buf = HostWatcher()
+        with contextlib.redirect_stdout(buf):
+            outcome = self.drv.drive_wizard(
+                get_window=make_page,
+                atspi=BrokenKeyAtspi,
+                fullname="Test",
+                username="tester",
+                password="tester",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.0,
+                timeout=5.0,
+                stall_timeout=2.0,
+                welcome_settle=0.0,
+            )
+        self.assertTrue(outcome["finished"])
+        self.assertEqual(state["sendkeys"], ["tab", "down", "down", "down", "ret"])
+
     def test_choice_page_never_sends_ret_when_exit_button_is_focused(self):
         state = {"exited": False, "sendkeys": []}
 

@@ -635,6 +635,17 @@ def _is_safe_to_activate_focused(
     return False
 
 
+MAX_LIST_DOWNS = 300
+
+
+def _is_walkable_list_row(focused, atspi) -> bool:
+    """True when focus is on a plain list row the arrow keys can move off."""
+    if focused is None or focused.get_role() != atspi.Role.LIST_ITEM:
+        return False
+    txt = (node_own_text(focused) or subtree_text(focused)).strip().lower()
+    return bool(txt) and not _is_ignored_choice_text(txt)
+
+
 def drive_wizard(
     *,
     get_window: Callable[[], object],
@@ -671,6 +682,7 @@ def drive_wizard(
         "cleared_search": False,
         "tries": 0,
         "tabs": 0,
+        "downs": 0,
         "last_try": None,
     }
 
@@ -700,6 +712,7 @@ def drive_wizard(
                     "cleared_search": False,
                     "tries": 0,
                     "tabs": 0,
+                    "downs": 0,
                     "last_try": None,
                 }
             )
@@ -747,9 +760,17 @@ def drive_wizard(
             if _is_safe_to_activate_focused(focused, atspi, btn_next, preferred_tokens):
                 choice_state["tries"] = 0
                 choice_state["tabs"] = 0
+                choice_state["downs"] = 0
                 print("[gui-install] Requesting host sendkey: ret", flush=True)
+            elif _is_walkable_list_row(focused, atspi) and choice_state["downs"] < MAX_LIST_DOWNS:
+                # Focus is on a list row that is not the wanted one (the search
+                # filter did not apply, or tab entered the list at its first
+                # row). Arrow keys stay inside the list, so walk it.
+                choice_state["downs"] += 1
+                print("[gui-install] Requesting host sendkey: down", flush=True)
             else:
                 choice_state["tabs"] += 1
+                choice_state["downs"] = 0
                 if choice_state["tabs"] >= 15:
                     choice_state["tries"] = 0
                     choice_state["tabs"] = 0
