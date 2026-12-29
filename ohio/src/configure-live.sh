@@ -252,21 +252,19 @@ mkdir -p /var/fisherman-tmp
 # embed-oci-payload.sh rewrites imgref/default_image to the channel ref, and
 # media-input.json names fisherman's offline payload.
 #
-# Workaround (tuna-os/installer): shipping /etc/bootc-installer/recipe.json
-# works around the installer or fisherman probe giving the GUI no image
-# reference on rd.live.image media (inferred: `fisherman probe` returns an
-# empty `live_image` on this media; unconfirmed in the guest), without which the
-# GUI cannot match images.json (btrfs, composefs, systemd) and falls back to
-# XFS without composefs.
-# Upstream: https://github.com/tuna-os/installer/issues/692
-#           https://github.com/tuna-os/installer/issues/542
+# Workaround (tuna-os/fisherman#589): shipping /etc/bootc-installer/recipe.json
+# gives the GUI its image reference. On rd.live.image media `bootc status` has
+# no booted image and `fisherman probe` falls back to media-input.json only on
+# tacklebox media, so live_image is empty; without this file the GUI matches no
+# images.json entry, erases the disk as XFS without composefs and fails with
+# "Commit object not found".
+# Upstream: https://github.com/tuna-os/fisherman/pull/589
 # Why it must go: /etc/bootc-installer/recipe.json is a full copy of the
 # bundle's steps and shadows /app/share/bootc-installer/recipe.json inside the
 # Flatpak, so any step the installer adds or renames is silently overridden;
 # re-check recipe.json on every INSTALLER_OCI_DIGEST bump in ohio/Containerfile.
-# Remove when: tuna-os/installer or fisherman probe resolves the image on
-# rd.live.image live media and a GUI install matches the images.json entry
-# without /etc/bootc-installer/recipe.json.
+# Remove when: the pinned installer bundle carries a fisherman with #589 and a
+# GUI install matches the images.json entry without this file.
 mkdir -p /etc/bootc-installer /etc/tuna-installer
 render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/bootc-installer/images.json
 render_branding "$SCRIPT_DIR/etc/bootc-installer/branding.json" /etc/bootc-installer/branding.json
