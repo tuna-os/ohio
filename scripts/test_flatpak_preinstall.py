@@ -2,6 +2,7 @@
 """Regression tests for Ohio's offline-honest Flatpak preinstall and retry."""
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -44,13 +45,35 @@ calls_log = pathlib.Path(os.environ["FAKE_FLATPAK_CALLS"])
 with calls_log.open("a", encoding="utf-8") as fh:
     fh.write(" ".join(args) + "\n")
 
+def read_preinstalled():
+    cfg = pathlib.Path(os.environ["OHIO_FLATPAK_REPO_CONFIG"])
+    current = []
+    for line in cfg.read_text(encoding="utf-8").splitlines() if cfg.exists() else []:
+        if line.startswith("xa.preinstalled="):
+            current = [x for x in line.split("=", 1)[1].split(";") if x]
+    return current
+
+def record_preinstalled(refs):
+    """Mimic flatpak_dir_deploy(): append to xa.preinstalled in the repo config."""
+    cfg = pathlib.Path(os.environ["OHIO_FLATPAK_REPO_CONFIG"])
+    current = read_preinstalled()
+    for ref in refs:
+        if ref not in current:
+            current.append(ref)
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        "[core]\nrepo_version=1\nmode=bare-user-only\n"
+        "xa.preinstalled=" + ";".join(sorted(current)) + "\n",
+        encoding="utf-8",
+    )
+
 def parse_ref(raw):
     parts = raw.split("/")
     if len(parts) == 4 and parts[0] in ("app", "runtime"):
         return parts[0], parts[1], parts[2], parts[3]
     raise ValueError(f"test fixture ref must be 4-part: {raw!r}")
 
-def format_rows(raw_refs, args, is_list_cmd):
+def format_rows(raw_refs, args):
     columns = None
     want_app = "--app" in args
     want_runtime = "--runtime" in args
@@ -64,13 +87,10 @@ def format_rows(raw_refs, args, is_list_cmd):
             continue
         if want_runtime and not want_app and kind != "runtime":
             continue
-        if columns == ["ref"]:
-            # Real `flatpak list --columns=ref` outputs 3-part ID/arch/branch
-            # (without app/ or runtime/), while `remote-ls --columns=ref`
-            # outputs 4-part app|runtime/ID/arch/branch.
-            rows.append(f"{ref_id}/{arch}/{branch}" if is_list_cmd else raw)
-        elif columns == ["application", "branch"]:
-            # Real flatpak outputs tab-separated columns with no header when stdout is piped.
+        if columns == ["application", "branch"]:
+            # Flatpak 1.18 with FLATPAK_FANCY_OUTPUT=0 (or stdout not a TTY):
+            # no header, cells joined by "\t", last cell unpadded
+            # (app/flatpak-table-printer.c, flatpak_table_printer_print_full()).
             rows.append(f"{ref_id}\t{branch}")
         elif columns == ["application"]:
             rows.append(ref_id)
@@ -95,13 +115,21 @@ if cmd == "preinstall":
     installed = list(state.get("installed", []))
     offline_remotes = set(state.get("offline_remotes", []))
     remote_refs = state.get("remote_refs", {})
+    # flatpak never reinstalls refs listed in xa.preinstalled; skip_install
+    # models refs flatpak skipped for another reason (e.g. one remote failing).
+    skipped = set(state.get("skip_install", [])) | set(read_preinstalled())
+    newly = []
     for ref in to_install:
+        if ref in skipped:
+            continue
         # If remote_refs maps remotes, only install refs on online remotes.
         hosts = [r for r, refs in remote_refs.items() if ref in refs]
         if hosts and all(r in offline_remotes for r in hosts):
             continue
         if ref not in installed:
             installed.append(ref)
+        newly.append(ref)
+    record_preinstalled(newly)
     state["installed"] = installed
     state_path.write_text(json.dumps(state), encoding="utf-8")
     sys.exit(0)
@@ -110,7 +138,7 @@ if cmd == "list":
     if "list_stdout_override" in state:
         sys.stdout.write(state["list_stdout_override"])
         sys.exit(state.get("list_exit", 0))
-    for line in format_rows(state.get("installed", []), args, is_list_cmd=True):
+    for line in format_rows(state.get("installed", []), args):
         print(line)
     sys.exit(0)
 
@@ -131,7 +159,7 @@ if cmd == "remote-ls":
     if remote in override:
         sys.stdout.write(override[remote])
         sys.exit(0)
-    for line in format_rows(state.get("remote_refs", {}).get(remote, []), args, is_list_cmd=False):
+    for line in format_rows(state.get("remote_refs", {}).get(remote, []), args):
         print(line)
     sys.exit(0)
 
@@ -258,6 +286,15 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
         sc_calls = temp / "systemctl-calls.log"
         sc_calls.write_text("", encoding="utf-8")
 
+        repo_config = temp / "var/lib/flatpak/repo/config"
+        repo_config.parent.mkdir(parents=True, exist_ok=True)
+        preinstalled = flatpak_state.get("preinstalled", [])
+        repo_config.write_text(
+            "[core]\nrepo_version=1\nmode=bare-user-only\n"
+            + (f"xa.preinstalled={';'.join(preinstalled)}\n" if preinstalled else ""),
+            encoding="utf-8",
+        )
+
         env = {
             **os.environ,
             "PATH": f"{bindir}:{os.environ.get('PATH', '')}",
@@ -268,7 +305,7 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
             "OHIO_FLATPAK_PREINSTALL_USR_DIR": str(usr_pre),
             "OHIO_FLATPAK_PREINSTALL_ETC_DIR": str(etc_pre),
             "OHIO_FLATPAK_PREINSTALL_STATE": str(temp / "var/lib/ohio/flatpak-preinstall-state.json"),
-            "OHIO_FLATPAK_REPO_CONFIG": str(temp / "var/lib/flatpak/repo/config"),
+            "OHIO_FLATPAK_REPO_CONFIG": str(repo_config),
         }
         return env, fp_state, fp_calls, sc_state, sc_calls, etc_pre
 
@@ -676,38 +713,159 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
         for state in ("'installing'", "'done'", "'failed'"):
             self.assertIn(state, ui)
 
-    def test_pre_existing_user_removal_without_state_file_succeeds_online(self) -> None:
+    def test_upgrade_without_state_file_respects_flatpak_preinstalled_record(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+        remotes = {"flathub": core_refs[:2], "flatpark": core_refs[2:]}
+
+        # A system that ran the stock preinstall unit before this wrapper
+        # existed has no state file, but flatpak recorded every ref in
+        # xa.preinstalled. Removals of any of them, up to all of them, stay
+        # removed and the unit stays green.
+        for installed in (core_refs[1:], []):
+            with tempfile.TemporaryDirectory() as d:
+                env, fp_state, _, _, _, _ = self._setup_env(
+                    Path(d),
+                    {
+                        "online": True,
+                        "preinstalled": [r for r in core_refs],
+                        "installed": installed,
+                        "install_on_online": core_refs,
+                        "remotes": ["flathub", "flatpark"],
+                        "remote_refs": remotes,
+                    },
+                )
+                r1 = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+                self.assertEqual(r1.returncode, 0, f"installed={installed}: {r1.stdout}{r1.stderr}")
+                state_data = json.loads(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).read_text(encoding="utf-8"))
+                self.assertIn("app/org.mozilla.firefox/stable", state_data["completed"])
+                self.assertEqual(json.loads(fp_state.read_text(encoding="utf-8"))["installed"], installed)
+
+                fp = json.loads(fp_state.read_text(encoding="utf-8"))
+                fp["online"] = False
+                fp_state.write_text(json.dumps(fp), encoding="utf-8")
+                r2 = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+                self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+
+    def test_unfinished_first_run_keeps_failing_until_refs_install(self) -> None:
         wrapper = self._real_execstart_target()
         core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
 
         with tempfile.TemporaryDirectory() as d:
-            temp = Path(d)
-            # Upgrade from before wrapper existed: no state file, Firefox already
-            # removed by the user while Bazaar and Blueshell are installed.
+            # Online, but flatpak installs only Firefox and skips Bazaar and
+            # Blueshell (they are published). Run 1 fails. Run 2, as started by
+            # Restart=on-failure, finds Firefox installed and recorded but no
+            # state file. It must not read that as a pre-wrapper removal.
             env, fp_state, _, _, _, _ = self._setup_env(
-                temp,
+                Path(d),
                 {
                     "online": True,
-                    "installed": core_refs[1:],
-                    "install_on_online": [],
+                    "installed": [],
+                    "install_on_online": core_refs,
+                    "skip_install": core_refs[1:],
                     "remotes": ["flathub", "flatpark"],
-                    "remote_refs": {
-                        "flathub": core_refs[:2],
-                        "flatpark": core_refs[2:],
-                    },
+                    "remote_refs": {"flathub": core_refs[:2], "flatpark": core_refs[2:]},
                 },
             )
-            r1 = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
-            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-            state_data = json.loads(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).read_text(encoding="utf-8"))
-            self.assertIn("app/org.mozilla.firefox/stable", state_data["completed"])
+            for attempt in (1, 2):
+                r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+                self.assertEqual(r.returncode, 1, f"run {attempt}: {r.stdout}{r.stderr}")
+                self.assertIn("io.github.kolunmi.Bazaar", r.stderr)
+                self.assertIn("org.tunaos.blueshell", r.stderr)
+                self.assertFalse(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).exists())
+            self.assertEqual(json.loads(fp_state.read_text(encoding="utf-8"))["installed"], core_refs[:1])
 
-            # Subsequent offline boot must also stay green.
+            # The skipped refs install once flatpak stops skipping them.
             fp = json.loads(fp_state.read_text(encoding="utf-8"))
-            fp["online"] = False
+            fp["skip_install"] = []
             fp_state.write_text(json.dumps(fp), encoding="utf-8")
-            r2 = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
-            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            r3 = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertEqual(set(json.loads(fp_state.read_text(encoding="utf-8"))["installed"]), set(core_refs))
+
+    def test_nothing_installed_nothing_recorded_fails_online(self) -> None:
+        wrapper = self._real_execstart_target()
+        core_refs = [f"app/{app}/x86_64/stable" for app in CORE_APPS]
+
+        with tempfile.TemporaryDirectory() as d:
+            # Fresh system, flatpak exits 0 without installing or recording
+            # anything while all refs are published: not a user removal.
+            env, _, _, _, _, _ = self._setup_env(
+                Path(d),
+                {
+                    "online": True,
+                    "installed": [],
+                    "install_on_online": [],
+                    "remotes": ["flathub", "flatpark"],
+                    "remote_refs": {"flathub": core_refs[:2], "flatpark": core_refs[2:]},
+                },
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertFalse(Path(env["OHIO_FLATPAK_PREINSTALL_STATE"]).exists())
+
+    def test_malformed_xa_preinstalled_fails_nonzero(self) -> None:
+        wrapper = self._real_execstart_target()
+        with tempfile.TemporaryDirectory() as d:
+            env, _, _, _, _, _ = self._setup_env(
+                Path(d),
+                {"online": True, "installed": [], "preinstalled": ["not-a-ref"], "remotes": ["flathub"]},
+            )
+            r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("xa.preinstalled", r.stderr)
+
+    def test_parsers_accept_flatpak_1_18_plain_output(self) -> None:
+        """Literal bytes of `flatpak ... --columns=... ` with FLATPAK_FANCY_OUTPUT=0.
+
+        Flatpak 1.18 (app/flatpak-table-printer.c) prints no header and joins
+        cells with a single tab. `list` and `remote-ls` build the `application`
+        and `branch` cells from the ref (app/flatpak-builtins-list.c,
+        app/flatpak-builtins-remote-ls.c). `remotes --columns=name` prints one
+        name per line (app/flatpak-builtins-remote-list.c).
+        """
+        loader = importlib.machinery.SourceFileLoader("ohio_flatpak_preinstall_wrapper", str(PREINSTALL_WRAPPER))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        wrapper = importlib.util.module_from_spec(spec)
+        writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        sys.modules[loader.name] = wrapper  # dataclasses looks the module up
+        try:
+            loader.exec_module(wrapper)
+        finally:
+            sys.dont_write_bytecode = writes
+            sys.modules.pop(loader.name, None)
+
+        listing = "org.mozilla.firefox\tstable\nio.github.kolunmi.Bazaar\tstable\n"
+        self.assertEqual(
+            wrapper.parse_app_branch_lines(listing, is_runtime=False),
+            {(False, "org.mozilla.firefox", "stable"), (False, "io.github.kolunmi.Bazaar", "stable")},
+        )
+        self.assertEqual(
+            wrapper.parse_app_branch_lines("org.freedesktop.Platform\t24.08\n", is_runtime=True),
+            {(True, "org.freedesktop.Platform", "24.08")},
+        )
+        self.assertEqual(wrapper.parse_app_branch_lines("", is_runtime=False), set())
+        self.assertEqual(wrapper.parse_remote_names("flathub\nflatpark\n"), ["flathub", "flatpark"])
+        for bad in ("Application ID\tBranch\n", "org.mozilla.firefox\n", "a\tb\tc\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                wrapper.parse_app_branch_lines(bad, is_runtime=False)
+
+        config = (
+            "[core]\nrepo_version=1\nmode=bare-user-only\n"
+            "xa.preinstalled=app/io.github.kolunmi.Bazaar/x86_64/stable;"
+            "runtime/org.freedesktop.Platform/x86_64/24.08\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "config"
+            self.assertEqual(wrapper.load_preinstalled_refs(cfg), set())
+            cfg.write_text(config, encoding="utf-8")
+            self.assertEqual(
+                wrapper.load_preinstalled_refs(cfg),
+                {
+                    (False, "io.github.kolunmi.Bazaar", "stable"),
+                    (True, "org.freedesktop.Platform", "24.08"),
+                },
+            )
 
     def test_unreachable_unrelated_remote_does_not_fail_resolved_run(self) -> None:
         wrapper = self._real_execstart_target()
@@ -715,12 +873,14 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             temp = Path(d)
-            # Pre-existing removal of Firefox (available on reachable flathub)
-            # while an unrelated user remote is unreachable.
+            # User removal of Firefox (recorded by flatpak in xa.preinstalled,
+            # available on reachable flathub) while an unrelated user remote is
+            # unreachable.
             env, fp_state, _, _, _, _ = self._setup_env(
                 temp,
                 {
                     "online": True,
+                    "preinstalled": core_refs,
                     "installed": core_refs[1:],
                     "install_on_online": [],
                     "remotes": ["stale-remote", "flathub", "flatpark"],
