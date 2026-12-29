@@ -19,7 +19,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-6253-g895f17093f67e60a97aaafbf858f43bc83585748
+  ref: v1.0.0-beta.4-6511-g6c95d1b7bd43b22e3888b0eb014197c488c5c153
 - kind: patch_queue
   path: patches/tuna-desktop
 - kind: cargo2
