@@ -19,7 +19,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-6211-g9b66a1322055c246c7af7fc6e05f44071b5c0e7d
+  ref: v1.0.0-beta.4-6253-g895f17093f67e60a97aaafbf858f43bc83585748
 - kind: patch_queue
   path: patches/tuna-desktop
 - kind: cargo2
@@ -1377,58 +1377,97 @@ sources:
     name: js_option
     version: 0.2.0
     sha: c7dd3e281add16813cf673bf74a32249b0aa0d1c8117519a17b3ada5e8552b3c
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-bitstream
     version: 1.1.0
-    sha: b480e752277e29eb4054f69546887a9b84656fe78c08f54ba5850ced98a378fe
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-coding
     version: 1.0.1
-    sha: cd972bcd125e776f1eb241ac50e39f956095a1c2770c64736c968f8946bd9a3c
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-color
     version: 0.11.0
-    sha: f316b1358c1711755b3ee8e8cb5c4a1dad12e796233088a7a513440782de80b2
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-frame
     version: 0.13.3
-    sha: 2d967c6fd669c7c01060b5022d8835fa82fd46b06ffc98b549f17600a097c2b3
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-grid
     version: 0.6.2
-    sha: 01671307879a033bfa52e6e8784b941aca770b3f3a7d33830b455b6844f793fb
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-image
     version: 0.13.0
-    sha: c5f752d62577c702a94dbbce4045caf08cb58639e8a4d56464b40ecf33ffe565
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-jbr
     version: 0.2.1
-    sha: e35d032bcec660647828527ff42c6f5776d2fd44b8357f9f6d9ac6dc07218e46
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-modular
     version: 0.11.3
-    sha: 2a2f045b24c738dd91d482be385512b512721ae08a671bd4b27bf1c47f215235
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-oxide
     version: 0.12.6
-    sha: d36c662923f47586880211f3bc7c0d83fb3a9b410d278c7bde93450748abeef3
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-oxide-common
     version: 1.0.0
-    sha: b62394c5021b3a9e7e0dbb2d639d555d019090c9946c39f6d3b09d390db4157b
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-render
     version: 0.12.4
-    sha: d34386bfdb6a19b5a30cc9beb4d475d537422c31ae8c39bb69640fcce3fcaf19
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-threadpool
     version: 1.0.0
-    sha: 25f15eb830aa77a7f21148d72e153562a26bfe570139bd4922eab1908dd499d3
-  - kind: registry
+  - kind: git
+    commit: 50092d2a0fe61731de96b50004ebc5b1d7a76a7b
+    repo: https://github.com/hanthor/jxl-oxide
+    query:
+      rev: 50092d2
     name: jxl-vardct
     version: 0.11.1
-    sha: ce72a18c6d3a47172ab6c479be2bdb56f22066b5d7092663f03b4490820b4511
   - kind: registry
     name: keccak
     version: 0.2.4
@@ -3479,6 +3518,8 @@ depends:
 - freedesktop-sdk.bst:components/python3.bst
 # Extensions that declare dbus-talk (Valent, BudsLink) do not start without it.
 - freedesktop-sdk.bst:components/xdg-dbus-proxy.bst
+# tuna-read-aloud speaks through libspiel's spiel tool.
+- tuna/spiel/libspiel.bst
 
 environment:
   TUNA_VERSION: v1.0.0-beta.3+main
@@ -3496,7 +3537,7 @@ config:
     # has them: the crash-to-agent service (tuna-desktop#1927), the tuna-mcp
     # server (#1920) and the dictation IBus engine (#1925).
     agents=""
-    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation; do
+    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation read-aloud:tuna-read-aloud; do
       if grep -q "\"crates/${crate%%:*}\"" Cargo.toml; then
         agents="$agents -p ${crate#*:}"
       fi
@@ -3561,6 +3602,18 @@ config:
         "%{install-root}%{datadir}/ibus/component/tuna-dictation.xml"
       install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
         "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+    fi
+  - |
+    # Read Aloud (tuna-desktop#3565): D-Bus activated on the first Speak
+    # Selection, it speaks through libspiel and never beside Orca.
+    if [ -x target/release/tuna-read-aloud ]; then
+      install -Dm0755 target/release/tuna-read-aloud "%{install-root}%{bindir}/tuna-read-aloud"
+      install -Dm0644 share/systemd/user/tuna-read-aloud.service \
+        "%{install-root}%{prefix}/lib/systemd/user/tuna-read-aloud.service"
+      install -Dm0644 share/dbus-1/services/org.tuna.ReadAloud.service \
+        "%{install-root}%{datadir}/dbus-1/services/org.tuna.ReadAloud.service"
+      install -Dm0644 share/glib-2.0/schemas/org.tuna.speech.gschema.xml \
+        "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml"
     fi
   - install -Dm0755 packaging/marlin/tuna-geoclue-agent-policy "%{install-root}%{prefix}/libexec/tuna-geoclue-agent-policy"
   - install -d "%{install-root}%{datadir}/tuna-desktop/icons"

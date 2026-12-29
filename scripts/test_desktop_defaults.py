@@ -249,6 +249,39 @@ class InitialSetupAiAssistantTests(unittest.TestCase):
         self.assertIn("+ConditionPathExists=|!%E/gnome-initial-setup-online-accounts-done", text)
         self.assertNotIn("goa_", text.split("Add an Online Accounts page")[1])
 
+    def test_store_buttons_require_appstream_handler_and_name_bazaar(self) -> None:
+        patch = (self.PATCHES / "0001-Add-an-AI-Assistant-page-for-first-login.patch").read_text()
+        ui_texts = re.findall(r'_\("([^"]+)"\)', patch) + re.findall(
+            r'<property name="label"[^>]*>([^<]+)<', patch
+        )
+        for label in ui_texts:
+            self.assertNotIn("Software", label)
+        self.assertIn('+      GtkWidget *button = gtk_button_new_with_mnemonic (_("_View in Bazaar"));', patch)
+        self.assertIn('+    subtitle = recommended ? _("Recommended. Not installed: you can get it from Bazaar later.")', patch)
+        self.assertIn('+                           : _("Not installed: you can get it from Bazaar later.");', patch)
+        self.assertIn(
+            '+                <property name="label" translatable="yes">Apps that are not installed can be installed later from Bazaar. Nothing is installed now.</property>',
+            patch,
+        )
+        self.assertIn('g_app_info_get_default_for_uri_scheme ("appstream")', patch)
+        self.assertIn("+  if (info == NULL && has_store)", patch)
+
+    def test_preinstalled_apps_show_installing_subtitle(self) -> None:
+        patch = (self.PATCHES / "0001-Add-an-AI-Assistant-page-for-first-login.patch").read_text()
+        self.assertIn('"/usr/share/flatpak/preinstall.d"', patch)
+        self.assertIn('"Flatpak Preinstall "', patch)
+        self.assertIn('+  else if (preinstalled)', patch)
+        self.assertIn('+    subtitle = recommended ? _("Recommended. Installing…")', patch)
+        self.assertIn('+                           : _("Installing…");', patch)
+        self.assertIn(
+            "[Flatpak Preinstall org.tunaos.Agents]",
+            (ROOT / "files/tuna/agents/org.tunaos.Agents.preinstall").read_text(),
+        )
+        self.assertIn(
+            '%{datadir}/flatpak/preinstall.d/org.tunaos.Agents.preinstall"',
+            (ROOT / "elements/tuna/agents.bst").read_text(),
+        )
+
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
 class OfficeSuitePreinstallTests(unittest.TestCase):
@@ -1349,6 +1382,47 @@ class FirefoxSystemconfigTests(unittest.TestCase):
         pref_js = self._heredoc("defaults/pref/99-ohio.js")
         self.assertIn('pref("dom.allow_scripts_to_close_windows", true);', pref_js)
         self.assertNotIn("lockPref", pref_js)
+
+
+class CommonLeftoversTests(unittest.TestCase):
+    """Ohio drops Bluefin's uwelcome links and uninstalled goose-desktop shortcuts (#462)."""
+
+    COMMON = ROOT / "elements/bluefin/common.bst"
+    UWELCOME_PATCH = ROOT / "patches/common/0013-uwelcome-ohio-links.patch"
+    KEYBINDINGS_PATCH = ROOT / "patches/common/0014-keybindings-drop-goose-desktop.patch"
+
+    def test_uwelcome_links_point_to_ohio_and_tunaos(self) -> None:
+        self.assertIn("path: patches/common/0013-uwelcome-ohio-links.patch", self.COMMON.read_text())
+        patch = self.UWELCOME_PATCH.read_text()
+        self.assertRegex(patch, r"^Upstream-Status:\s*(Submitted|Pending|Inappropriate|Accepted|Backport|Not-applicable)")
+        self.assertIn("--- a/system_files/shared/etc/uwelcome/config.toml", patch)
+        self.assertIn('-url = "https://issues.projectbluefin.io/"', patch)
+        self.assertIn('-url = "https://docs.projectbluefin.io/"', patch)
+        self.assertIn('+url = "https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"', patch)
+        self.assertIn('+url = "https://docs.tunaos.org/"', patch)
+
+    def test_goose_desktop_keybindings_are_dropped(self) -> None:
+        self.assertIn("path: patches/common/0014-keybindings-drop-goose-desktop.patch", self.COMMON.read_text())
+        patch = self.KEYBINDINGS_PATCH.read_text()
+        self.assertRegex(patch, r"^Upstream-Status:\s*(Submitted|Pending|Inappropriate|Accepted|Backport|Not-applicable)")
+        self.assertIn("--- a/system_files/bluefin/etc/dconf/db/distro.d/02-bluefin-keybindings", patch)
+        self.assertIn("-[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3]", patch)
+        self.assertIn("-binding='<Control><Alt>BackSpace'", patch)
+        self.assertIn("-[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom5]", patch)
+        self.assertIn("-binding='<Super><Shift>Return'", patch)
+        self.assertEqual(patch.count("-command='/home/linuxbrew/.linuxbrew/bin/goose-desktop'"), 2)
+        self.assertIn(
+            "--- a/system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override",
+            patch,
+        )
+        added = "\n".join(line for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        self.assertNotIn("goose-desktop", added)
+        self.assertNotIn("custom3", added)
+        self.assertNotIn("custom5", added)
+        for kept in ("custom0/", "custom1/", "custom2/", "custom4/"):
+            self.assertIn(kept, added)
+        self.assertNotIn("goose-desktop", (ROOT / "files/dconf/06-dakota-keybindings").read_text())
+        self.assertIn("open-agent=['<Shift><Control><Super>a']", (ROOT / "files/dconf/15-tuna-agents").read_text())
 
 
 if __name__ == "__main__":
