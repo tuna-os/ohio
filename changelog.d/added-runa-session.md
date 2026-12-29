@@ -1,1 +1,1 @@
-A second, experimental session, "Runa Tuna", can be picked at the login screen: Tuna Desktop with its shell and settings drawn by Rune. Tuna Desktop stays the default.
+Tuna Desktop is now drawn by Rune: its shell and settings are Runa. The GTK shell can still be picked at the login screen, as "Tuna Desktop (GTK fallback)".

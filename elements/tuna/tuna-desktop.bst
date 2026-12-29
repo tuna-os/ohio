@@ -3554,12 +3554,15 @@ config:
       install -Dm0755 "target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
   # The GTK shell is the fallback: tuna/runa.bst installs the default
-  # tuna.desktop.
+  # tuna.desktop. It names its shell, as tuna-session starts Runa where that
+  # is installed (tuna-desktop#3661).
   - |
     install -d "%{install-root}%{datadir}/wayland-sessions"
-    sed 's/^Name=Tuna Desktop$/Name=Tuna Desktop (GTK fallback)/' share/wayland-sessions/tuna.desktop \
+    sed -e 's/^Name=Tuna Desktop$/Name=Tuna Desktop (GTK fallback)/' \
+      -e 's/^Exec=tuna-session$/Exec=env TUNA_SHELL_BIN=tuna-shell-gtk tuna-session/' share/wayland-sessions/tuna.desktop \
       > "%{install-root}%{datadir}/wayland-sessions/tuna-gtk.desktop"
     grep -qx 'Name=Tuna Desktop (GTK fallback)' "%{install-root}%{datadir}/wayland-sessions/tuna-gtk.desktop"
+    grep -qx 'Exec=env TUNA_SHELL_BIN=tuna-shell-gtk tuna-session' "%{install-root}%{datadir}/wayland-sessions/tuna-gtk.desktop"
   - install -Dm0644 share/systemd/user/tuna-session.target "%{install-root}%{prefix}/lib/systemd/user/tuna-session.target"
   - install -Dm0644 share/systemd/user/tuna-greeter.service "%{install-root}%{prefix}/lib/systemd/user/tuna-greeter.service"
   # Tuna Accounts' identity service: D-Bus activation starts it through its
