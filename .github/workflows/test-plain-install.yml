@@ -93,7 +93,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: plain-e2e-${{ github.ref }}-${{ inputs.payload_ref }}
+  # Include event_name and gui_install_proof so workflow_run or schedule on
+  # testing cannot cancel a workflow_dispatch run with gui_install_proof=true.
+  group: plain-e2e-${{ github.ref }}-${{ inputs.payload_ref }}-${{ github.event_name }}-${{ inputs.gui_install_proof }}
   cancel-in-progress: true
 
 env:
@@ -645,13 +647,13 @@ jobs:
           retention-days: 14
 
   gui-install-proof:
-    # Advisory until it has passed once: continue-on-error, and nothing in
-    # promote-stable.yml depends on it (a workflow_call never runs it).
+    # Dispatch-only and outside promote-stable.yml until it passes once (a
+    # workflow_call never runs it), while reporting real pass/fail conclusions
+    # when dispatched.
     if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof
     name: GUI install proof
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    continue-on-error: true
 
     steps:
       - name: Checkout
