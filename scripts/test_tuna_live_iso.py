@@ -37,6 +37,15 @@ class LiveIsoInvariants(unittest.TestCase):
             self.assertNotIn(app_id, body, f"{script} hardcodes {app_id}")
         self.assertNotIn(app_id, text(SRC / "flatpaks"))
 
+    def test_live_hostname_is_written_into_the_squashfs_tree(self):
+        # #495: a tmpfiles "f" line never replaced the empty /etc/hostname, so
+        # the live system took its name from the network.
+        recipe = text(ROOT / "iso.justfile")
+        write = recipe.index('> \\"\\${SQUASHFS_ROOT}/etc/hostname')
+        self.assertIn("SIBLING_LIVE_HOSTNAME", recipe[write - 120 : write])
+        self.assertLess(write, recipe.index('mksquashfs \\"'))
+        self.assertNotIn("/etc/hostname", text(SRC / "configure-live.sh"))
+
     def test_installer_is_built_in_without_a_flatpak_remote(self):
         # The installer comes from the digest-pinned OCI bundle, never from
         # the tuna-os Flatpak remote (tunaos.org/flatpak), which TunaOS does

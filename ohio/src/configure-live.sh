@@ -345,7 +345,3 @@ polkit.addRule(function(action, subject) {
     }
 });
 EOF
-
-# ── Live network defaults ─────────────────────────────────────────────────────
-mkdir -p /usr/lib/tmpfiles.d
-echo "f /etc/hostname 0644 - - - ${SIBLING_LIVE_HOSTNAME}" > /usr/lib/tmpfiles.d/live-hostname.conf
