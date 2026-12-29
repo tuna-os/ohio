@@ -111,14 +111,44 @@ with calls_path.open("a", encoding="utf-8") as fh:
 
 state = json.loads(state_path.read_text(encoding="utf-8"))
 if args and args[0] == "wait":
+    if "--" in args[1:]:
+        dd_idx = args.index("--", 1)
+        for opt_like in args[1:dd_idx]:
+            if opt_like.startswith("-") and opt_like not in ("--session", "--system", "--timeout") and not opt_like.startswith("--timeout="):
+                print(f"Unknown option {opt_like}", file=sys.stderr)
+                sys.exit(1)
     sys.exit(state.get("wait_exit", 0))
 
 if args and args[0] == "call":
     if state.get("call_exit", 0) != 0:
         sys.exit(state["call_exit"])
-    # Notify arguments start after --method <method_name>
+    if "--method" not in args:
+        print("Missing --method", file=sys.stderr)
+        sys.exit(1)
     method_idx = args.index("--method")
-    replaces_id = int(args[method_idx + 3])
+    if "--" in args[:method_idx]:
+        print("Unexpected -- before --method", file=sys.stderr)
+        sys.exit(1)
+    # Mimic gdbus(1) option parsing: any argument starting with '-' after
+    # --method <name> is rejected as an unknown option unless '--' precedes it.
+    tail = args[method_idx + 2 :]
+    if "--" in tail:
+        dd_idx = tail.index("--")
+        for opt_like in tail[:dd_idx]:
+            if opt_like.startswith("-"):
+                print(f"Unknown option {opt_like}", file=sys.stderr)
+                sys.exit(1)
+        params = tail[dd_idx + 1 :]
+    else:
+        for opt_like in tail:
+            if opt_like.startswith("-"):
+                print(f"Unknown option {opt_like}", file=sys.stderr)
+                sys.exit(1)
+        params = tail
+    if len(params) < 8:
+        print("Incorrect number of arguments", file=sys.stderr)
+        sys.exit(1)
+    replaces_id = int(params[1])
     if replaces_id == 0:
         nid = state.get("next_id", 42)
         state["next_id"] = nid + 1
@@ -145,19 +175,22 @@ def load_script_module(name: str, path: Path):
     return module
 
 
-def parse_gdbus_notify_calls(calls_path: Path) -> list[dict[str, str]]:
+def parse_gdbus_notify_calls(calls_path: Path) -> list[dict[str, object]]:
     if not calls_path.exists():
         return []
-    notifications: list[dict[str, str]] = []
+    notifications: list[dict[str, object]] = []
     for line in calls_path.read_text(encoding="utf-8").splitlines():
         args = json.loads(line)
         if not args or args[0] != "call":
             continue
         method_idx = args.index("--method")
-        params = args[method_idx + 2 :]
+        tail = args[method_idx + 2 :]
+        has_double_dash = "--" in tail
+        params = tail[tail.index("--") + 1 :] if has_double_dash else tail
         notifications.append(
             {
                 "method": args[method_idx + 1],
+                "has_double_dash": has_double_dash,
                 "app_name": params[0],
                 "replaces_id": params[1],
                 "app_icon": params[2],
@@ -180,6 +213,7 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
         gdbus_state: dict | None = None,
         usr_preinstalls: dict[str, str] | None = None,
         etc_preinstalls: dict[str, str] | None = None,
+        inject_uid: str | None = "1000",
     ) -> tuple[dict[str, str], Path, Path, Path, Path]:
         bindir = temp / "bin"
         bindir.mkdir(exist_ok=True)
@@ -241,6 +275,10 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
             "FAKE_GDBUS_STATE": str(gd_state),
             "FAKE_GDBUS_CALLS": str(gd_calls),
         }
+        if inject_uid is not None:
+            env["OHIO_FLATPAK_PREINSTALL_NOTIFY_UID"] = inject_uid
+        else:
+            env.pop("OHIO_FLATPAK_PREINSTALL_NOTIFY_UID", None)
         return env, sc_calls, fp_calls, gd_calls, xdg_state / "ohio/flatpak-preinstall-notify.json"
 
     def test_element_unit_preset_and_justfile_packaging(self) -> None:
@@ -300,6 +338,7 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
             env, sc_calls, fp_calls, gd_calls, state_file = self._setup_env(
                 Path(d),
                 {"unit": {"LoadState": "loaded", "ActiveState": "activating", "SubState": "start"}},
+                inject_uid=None,
             )
             for uid in (0, 999, 60000, 60513):
                 with mock.patch.dict(os.environ, env, clear=True), \
@@ -311,7 +350,18 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
             self.assertEqual(gd_calls.read_text(encoding="utf-8"), "")
             self.assertFalse(state_file.exists())
 
-    @unittest.skipIf(os.getuid() < 1000 or os.getuid() >= 60000, "test expects regular user UID")
+            # Subprocess UID override also enforces the 1000..59999 bounds.
+            r_root = subprocess.run(
+                [str(NOTIFY_SCRIPT)],
+                env={**env, "OHIO_FLATPAK_PREINSTALL_NOTIFY_UID": "0"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(r_root.returncode, 0, r_root.stderr)
+            self.assertEqual(sc_calls.read_text(encoding="utf-8"), "")
+
     def test_silent_exit_when_active_success_or_unloaded_or_no_refs(self) -> None:
         scenarios = (
             (
@@ -381,7 +431,6 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
                 self.assertEqual(gd_calls.read_text(encoding="utf-8"), "")
                 self.assertFalse(state_file.exists())
 
-    @unittest.skipIf(os.getuid() < 1000 or os.getuid() >= 60000, "test expects regular user UID")
     def test_progress_updates_use_replaces_id_and_complete_with_state_file(self) -> None:
         apps = [
             "app/org.mozilla.firefox/x86_64/stable",
@@ -457,7 +506,6 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
                 },
             )
 
-    @unittest.skipIf(os.getuid() < 1000 or os.getuid() >= 60000, "test expects regular user UID")
     def test_offline_waiting_to_retry_to_completion(self) -> None:
         apps = [
             "app/org.mozilla.firefox/x86_64/stable",
@@ -546,7 +594,6 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
                 },
             )
 
-    @unittest.skipIf(os.getuid() < 1000 or os.getuid() >= 60000, "test expects regular user UID")
     def test_custom_unit_and_state_file_idempotency(self) -> None:
         apps = [
             "app/org.mozilla.firefox/x86_64/stable",
@@ -595,7 +642,98 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
             sc_args = [json.loads(line) for line in sc_calls.read_text(encoding="utf-8").splitlines()]
             self.assertTrue(all(args[1] == "custom-preinstall.service" for args in sc_args))
             notices = parse_gdbus_notify_calls(gd_calls)
+            self.assertEqual(len(notices), 2)
+            self.assertEqual(notices[0]["replaces_id"], "0")
+            self.assertEqual(notices[1]["replaces_id"], "42")
             self.assertEqual(notices[-1]["summary"], "Your Apps Are Ready")
+
+    def test_gdbus_call_expire_timeout_cannot_be_parsed_as_option(self) -> None:
+        notifier = load_script_module("ohio_flatpak_preinstall_notify_gdbus_test", NOTIFY_SCRIPT)
+        with tempfile.TemporaryDirectory() as d:
+            env, _, _, gd_calls, _ = self._setup_env(Path(d), {"unit": {"LoadState": "not-found"}})
+            with mock.patch.dict(os.environ, env, clear=True):
+                ok, nid = notifier.send_notification(
+                    env["OHIO_GDBUS_BIN"],
+                    0,
+                    "Installing Default Apps",
+                    "Installed 0 of 3 apps (0%).",
+                    '{"value": <int32 0>, "transient": <true>}',
+                )
+            self.assertTrue(ok)
+            self.assertEqual(nid, 42)
+            notices = parse_gdbus_notify_calls(gd_calls)
+            self.assertEqual(len(notices), 1)
+            notice = notices[0]
+            # Negative expire_timeout (-1 = server default) must be guarded by
+            # `--` before positional arguments so gdbus does not parse it as an option.
+            self.assertTrue(
+                notice["has_double_dash"] or not str(notice["expire_timeout"]).startswith("-"),
+                f"expire_timeout {notice['expire_timeout']!r} would be parsed as a gdbus option",
+            )
+
+    def test_pending_timeout_exits_cleanly_when_unit_never_starts(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env, sc_calls, fp_calls, gd_calls, state_file = self._setup_env(
+                Path(d),
+                {
+                    "unit": {
+                        "LoadState": "loaded",
+                        "ActiveState": "inactive",
+                        "SubState": "dead",
+                        "Result": "success",
+                        "ExecMainStartTimestampMonotonic": "0",
+                    }
+                },
+            )
+            env["OHIO_FLATPAK_PREINSTALL_NOTIFY_PENDING_TIMEOUT"] = "0.05"
+            r = subprocess.run(
+                [str(NOTIFY_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertGreaterEqual(len(sc_calls.read_text(encoding="utf-8").splitlines()), 2)
+            self.assertEqual(fp_calls.read_text(encoding="utf-8"), "")
+            self.assertEqual(gd_calls.read_text(encoding="utf-8"), "")
+            self.assertFalse(state_file.exists())
+
+    def test_reset_failed_inactive_success_gap_does_not_falsely_complete(self) -> None:
+        apps = [
+            "app/org.mozilla.firefox/x86_64/stable",
+            "app/io.github.kolunmi.Bazaar/x86_64/stable",
+            "app/org.tunaos.blueshell/x86_64/stable",
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            env, _, _, gd_calls, state_file = self._setup_env(
+                Path(d),
+                {
+                    "sequence": [
+                        {"LoadState": "loaded", "ActiveState": "failed", "SubState": "failed", "Result": "exit-code", "ExecMainStartTimestampMonotonic": "5"},
+                        {"LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead", "Result": "success", "ExecMainStartTimestampMonotonic": "5"},
+                        {"LoadState": "loaded", "ActiveState": "activating", "SubState": "start", "Result": "success", "ExecMainStartTimestampMonotonic": "20"},
+                        {"LoadState": "loaded", "ActiveState": "active", "SubState": "exited", "Result": "success", "ExecMainStartTimestampMonotonic": "20"},
+                    ]
+                },
+                flatpak_state={"list_sequence": [[]]},
+            )
+            r = subprocess.run(
+                [str(NOTIFY_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            notices = parse_gdbus_notify_calls(gd_calls)
+            self.assertEqual(len(notices), 3)
+            self.assertIn("waiting for a network connection", str(notices[0]["body"]).lower())
+            self.assertEqual(notices[1]["summary"], "Installing Default Apps")
+            self.assertEqual(notices[2]["summary"], "Your Apps Are Ready")
+            self.assertTrue(state_file.is_file())
 
 
 if __name__ == "__main__":

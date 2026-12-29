@@ -33,6 +33,7 @@ from ohio_flatpak_preinstall import (  # noqa: E402
 
 DEFAULT_UNIT = "flatpak-preinstall.service"
 DEFAULT_POLL_INTERVAL = 2.0
+DEFAULT_PENDING_TIMEOUT = 120.0
 DEFAULT_GDBUS_WAIT_TIMEOUT = 30
 NOTIFY_DEST = "org.freedesktop.Notifications"
 NOTIFY_PATH = "/org/freedesktop/Notifications"
@@ -104,12 +105,12 @@ def classify_unit_state(props: dict[str, str]) -> str:
         return "installing"
     if (
         active_state == "failed"
-        or sub_state == "auto-restart"
+        or sub_state in ("auto-restart", "auto-restart-queued")
         or (active_state == "inactive" and result not in ("", "success") and has_started)
     ):
         return "waiting"
     if active_state == "inactive" and result == "success" and has_started:
-        return "succeeded"
+        return "inactive-success"
     return "pending"
 
 
@@ -127,7 +128,7 @@ def parse_notification_id(stdout: str) -> int | None:
 def wait_for_notifications(gdbus_bin: str, timeout_secs: int) -> bool:
     try:
         proc = subprocess.run(
-            [gdbus_bin, "wait", "--session", "--timeout", str(timeout_secs), NOTIFY_DEST],
+            [gdbus_bin, "wait", "--session", "--timeout", str(timeout_secs), "--", NOTIFY_DEST],
             capture_output=True,
             text=True,
             check=False,
@@ -161,6 +162,7 @@ def send_notification(
                 NOTIFY_PATH,
                 "--method",
                 NOTIFY_METHOD,
+                "--",
                 APP_NAME,
                 str(replaces_id),
                 APP_ICON,
@@ -210,8 +212,18 @@ def _parse_pos_int(raw: str | None, default: int) -> int:
         return default
 
 
+def _effective_uid() -> int:
+    raw = os.environ.get("OHIO_FLATPAK_PREINSTALL_NOTIFY_UID")
+    if raw is not None and raw != "":
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return os.getuid()
+
+
 def main() -> int:
-    uid = os.getuid()
+    uid = _effective_uid()
     if uid < 1000 or uid >= 60000:
         return 0
 
@@ -233,6 +245,10 @@ def main() -> int:
         os.environ.get("OHIO_FLATPAK_PREINSTALL_NOTIFY_POLL_INTERVAL"),
         DEFAULT_POLL_INTERVAL,
     )
+    pending_timeout = _parse_nonneg_float(
+        os.environ.get("OHIO_FLATPAK_PREINSTALL_NOTIFY_PENDING_TIMEOUT"),
+        DEFAULT_PENDING_TIMEOUT,
+    )
     wait_timeout = _parse_pos_int(
         os.environ.get("OHIO_GDBUS_WAIT_TIMEOUT"),
         DEFAULT_GDBUS_WAIT_TIMEOUT,
@@ -247,6 +263,7 @@ def main() -> int:
     total_count = len(declared)
 
     observed_work = False
+    pending_deadline: float | None = None
     notifications_ready = False
     replaces_id = 0
     last_phase: str | None = None
@@ -266,6 +283,22 @@ def main() -> int:
         phase = classify_unit_state(props)
         if phase == "not-loaded":
             return 0
+
+        if phase == "inactive-success":
+            if not observed_work:
+                return 0
+            time.sleep(poll_interval)
+            continue
+
+        if phase == "pending":
+            if not observed_work:
+                if pending_deadline is None:
+                    pending_deadline = time.monotonic() + pending_timeout
+                elif time.monotonic() >= pending_deadline:
+                    return 0
+            time.sleep(poll_interval)
+            continue
+        pending_deadline = None
 
         if phase == "succeeded":
             if not observed_work:
