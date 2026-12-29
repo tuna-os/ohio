@@ -100,9 +100,12 @@ just luks-test-qemu ohio         # passphrase: testpassphrase
 
 `LUKS_PROMPT_WAIT=120 just luks-test-qemu ohio` leaves the installed system's
 passphrase prompt unanswered for that many seconds first, and fails if the boot
-drops to emergency mode meanwhile. systemd gives the root device 90 seconds
-unless the installer sets `rootflags=x-systemd.device-timeout=infinity`;
-fisherman does not yet (tuna-os/ohio#491), so CI does not set the wait.
+drops to emergency mode meanwhile. systemd gives the root device 90 seconds by
+default, so the image ships
+`rd.systemd.default_device_timeout_sec=infinity`
+(`elements/tuna/unlock-wait-kargs.bst`, tuna-os/ohio#491). CI does not set the
+wait yet: the LUKS test installs the published `:testing` payload, which lacks
+the argument until that change is published.
 
 The plain gate takes its recipe from the installer GUI's own code on the
 booted ISO (`scripts/gui-recipe.py` runs the shipped recipe loader and
