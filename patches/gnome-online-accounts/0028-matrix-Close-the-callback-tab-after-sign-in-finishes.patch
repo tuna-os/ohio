@@ -16,7 +16,7 @@ Exit: drop it when tuna/3.58 has the fix and is exported again.
  2 files changed, 52 insertions(+), 3 deletions(-)
 
 diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
-index e5bf148..ca17b57 100644
+index fe934f9..d802a1f 100644
 --- a/src/goabackend/goamatrixauth.c
 +++ b/src/goabackend/goamatrixauth.c
 @@ -872,7 +872,7 @@ struct _GoaMatrixLoopback
@@ -44,10 +44,10 @@ index e5bf148..ca17b57 100644
    soup_server_message_set_status (msg, SOUP_STATUS_OK, NULL);
    soup_server_message_set_response (msg, "text/html; charset=utf-8", SOUP_MEMORY_COPY,
 diff --git a/src/goabackend/test-matrix-auth.c b/src/goabackend/test-matrix-auth.c
-index 2ab45e5..3b20ac8 100644
+index 22d72bb..7ceee7e 100644
 --- a/src/goabackend/test-matrix-auth.c
 +++ b/src/goabackend/test-matrix-auth.c
-@@ -423,6 +423,52 @@ test_discover_resolver_error (void)
+@@ -439,6 +439,52 @@ test_discover_resolver_error (void)
    g_resolver_set_default (previous);
  }
  
@@ -100,7 +100,7 @@ index 2ab45e5..3b20ac8 100644
  /* ---------------------------------------------------------------------------------------------------- */
  /* Live, against a homeserver */
  
-@@ -660,6 +706,7 @@ main (int    argc,
+@@ -676,6 +722,7 @@ main (int    argc,
    g_test_add_func ("/matrix/loopback/foreign-state", test_loopback_refuses_a_foreign_state);
    g_test_add_func ("/matrix/loopback/timeout-and-cancel", test_loopback_times_out_and_cancels);
    g_test_add_func ("/matrix/discover/resolver-error", test_discover_resolver_error);

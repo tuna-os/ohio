@@ -91,10 +91,15 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn("goa_matrix_refresh_margin (lifetime)", text)
 
     def test_matrix_discovery_maps_resolver_errors(self) -> None:
-        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
-        self.assertIn("G_RESOLVER_ERROR", text)
-        self.assertIn("Couldn't find that server", text)
-        self.assertIn("/matrix/discover/resolver-error", text)
+        patch_0027 = (
+            PATCHES / "0027-matrix-Map-G_RESOLVER_ERROR-in-discovery-to-Couldn-t.patch"
+        ).read_text()
+        self.assertIn("G_RESOLVER_ERROR_NOT_FOUND", patch_0027)
+        self.assertIn("G_RESOLVER_ERROR_TEMPORARY_FAILURE", patch_0027)
+        self.assertIn("G_RESOLVER_ERROR_INTERNAL", patch_0027)
+        self.assertNotIn("local_error->domain == G_RESOLVER_ERROR", patch_0027)
+        self.assertIn("Couldn't find that server", patch_0027)
+        self.assertIn("/matrix/discover/resolver-error", patch_0027)
 
     def test_matrix_callback_closes_window_after_sign_in(self) -> None:
         text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))

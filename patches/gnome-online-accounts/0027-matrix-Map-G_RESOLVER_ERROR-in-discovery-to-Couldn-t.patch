@@ -1,24 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: TunaOS contributors <noreply@tuna-os.invalid>
 Date: Tue, 29 Dec 2026 03:36:46 +0000
-Subject: [PATCH] matrix: Map G_RESOLVER_ERROR in discovery to "Couldn't find
- that server"
+Subject: [PATCH] matrix: Map G_RESOLVER_ERROR_NOT_FOUND in discovery to
+ "Couldn't find that server"
 
-When the user enters an unknown homeserver or DNS resolution fails during
-Matrix discovery, GResolver returns a G_RESOLVER_ERROR whose message is
-technical ("Error resolving ...: Name or service not known"). Map
-G_RESOLVER_ERROR in both .well-known and auth_metadata discovery to
-G_IO_ERROR_HOST_NOT_FOUND with "Couldn't find that server".
+When the user enters an unknown homeserver during Matrix discovery, GResolver returns G_RESOLVER_ERROR_NOT_FOUND whose message is technical ("Error resolving ...: Name or service not known"). Map G_RESOLVER_ERROR_NOT_FOUND in both .well-known and auth_metadata discovery to G_IO_ERROR_HOST_NOT_FOUND with "Couldn't find that server", while propagating other resolver errors (such as G_RESOLVER_ERROR_TEMPORARY_FAILURE or G_RESOLVER_ERROR_INTERNAL) unchanged.
 
 Upstream-Status: Inappropriate [Matrix provider is carried only here]
+
 Exit: drop it when tuna/3.58 has the fix and is exported again.
 ---
- src/goabackend/goamatrixauth.c    |  23 +++++-
- src/goabackend/test-matrix-auth.c | 118 ++++++++++++++++++++++++++++++
- 2 files changed, 138 insertions(+), 3 deletions(-)
+ src/goabackend/goamatrixauth.c    |  23 ++++-
+ src/goabackend/test-matrix-auth.c | 134 ++++++++++++++++++++++++++++++
+ 2 files changed, 154 insertions(+), 3 deletions(-)
 
 diff --git a/src/goabackend/goamatrixauth.c b/src/goabackend/goamatrixauth.c
-index f688ef5..e5bf148 100644
+index f688ef5..fe934f9 100644
 --- a/src/goabackend/goamatrixauth.c
 +++ b/src/goabackend/goamatrixauth.c
 @@ -353,6 +353,21 @@ goa_matrix_server_name_from_input (const char  *input,
@@ -29,7 +26,7 @@ index f688ef5..e5bf148 100644
 +propagate_discovery_error (GError **error,
 +                           GError  *local_error)
 +{
-+  if (local_error->domain == G_RESOLVER_ERROR)
++  if (g_error_matches (local_error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND))
 +    {
 +      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_HOST_NOT_FOUND,
 +                           _("Couldn't find that server"));
@@ -50,7 +47,7 @@ index f688ef5..e5bf148 100644
 -      if (local_error != NULL && g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 +      if (local_error != NULL
 +          && (g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED)
-+              || local_error->domain == G_RESOLVER_ERROR))
++              || g_error_matches (local_error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND)))
          {
 -          g_propagate_error (error, g_steal_pointer (&local_error));
 +          propagate_discovery_error (error, g_steal_pointer (&local_error));
@@ -67,10 +64,10 @@ index f688ef5..e5bf148 100644
          }
      }
 diff --git a/src/goabackend/test-matrix-auth.c b/src/goabackend/test-matrix-auth.c
-index c2529b6..2ab45e5 100644
+index c2529b6..22d72bb 100644
 --- a/src/goabackend/test-matrix-auth.c
 +++ b/src/goabackend/test-matrix-auth.c
-@@ -24,6 +24,95 @@
+@@ -24,6 +24,100 @@
  
  #include "goamatrixauth.h"
  
@@ -97,7 +94,12 @@ index c2529b6..2ab45e5 100644
 +  MatrixFakeResolver *self = MATRIX_FAKE_RESOLVER (resolver);
 +
 +  g_set_error (error, G_RESOLVER_ERROR, self->error_code,
-+               "Error resolving \"%s\": Name or service not known", hostname);
++               "Error resolving \"%s\": %s", hostname,
++               self->error_code == G_RESOLVER_ERROR_NOT_FOUND
++                 ? "Name or service not known"
++                 : self->error_code == G_RESOLVER_ERROR_TEMPORARY_FAILURE
++                   ? "Temporary failure in name resolution"
++                   : "Resolver internal error");
 +  return NULL;
 +}
 +
@@ -166,7 +168,7 @@ index c2529b6..2ab45e5 100644
  typedef struct
  {
    const char *server;
-@@ -306,6 +395,34 @@ test_loopback_times_out_and_cancels (void)
+@@ -306,6 +400,45 @@ test_loopback_times_out_and_cancels (void)
    g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
  }
  
@@ -177,21 +179,32 @@ index c2529b6..2ab45e5 100644
 +  g_autoptr(MatrixFakeResolver) resolver = g_object_new (MATRIX_TYPE_FAKE_RESOLVER, NULL);
 +  g_autoptr(SoupSession) session = goa_matrix_session_new ();
 +  const char *inputs[] = { "missing.example", "https://missing.example", "@alice:missing.example" };
-+  const gint codes[] = { G_RESOLVER_ERROR_NOT_FOUND, G_RESOLVER_ERROR_TEMPORARY_FAILURE };
++  const gint passthrough_codes[] = { G_RESOLVER_ERROR_TEMPORARY_FAILURE, G_RESOLVER_ERROR_INTERNAL };
 +
 +  g_resolver_set_default (G_RESOLVER (resolver));
 +
-+  for (gsize c = 0; c < G_N_ELEMENTS (codes); c++)
++  resolver->error_code = G_RESOLVER_ERROR_NOT_FOUND;
++  for (gsize i = 0; i < G_N_ELEMENTS (inputs); i++)
 +    {
-+      resolver->error_code = codes[c];
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GoaMatrixServer) server = goa_matrix_discover (session, inputs[i], NULL, &error);
++
++      g_assert_null (server);
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_HOST_NOT_FOUND);
++      g_assert_cmpstr (error->message, ==, "Couldn't find that server");
++    }
++
++  for (gsize c = 0; c < G_N_ELEMENTS (passthrough_codes); c++)
++    {
++      resolver->error_code = passthrough_codes[c];
 +      for (gsize i = 0; i < G_N_ELEMENTS (inputs); i++)
 +        {
 +          g_autoptr(GError) error = NULL;
 +          g_autoptr(GoaMatrixServer) server = goa_matrix_discover (session, inputs[i], NULL, &error);
 +
 +          g_assert_null (server);
-+          g_assert_error (error, G_IO_ERROR, G_IO_ERROR_HOST_NOT_FOUND);
-+          g_assert_cmpstr (error->message, ==, "Couldn't find that server");
++          g_assert_error (error, G_RESOLVER_ERROR, passthrough_codes[c]);
++          g_assert_cmpstr (error->message, !=, "Couldn't find that server");
 +        }
 +    }
 +
@@ -201,7 +214,7 @@ index c2529b6..2ab45e5 100644
  /* ---------------------------------------------------------------------------------------------------- */
  /* Live, against a homeserver */
  
-@@ -542,6 +659,7 @@ main (int    argc,
+@@ -542,6 +675,7 @@ main (int    argc,
    g_test_add_func ("/matrix/whoami/requires-user-id", test_whoami_requires_user_id);
    g_test_add_func ("/matrix/loopback/foreign-state", test_loopback_refuses_a_foreign_state);
    g_test_add_func ("/matrix/loopback/timeout-and-cancel", test_loopback_times_out_and_cancels);
