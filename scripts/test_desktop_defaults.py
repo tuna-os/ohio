@@ -249,6 +249,39 @@ class InitialSetupAiAssistantTests(unittest.TestCase):
         self.assertIn("+ConditionPathExists=|!%E/gnome-initial-setup-online-accounts-done", text)
         self.assertNotIn("goa_", text.split("Add an Online Accounts page")[1])
 
+    def test_store_buttons_require_appstream_handler_and_name_bazaar(self) -> None:
+        patch = (self.PATCHES / "0001-Add-an-AI-Assistant-page-for-first-login.patch").read_text()
+        ui_texts = re.findall(r'_\("([^"]+)"\)', patch) + re.findall(
+            r'<property name="label"[^>]*>([^<]+)<', patch
+        )
+        for label in ui_texts:
+            self.assertNotIn("Software", label)
+        self.assertIn('+      GtkWidget *button = gtk_button_new_with_mnemonic (_("_View in Bazaar"));', patch)
+        self.assertIn('+    subtitle = recommended ? _("Recommended. Not installed: you can get it from Bazaar later.")', patch)
+        self.assertIn('+                           : _("Not installed: you can get it from Bazaar later.");', patch)
+        self.assertIn(
+            '+                <property name="label" translatable="yes">Apps that are not installed can be installed later from Bazaar. Nothing is installed now.</property>',
+            patch,
+        )
+        self.assertIn('g_app_info_get_default_for_uri_scheme ("appstream")', patch)
+        self.assertIn("+  if (info == NULL && has_store)", patch)
+
+    def test_preinstalled_apps_show_installing_subtitle(self) -> None:
+        patch = (self.PATCHES / "0001-Add-an-AI-Assistant-page-for-first-login.patch").read_text()
+        self.assertIn('"/usr/share/flatpak/preinstall.d"', patch)
+        self.assertIn('"Flatpak Preinstall "', patch)
+        self.assertIn('+  else if (preinstalled)', patch)
+        self.assertIn('+    subtitle = recommended ? _("Recommended. Installing…")', patch)
+        self.assertIn('+                           : _("Installing…");', patch)
+        self.assertIn(
+            "[Flatpak Preinstall org.tunaos.Agents]",
+            (ROOT / "files/tuna/agents/org.tunaos.Agents.preinstall").read_text(),
+        )
+        self.assertIn(
+            '%{datadir}/flatpak/preinstall.d/org.tunaos.Agents.preinstall"',
+            (ROOT / "elements/tuna/agents.bst").read_text(),
+        )
+
     def test_timezone_page_is_complete_without_a_selected_location(self) -> None:
         patches = sorted(self.PATCHES.glob("0003-*.patch"))
         self.assertEqual(len(patches), 1, patches)

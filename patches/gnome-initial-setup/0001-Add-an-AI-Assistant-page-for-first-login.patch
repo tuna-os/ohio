@@ -12,8 +12,9 @@ The page offers the desktop apps Agents (org.tunaos.Agents, recommended
 and first), Claude, ChatGPT / Codex and Antigravity, plus the command-line
 agents found on PATH. None is chosen, so the page shows Skip; Skip or None
 put the empty default back. Apps that are not installed cannot be chosen
-and are not installed: a button opens them in the software centre. The
-key is written only where Tuna Desktop's schema has it.
+and are not installed: where an appstream:// handler is installed, a button
+opens them in Bazaar, and apps declared under /usr/share/flatpak/preinstall.d/
+show as Installing. The key is written only where Tuna Desktop's schema has it.
 
 For Agents and omp, whose model providers Oh My Pi signs in to, an
 optional Sign In group drives `omp --mode rpc --no-session
@@ -37,13 +38,13 @@ Signed-off-by: James Reilly <jreilly1821@gmail.com>
  ...gnome-initial-setup-first-login.service.in |    5 +-
  gnome-initial-setup/gnome-initial-setup.c     |   28 +-
  .../ai-assistant/ai-assistant.gresource.xml   |    6 +
- .../ai-assistant/gis-ai-assistant-page.c      | 1130 +++++++++++++++++
+ .../ai-assistant/gis-ai-assistant-page.c      | 1191 +++++++++++++++++
  .../ai-assistant/gis-ai-assistant-page.h      |   38 +
  .../ai-assistant/gis-ai-assistant-page.ui     |  110 ++
  .../pages/ai-assistant/meson.build            |   10 +
  gnome-initial-setup/pages/meson.build         |    1 +
  po/POTFILES.in                                |    2 +
- 9 files changed, 1328 insertions(+), 2 deletions(-)
+ 9 files changed, 1389 insertions(+), 2 deletions(-)
  create mode 100644 gnome-initial-setup/pages/ai-assistant/ai-assistant.gresource.xml
  create mode 100644 gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.c
  create mode 100644 gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.h
@@ -156,7 +157,7 @@ new file mode 100644
 index 0000000..0ab923c
 --- /dev/null
 +++ b/gnome-initial-setup/pages/ai-assistant/gis-ai-assistant-page.c
-@@ -0,0 +1,1130 @@
+@@ -0,0 +1,1191 @@
 +/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
 +/*
 + * Copyright (C) 2026 TunaOS contributors
@@ -201,6 +202,8 @@ index 0000000..0ab923c
 +
 +#define SHELL_SCHEMA "org.tuna.shell"
 +#define DEFAULT_AGENT_KEY "default-agent"
++#define PREINSTALL_DIR "/usr/share/flatpak/preinstall.d"
++#define PREINSTALL_GROUP_PREFIX "Flatpak Preinstall "
 +
 +typedef struct
 +{
@@ -1042,8 +1045,8 @@ index 0000000..0ab923c
 +}
 +
 +static void
-+open_in_software_cb (GtkButton          *button,
-+                     GisAiAssistantPage *page)
++open_in_bazaar_cb (GtkButton          *button,
++                   GisAiAssistantPage *page)
 +{
 +  g_autofree char *uri = g_strconcat ("appstream://",
 +                                      (const char *) g_object_get_data (G_OBJECT (button), "app-id"),
@@ -1094,10 +1097,61 @@ index 0000000..0ab923c
 +  return row;
 +}
 +
++static GHashTable *
++load_preinstalled_apps (void)
++{
++  GHashTable *apps = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++  g_autoptr(GDir) dir = g_dir_open (PREINSTALL_DIR, 0, NULL);
++  const char *name;
++
++  if (dir == NULL)
++    return apps;
++
++  while ((name = g_dir_read_name (dir)) != NULL)
++    {
++      g_autofree char *path = NULL;
++      g_autoptr(GKeyFile) key_file = NULL;
++      g_auto(GStrv) groups = NULL;
++
++      if (!g_str_has_suffix (name, ".preinstall"))
++        continue;
++
++      path = g_build_filename (PREINSTALL_DIR, name, NULL);
++      key_file = g_key_file_new ();
++      if (!g_key_file_load_from_file (key_file, path, G_KEY_FILE_NONE, NULL))
++        continue;
++
++      groups = g_key_file_get_groups (key_file, NULL);
++      for (gsize i = 0; groups != NULL && groups[i] != NULL; i++)
++        {
++          g_autoptr(GError) error = NULL;
++          const char *app_id;
++          gboolean is_runtime;
++
++          if (!g_str_has_prefix (groups[i], PREINSTALL_GROUP_PREFIX))
++            continue;
++
++          app_id = groups[i] + strlen (PREINSTALL_GROUP_PREFIX);
++          if (*app_id == '\0')
++            continue;
++
++          is_runtime = g_key_file_get_boolean (key_file, groups[i], "IsRuntime", &error);
++          if (error == NULL && is_runtime)
++            continue;
++
++          g_hash_table_add (apps, g_strdup (app_id));
++        }
++    }
++
++  return apps;
++}
++
 +static void
 +add_app_choice (GisAiAssistantPage *page,
 +                const AgentChoice  *choice,
-+                gboolean            recommended)
++                gboolean            recommended,
++                gboolean            preinstalled,
++                gboolean            has_store)
 +{
 +  g_autofree char *desktop_id = g_strconcat (choice->app_id, ".desktop", NULL);
 +  g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new (desktop_id);
@@ -1106,19 +1160,22 @@ index 0000000..0ab923c
 +
 +  if (info != NULL)
 +    subtitle = recommended ? _("Recommended") : NULL;
++  else if (preinstalled)
++    subtitle = recommended ? _("Recommended. Installing…")
++                           : _("Installing…");
 +  else
-+    subtitle = recommended ? _("Recommended. Not installed: you can get it from Software later.")
-+                           : _("Not installed: you can get it from Software later.");
++    subtitle = recommended ? _("Recommended. Not installed: you can get it from Bazaar later.")
++                           : _("Not installed: you can get it from Bazaar later.");
 +
 +  row = add_choice (page, page->apps_group, choice->id, choice->name, subtitle, info != NULL);
 +
-+  if (info == NULL)
++  if (info == NULL && has_store)
 +    {
-+      GtkWidget *button = gtk_button_new_with_mnemonic (_("_View in Software"));
++      GtkWidget *button = gtk_button_new_with_mnemonic (_("_View in Bazaar"));
 +
 +      gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
 +      g_object_set_data_full (G_OBJECT (button), "app-id", g_strdup (choice->app_id), g_free);
-+      g_signal_connect (button, "clicked", G_CALLBACK (open_in_software_cb), page);
++      g_signal_connect (button, "clicked", G_CALLBACK (open_in_bazaar_cb), page);
 +      adw_action_row_add_suffix (ADW_ACTION_ROW (row), button);
 +    }
 +}
@@ -1126,10 +1183,15 @@ index 0000000..0ab923c
 +static void
 +add_choices (GisAiAssistantPage *page)
 +{
++  g_autoptr(GHashTable) preinstalled = load_preinstalled_apps ();
++  g_autoptr(GAppInfo) store = g_app_info_get_default_for_uri_scheme ("appstream");
++  gboolean has_store = store != NULL;
 +  GtkWidget *none_row;
 +
 +  for (gsize i = 0; i < G_N_ELEMENTS (app_choices); i++)
-+    add_app_choice (page, &app_choices[i], i == 0);
++    add_app_choice (page, &app_choices[i], i == 0,
++                    g_hash_table_contains (preinstalled, app_choices[i].app_id),
++                    has_store);
 +
 +  none_row = add_choice (page, page->apps_group, NULL, _("None"), _("No agent features"), TRUE);
 +  page->none_check = adw_action_row_get_activatable_widget (ADW_ACTION_ROW (none_row));
@@ -1429,7 +1491,7 @@ index 0000000..9c75bce
 +              <object class="GtkLabel" id="footer_label">
 +                <property name="valign">end</property>
 +                <property name="vexpand">True</property>
-+                <property name="label" translatable="yes">Apps that are not installed can be installed later from Software. Nothing is installed now.</property>
++                <property name="label" translatable="yes">Apps that are not installed can be installed later from Bazaar. Nothing is installed now.</property>
 +                <property name="xalign">0.5</property>
 +                <property name="justify">center</property>
 +                <property name="wrap">True</property>
