@@ -72,8 +72,8 @@ index b414e8c..17ae4b6 100644
  #define TUNA_SPEAK_SELECTION_KEY "speak-selection"
 +#define TUNA_DICTATION_SCHEMA "org.tuna.dictation"
 +#define TUNA_DICTATE_KEY "dictate"
- #define TUNA_MIN_RATE 0.5
- #define TUNA_MAX_RATE 3.0
+ #define TUNA_MIN_RATE 0.1
+ #define TUNA_MAX_RATE 10.0
  #define TUNA_MIN_PITCH 0.5
 @@ -38,6 +40,10 @@ struct _CcUaSpeechPage {
      AdwSwitchRow *read_notifications_row;
