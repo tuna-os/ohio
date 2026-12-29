@@ -96,7 +96,7 @@ class SystemProof(unittest.TestCase):
                 env={"PATH": f"{tmp}:{os.environ['PATH']}"}).stdout
 
     def known(self, runa_tuna):
-        section = proof_section('echo "Known issues"', 'echo "${fails} failure(s)"')
+        section = proof_section('echo "Known issues"', 'echo "System targets"')
         return self.run_section(section, runa_tuna=runa_tuna)
 
     def test_a_second_shell_is_reported_without_failing(self):
