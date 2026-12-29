@@ -1315,5 +1315,41 @@ class SpeechDefaultsTests(unittest.TestCase):
         self.assertIn("synthesizer='org.espeak.Speech.Provider'", element)
 
 
+class FirefoxSystemconfigTests(unittest.TestCase):
+    """Flatpak Firefox systemconfig policies and reversible defaults (tuna-os/ohio#461)."""
+
+    COMMON = ROOT / "elements/bluefin/common.bst"
+
+    def _heredoc(self, target_suffix: str) -> str:
+        text = self.COMMON.read_text()
+        pattern = re.compile(
+            rf"cat > \"%{{install-root}}\${{FIREFOX_SYSTEMCONFIG}}/{re.escape(target_suffix)}\" <<'EOF'\n"
+            rf"(.*?)\n\s*EOF\n",
+            re.S,
+        )
+        match = pattern.search(text)
+        self.assertIsNotNone(match, f"Missing heredoc for {target_suffix} in {self.COMMON}")
+        lines = match.group(1).splitlines()
+        indents = [len(line) - len(line.lstrip(" ")) for line in lines if line.strip()]
+        margin = min(indents) if indents else 0
+        return "\n".join(line[margin:] if len(line) >= margin else line for line in lines)
+
+    def test_policies_skip_terms_and_disable_password_prompt_by_default(self) -> None:
+        policies = json.loads(self._heredoc("policies/policies.json"))["policies"]
+        self.assertIs(policies["SkipTermsOfUse"], True)
+        self.assertIs(policies["OfferToSaveLoginsDefault"], False)
+        self.assertNotIn("OfferToSaveLogins", policies)
+
+    def test_self_close_pref_is_installed_and_unlocked(self) -> None:
+        common = self.COMMON.read_text()
+        self.assertIn(
+            'L+ /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/%{arch}/stable - - - - %s\\n',
+            common,
+        )
+        pref_js = self._heredoc("defaults/pref/99-ohio.js")
+        self.assertIn('pref("dom.allow_scripts_to_close_windows", true);', pref_js)
+        self.assertNotIn("lockPref", pref_js)
+
+
 if __name__ == "__main__":
     unittest.main()

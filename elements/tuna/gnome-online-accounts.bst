@@ -118,6 +118,15 @@
 #   a mail switch. All of it is off in the image with 0023: no meson option,
 #   no interface. It needs 0014 and 0023. Ohio's own until it lands in the
 #   fork, as 0010.
+# - 0027 maps G_RESOLVER_ERROR during Matrix discovery to "Couldn't find
+#   that server" (#461). Ohio's own until it lands in the fork, as 0010.
+# - 0028 adds window.close() to the Matrix/OAuth loopback success page so
+#   browsers with self-close enabled do not leave a callback tab behind
+#   (#461). Ohio's own until it lands in the fork, as 0010.
+# - 0029 installs goa-account-matrix.svg into hicolor/scalable/apps when
+#   Matrix is enabled so get_provider_icon() resolves it instead of falling
+#   back to chat-message-new-symbolic (#461). Ohio's own until it lands in
+#   the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
