@@ -28,7 +28,9 @@ for etc in "${etcs[@]}"; do
     mkdir -p "$etc/systemd/system/multi-user.target.wants" "$etc/ohio-e2e"
     cat > "$etc/ohio-e2e/initial-setup-proof.sh" <<'PROOF'
 #!/usr/bin/bash
-for _ in $(seq 1 300); do
+# Give up well before the host does (BOOT_DEADLINE in luks-unlock.py, counted
+# from QEMU's start), so the FAIL marker and process list reach its log.
+for _ in $(seq 1 150); do
     if pid=$(pgrep -o -f '/gnome-initial-setup( |$)'); then
         # Ask with that process's own user and environment (dconf profile).
         mapfile -d '' -t penv < "/proc/$pid/environ"
@@ -56,7 +58,7 @@ After=gdm.service
 [Service]
 Type=oneshot
 ExecStart=/etc/ohio-e2e/initial-setup-proof.sh
-TimeoutStartSec=400
+TimeoutStartSec=240
 
 [Install]
 WantedBy=multi-user.target

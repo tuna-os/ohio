@@ -530,6 +530,8 @@ plain-test-qemu target installer_channel="stable":
     # boot's writes, so the second one still has no user.
     if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
         export OHIO_INSTALLED_QEMU_ARGS="-snapshot"
+        # A failed proof shows how far the installed boot got.
+        trap '[[ $? == 0 ]] || sudo tail -n 60 "{{plain-qemu-serial-installed}}" >&2 || true' EXIT
     fi
     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
