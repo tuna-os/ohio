@@ -9,25 +9,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - name: Real install, debug logging
+      - name: Why does lsblk see no partition type
         env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
         run: |
           set +e
           IMG=ghcr.io/${{ github.repository_owner }}/ohio-x13s:experimental
           echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
           sudo podman pull -q "$IMG" >/dev/null
-          mkdir -p usb; rm -f usb/t.img; truncate -s 8G usb/t.img
-          cat > mon.sh <<'MON'
-          prev=
-          for i in $(seq 1 400); do
-            L=$(losetup -j /data/t.img 2>/dev/null | cut -d: -f1)
-            now="udevdata=$([ -e /run/udev/data ] && echo yes || echo no) udevmount=$(grep -c ' /run/udev ' /proc/self/mountinfo) loop=${L:-none} p2=$([ -n "$L" ] && [ -e ${L}p2 ] && echo node || echo nonode)"
-            if [ -n "$L" ] && [ -e ${L}p2 ]; then now="$now lsblk=$(lsblk -n -o PARTTYPE ${L}p2 2>&1 | tr -d ' \n') blkid=$(blkid -p -o export ${L}p2 2>&1 | grep PART_ENTRY_TYPE | tr -d '\n')"; fi
-            [ "$now" != "$prev" ] && echo "MON $(date +%T) $now"; prev=$now; sleep 0.25
+          truncate -s 1G /tmp/t.img; L=$(sudo losetup -fP --show /tmp/t.img)
+          printf 'label: gpt\nsize=100MiB, type=U\ntype=b921b045-1df0-41c3-af44-4c6f280d3fae\n' | sudo sfdisk -q $L; sudo udevadm settle
+          mm=$(stat -c '%t:%T' ${L}p2); mm=$(printf 'b%d:%d' 0x${mm%:*} 0x${mm#*:}); echo "udev file: $mm"
+          echo "== host file"; sudo ls -l /run/udev/data/$mm; sudo grep -E "PART_ENTRY_TYPE|^I:|^G:|^Q:" /run/udev/data/$mm
+          for opts in "-v /dev:/dev -v /run/udev:/run/udev" "-v /dev:/dev -v /run/udev:/run/udev -v /sys:/sys" "-v /dev:/dev -v /run:/run"; do
+            echo "== container: $opts"
+            sudo podman run --rm --privileged --pid=host $opts "$IMG" sh -c "
+              ls -l /run/udev/data/$mm; grep -c . /run/udev/data/$mm
+              lsblk -n -o NAME,PARTTYPE ${L}p2
+              LSBLK_DEBUG=all lsblk -n -o PARTTYPE ${L}p2 2>&1 | grep -iE 'udev|prop|data|init' | head -12
+              ls -ld /sys /sys/block/loop0; mount | grep -E ' /sys | /run/udev ' | head -3"
           done
-          MON
-          sed -i 's/^          //' mon.sh
-          sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$PWD/usb:/data" -v "$PWD/mon.sh:/mon.sh:ro" "$IMG" sh -c '
-            sh /mon.sh & M=$!
-            bootc install to-disk --via-loopback /data/t.img --wipe --generic-image --filesystem btrfs --composefs-backend --bootloader systemd --karg quiet 2>&1 | tail -3
-            kill $M 2>/dev/null' 2>&1 | grep -E "MON|error|Installation complete"
+          sudo losetup -d $L
