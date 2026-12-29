@@ -248,12 +248,29 @@ systemctl enable live-ready.service
 mkdir -p /var/fisherman-tmp
 
 # ── Installer configuration ───────────────────────────────────────────────────
-# The frontend reads these from /run/host/etc inside its sandbox. recipe.json
-# is not shipped: the GNOME frontend's recipe is its own ("steps"), bundled in
-# the Flatpak; fisherman's install source is media-input.json.
+# The frontend reads these from /run/host/etc inside its sandbox.
+# embed-oci-payload.sh rewrites imgref/default_image to the channel ref, and
+# media-input.json names fisherman's offline payload.
+#
+# Workaround (tuna-os/installer): shipping /etc/bootc-installer/recipe.json
+# works around the installer or fisherman probe giving the GUI no image
+# reference on rd.live.image media (inferred: `fisherman probe` returns an
+# empty `live_image` on this media; unconfirmed in the guest), without which the
+# GUI cannot match images.json (btrfs, composefs, systemd) and falls back to
+# XFS without composefs.
+# Upstream: https://github.com/tuna-os/installer/issues/692
+#           https://github.com/tuna-os/installer/issues/542
+# Why it must go: /etc/bootc-installer/recipe.json is a full copy of the
+# bundle's steps and shadows /app/share/bootc-installer/recipe.json inside the
+# Flatpak, so any step the installer adds or renames is silently overridden;
+# re-check recipe.json on every INSTALLER_OCI_DIGEST bump in ohio/Containerfile.
+# Remove when: tuna-os/installer or fisherman probe resolves the image on
+# rd.live.image live media and a GUI install matches the images.json entry
+# without /etc/bootc-installer/recipe.json.
 mkdir -p /etc/bootc-installer /etc/tuna-installer
 render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/bootc-installer/images.json
 render_branding "$SCRIPT_DIR/etc/bootc-installer/branding.json" /etc/bootc-installer/branding.json
+render_branding "$SCRIPT_DIR/etc/bootc-installer/recipe.json" /etc/bootc-installer/recipe.json
 render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/tuna-installer/images.json
 touch /etc/bootc-installer/live-iso-mode
 
