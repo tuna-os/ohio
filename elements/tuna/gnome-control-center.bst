@@ -39,6 +39,9 @@
 # - 0007 also writes the voice to Tuna Desktop's Read Aloud (org.tuna.speech)
 #   and shows its shortcut and notification settings on the Speech page where
 #   that schema is installed. Carried with 0006.
+# - 0008 shows Tuna Desktop's dictation switch (org.tuna.dictation enabled)
+#   and its shortcut (org.tuna.shell.keybindings dictate, F9) on the Speech
+#   page where that key is installed. Carried with 0006.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto
