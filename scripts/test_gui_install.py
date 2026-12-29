@@ -466,6 +466,23 @@ class GuiInstallTests(unittest.TestCase):
         self.assertTrue(outcome["finished"])
         self.assertIn("Stage: confirm", out.getvalue())
 
+    def test_done_page_headed_is_installed_finishes_without_restarting(self):
+        # The Done page as the accessible tree showed it after "Installation
+        # complete!": no "Finished!" label and no "Reboot Now" button.
+        clicks = []
+        done = self._window_with_pages(
+            [
+                FakeNode("Ohio is installed", FakeAtspi.Role.LABEL),
+                FakeNode("Remove the installation media and restart the computer.", FakeAtspi.Role.LABEL),
+                FakeNode("Show Log", FakeAtspi.Role.PUSH_BUTTON),
+                FakeNode("Restart now", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: clicks.append("restart")),
+            ],
+            next_sensitive=False,
+        )
+        outcome = self._drive_confirm(done)
+        self.assertTrue(outcome["finished"])
+        self.assertEqual(clicks, [])
+
     def test_welcome_fallback_never_clicks_install_after_a_later_stage(self):
         clicks = []
         seen = {"user": False}
