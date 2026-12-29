@@ -150,8 +150,7 @@ class BrandingSourceTests(unittest.TestCase):
         kargs = element("tuna/splash-kargs.bst")
         self.assertIn('kargs = ["splash"]', kargs)
         self.assertNotIn('"quiet"', kargs)
-        # bgrt draws the firmware logo with Ohio's boot logo as its
-        # watermark. The theme element replaces GNOME OS's Plymouth theme in
+        # Ohio draws its own theme with two-step. The theme element replaces GNOME OS's Plymouth theme in
         # the junction, so the initramfs, which includes that element,
         # carries it.
         defaults = (GENERATED / "rootfs/usr/share/plymouth/plymouthd.defaults").read_text()
@@ -163,6 +162,31 @@ class BrandingSourceTests(unittest.TestCase):
                       (ROOT / "elements/gnome-build-meta.bst").read_text())
         self.assertEqual((ROOT / "files/plymouth/ohio-boot-logo.png").read_bytes(),
                          (BRANDING / "ohio-boot-logo.png").read_bytes())
+
+    def test_boot_theme_can_ask_for_the_passphrase(self):
+        name = branding_env()["SIBLING_PLYMOUTH"]
+        theme_dir = ROOT / "files/plymouth" / name
+        config = (theme_dir / f"{name}.plymouth").read_text()
+        self.assertIn("ModuleName=script\n", config)
+        self.assertIn(f"ImageDir=/usr/share/plymouth/themes/{name}\n", config)
+        script = (theme_dir / f"{name}.script").read_text()
+        for hook in ("SetDisplayPasswordFunction", "SetDisplayQuestionFunction",
+                     "SetDisplayNormalFunction", "SetDisplayMessageFunction"):
+            self.assertIn(f"Plymouth.{hook}(", script)
+        images = re.findall(r'Image\("([a-z0-9-]+\.png)"\)', script)
+        self.assertIn("entry.png", images)
+        for image in images:
+            self.assertTrue((theme_dir / image).is_file(), image)
+        self.assertIn(f"themes/{name}\" {name}/*", element("bluefin/plymouth-bluefin-theme.bst"))
+        # A keyboard that went away with a screen must not be asked for Caps Lock.
+        self.assertEqual(script.count("GetCapslockState"), 1)
+        self.assertIn("!global.screens_changed)\n      global.capslock.sprite.SetOpacity(Plymouth.GetCapslockState());",
+                      script)
+        # gnome-build-meta's initramfs copies bgrt and two-step only; without
+        # this patch the passphrase prompt would be text.
+        patch = (ROOT / "patches/gnome-build-meta/0111-initramfs-selected-plymouth-theme.patch").read_text()
+        self.assertIn('+            install_files "/usr/share/plymouth/themes/${theme}"/*', patch)
+        self.assertIn('install_file "/usr/lib/${multiarch}/plymouth/${plugin}.so"', patch)
 
     def test_bluetooth_ertm_karg_overrides_retained_legacy_value(self):
         # bluetooth.disable_ertm=0 (the kernel default) so a retained legacy

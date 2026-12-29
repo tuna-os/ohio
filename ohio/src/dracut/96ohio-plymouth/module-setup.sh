@@ -6,9 +6,9 @@
 #
 # The stock 50plymouth module in --no-hostonly mode installs only the text and
 # details themes. This module runs later (priority 96 > 50) and:
-#   1. installs the theme named in plymouthd.defaults (Ohio ships Theme=bgrt,
-#      files/plymouth/plymouthd.defaults) plus spinner, whose images bgrt
-#      uses (ImageDir=.../spinner) and where Ohio puts its watermark;
+#   1. installs the theme named in plymouthd.defaults (Ohio's own, `ohio`)
+#      plus spinner, whose images bgrt (the previous theme, still in older
+#      payloads) uses through ImageDir=.../spinner;
 #   2. points default.plymouth at that theme.
 # The theme files and plymouthd.defaults come from the Ohio image itself
 # (ohio/Containerfile, stage 2), so the live splash matches an installed

@@ -219,13 +219,18 @@ def qemu_check_serial(serial_log: str) -> str:
 
 # ── Plymouth splash helpers ───────────────────────────────────────────────────
 #
-# With `splash`, Plymouth's bgrt theme (files/plymouth/plymouthd.defaults)
-# draws Ohio's boot logo as its watermark, unscaled, centred and 96% of the
+# With `splash`, Plymouth's theme (files/plymouth/ohio) draws Ohio's name as
+# its watermark, unscaled, centred and 96% of the
 # way down (two-step's WatermarkHorizontalAlignment=.5,
 # WatermarkVerticalAlignment=.96). Finding those pixels in a screendump
 # proves the graphical splash is up; Plymouth's text mode draws no image.
 # The reference is the logo flattened onto black as a PPM, made by the
 # luks-unlock-qemu recipe (OHIO_PLYMOUTH_WATERMARK).
+#
+# The recipe passes two references, separated by os.pathsep: a pull request
+# installs the published :testing payload, which still draws the bgrt theme with
+# ohio-boot-logo until this theme is published. Drop the second reference once
+# :testing and :stable both carry the `ohio` theme.
 
 WATERMARK_SEARCH = 12     # pixels either side of the expected position
 WATERMARK_MAX_DIFF = 30   # mean per-channel difference over the logo's pixels
@@ -288,6 +293,11 @@ def watermark_shown(screen_path: str, watermark_path: str) -> bool:
     return False
 
 
+def any_watermark_shown(screen_path: str, watermarks: str) -> bool:
+    """watermark_shown for any reference in an os.pathsep-separated list."""
+    return any(watermark_shown(screen_path, mark) for mark in watermarks.split(os.pathsep) if mark)
+
+
 def serial_text(serial_log: str) -> str:
     import re
     try:
@@ -311,14 +321,14 @@ def run_splash_check(screenshot: str, serial_log: str, watermark: str):
     failures = []
     if "splash" not in cmdline.split():
         failures.append("the installed kernel command line has no `splash`")
-    if not watermark_shown(screenshot, watermark):
+    if not any_watermark_shown(screenshot, watermark):
         failures.append(f"{screenshot} does not show Ohio's Plymouth watermark (graphical splash)")
     for failure in failures:
         print(f"[luks-unlock] ERROR: {failure}", file=sys.stderr)
     if failures:
         print(f"OHIO_PLYMOUTH_SPLASH_FAIL failures={len(failures)}", flush=True)
         sys.exit(1)
-    print("OHIO_PLYMOUTH_SPLASH_OK cmdline=splash theme=bgrt watermark=ohio-boot-logo prompt=luks", flush=True)
+    print("OHIO_PLYMOUTH_SPLASH_OK cmdline=splash watermark=ohio prompt=luks", flush=True)
 
 # ── Mode implementations ──────────────────────────────────────────────────────
 
@@ -411,7 +421,7 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
         watermark = os.environ.get("OHIO_PLYMOUTH_WATERMARK", "")
         if (watermark and "Starting systemd-cryptsetup@" in serial_text(serial_log)
                 and qemu_screendump(monitor_sock, snap)[0] >= 0
-                and watermark_shown(snap, watermark)):
+                and any_watermark_shown(snap, watermark)):
             print("[luks-unlock] Plymouth splash with the passphrase unit running", flush=True)
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for the prompt to draw...", flush=True)
             time.sleep(PLYMOUTH_WAIT)

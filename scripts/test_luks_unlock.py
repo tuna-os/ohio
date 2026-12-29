@@ -7,6 +7,7 @@ modes that drive a VM are replaced by mocks.
 import contextlib
 import importlib.util
 import io
+import os
 import pathlib
 import tempfile
 import unittest
@@ -244,6 +245,12 @@ class SplashCheck(TempFiles):
                 self.assertIn("OHIO_PLYMOUTH_SPLASH_FAIL failures=1", out)
                 self.assertNotIn("OHIO_PLYMOUTH_SPLASH_OK", out)
                 self.assertIn("no `splash`", err)
+
+    def test_any_reference_in_the_list_will_do(self):
+        screen = self.write("screen.ppm", ppm(SCREEN_W, SCREEN_H, screen_pixels(MARK_X, MARK_Y)))
+        mark = self.write("mark.ppm", ppm(MARK_W, MARK_H, mark_pixels()))
+        self.assertTrue(luks.any_watermark_shown(screen, os.pathsep.join([self.missing, mark])))
+        self.assertFalse(luks.any_watermark_shown(screen, self.missing))
 
     def test_watermark_missing(self):
         code, out, err = self.run_check("quiet splash", top=10)
