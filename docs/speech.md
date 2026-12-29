@@ -56,7 +56,7 @@ Italian, Brazilian Portuguese) are listed by Spiel next to the Piper and
 eSpeak NG voices, so Read Aloud and the Settings Speech page can pick them. No
 client defaults to Kokoro. The model adds about 125 MB to the image (92 MB int8
 model, 28 MB voices, 4 MB provider; ONNX Runtime is already there for Piper).
-On one core of an AMD Strix Halo it speaks the first sentence after about 0.7 s
+On one core of an AMD Ryzen AI Max+ 395 it speaks the first sentence after about 0.7 s
 and holds 410 MB of memory while loaded; the provider starts the model on the
 first request and keeps it. Japanese and Mandarin voices are not listed, as
 they need Kokoro's own G2P (misaki).
