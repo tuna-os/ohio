@@ -34,7 +34,9 @@
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
 #   - gvfs ships the OneDrive backend (.mount file and its daemon);
-#   - automatic updates run from tuna-update's timers, and uupd's is off.
+#   - automatic updates run from tuna-update's timers, and uupd's is off;
+#   - in scroll mode, a window that draws its own size is told its column
+#     size again.
 # Known issues (KNOWN lines) are reported without failing.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
@@ -78,7 +80,8 @@ if [ "$payload" = 1 ]; then
     fi
 fi
 
-for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
+for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py \
+        strip-own-size.js strip_own_size.py; do
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
 done
 
@@ -695,6 +698,22 @@ if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
 else
     tfail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
 fi
+
+echo "Scroll mode"
+# A window that draws its own size after its first configure must be told its
+# column size again, not shown squeezed into the column (tuna-desktop#3698).
+layout=$(gsettings get org.tuna.shell.wm layout-mode)
+gsettings set org.tuna.shell.wm layout-mode scrolling
+sleep 2
+display=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
+WAYLAND_DISPLAY=${display:-wayland-0} GDK_BACKEND=wayland WAYLAND_DEBUG=1 \
+    timeout 30 gjs /var/tmp/strip-own-size.js >/dev/null 2>/var/tmp/strip-own-size.log
+if result=$(python3 -I /var/tmp/strip_own_size.py /var/tmp/strip-own-size.log); then
+    ok "scroll mode: $result"
+else
+    fail "scroll mode: $result"
+fi
+gsettings set org.tuna.shell.wm layout-mode "$layout"
 
 echo "bluefin-cli migration"
 # Last, because it changes the Homebrew prefix.
