@@ -17,8 +17,9 @@
 #
 # - 0003 marks the Time Zone page complete even when no location has been
 #   selected (offline or GeoClue lookup failure), so Next stays enabled and
-#   continuing leaves the system time zone unchanged (#460). Pending
-#   upstream; drop once gnome-build-meta carries the upstream fix.
+#   continuing leaves the system time zone unchanged (#460). Carried here
+#   and not sent upstream (#469); drop it if GNOME fixes this itself and
+#   gnome-build-meta ships that release.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Initial Setup to a new release, rebase the patches
