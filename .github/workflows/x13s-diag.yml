@@ -16,7 +16,18 @@ jobs:
           IMG=ghcr.io/${{ github.repository_owner }}/ohio-x13s:experimental
           echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
           sudo podman pull -q "$IMG" >/dev/null
-          mkdir -p usb
-          RUST_LOG=debug SIZE=8G sudo -E ./scripts/x13s-usb.sh "$IMG" usb/t.img > /tmp/real.log 2>&1
-          echo "exit=$?"
-          grep -iE "udev|blkid|parttype|backfill|lsblk|has type|error" /tmp/real.log | cut -c1-260 | head -40
+          mkdir -p usb; rm -f usb/t.img; truncate -s 8G usb/t.img
+          cat > mon.sh <<'MON'
+          prev=
+          for i in $(seq 1 400); do
+            L=$(losetup -j /data/t.img 2>/dev/null | cut -d: -f1)
+            now="udevdata=$([ -e /run/udev/data ] && echo yes || echo no) udevmount=$(grep -c ' /run/udev ' /proc/self/mountinfo) loop=${L:-none} p2=$([ -n "$L" ] && [ -e ${L}p2 ] && echo node || echo nonode)"
+            if [ -n "$L" ] && [ -e ${L}p2 ]; then now="$now lsblk=$(lsblk -n -o PARTTYPE ${L}p2 2>&1 | tr -d ' \n') blkid=$(blkid -p -o export ${L}p2 2>&1 | grep PART_ENTRY_TYPE | tr -d '\n')"; fi
+            [ "$now" != "$prev" ] && echo "MON $(date +%T) $now"; prev=$now; sleep 0.25
+          done
+          MON
+          sed -i 's/^          //' mon.sh
+          sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$PWD/usb:/data" -v "$PWD/mon.sh:/mon.sh:ro" "$IMG" sh -c '
+            sh /mon.sh & M=$!
+            bootc install to-disk --via-loopback /data/t.img --wipe --generic-image --filesystem btrfs --composefs-backend --bootloader systemd --karg quiet 2>&1 | tail -3
+            kill $M 2>/dev/null' 2>&1 | grep -E "MON|error|Installation complete"
