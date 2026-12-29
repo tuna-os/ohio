@@ -11,11 +11,10 @@ connectivity-triggered retries.
 Where the bug is: `flatpak_transaction_add_sync_preinstalled()` in
 flatpak/flatpak `common/flatpak-transaction.c` (read on main in
 1.18.6) logs a warning and `continue`s when a remote's state cannot be loaded.
-The resulting empty transaction succeeds. No upstream issue tracks this yet.
+The resulting empty transaction succeeds.
 Related: flatpak/flatpak#6880 (reference unit that relies on
 `Restart=on-failure`) and #6981 (`--no-network` mode for preinstall).
-Upstream report: not filed; add its link here and in
-`flatpak-preinstall.service.d/offline-retry.conf` once it exists.
+Upstream report: https://github.com/flatpak/flatpak/issues/7067
 
 Remove this wrapper, the drop-in's `ExecStart=` override and the live
 installer's wrapper lookup when `flatpak preinstall -y` exits non-zero while
