@@ -14,6 +14,7 @@ Plymouth prompt by analysing QEMU screendumps (PPM files):
 Usage:
   libvirt mode:   luks-unlock.py libvirt   <vm-name> <passphrase> <mac-address>
   qemu mode:      luks-unlock.py qemu      <monitor-sock> <passphrase> <serial-log>
+                  (LUKS_PROMPT_WAIT=<seconds> leaves the prompt unanswered first)
   wait-live mode: luks-unlock.py wait-live <monitor-sock> <screenshot-path>
   wait-boot mode: luks-unlock.py wait-boot <monitor-sock> <screenshot-path> <serial-log>
 
@@ -155,6 +156,26 @@ def qemu_send_passphrase(sock: str, passphrase: str):
         _sendkey(key)
         time.sleep(0.1)
     _sendkey("ret")
+
+
+def hold_at_prompt(serial_log: str, seconds: int):
+    """Leave the passphrase prompt unanswered, as a slow person would.
+
+    Exits 2 if the boot gives up and drops to emergency mode meanwhile.
+    """
+    if seconds <= 0:
+        return
+    print(f"[luks-unlock] Leaving the prompt unanswered for {seconds}s...", flush=True)
+    deadline = time.time() + seconds
+    while True:
+        if qemu_check_serial(serial_log) == "emergency":
+            print("[luks-unlock] ERROR: emergency mode while the passphrase prompt was waiting",
+                  file=sys.stderr)
+            sys.exit(2)
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return
+        time.sleep(min(POLL_INTERVAL, remaining))
 
 
 def qemu_check_serial(serial_log: str) -> str:
@@ -365,6 +386,13 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
     STABLE_POLLS      = 2     # consecutive identical-hash polls → Plymouth waiting
                               # (≥ 6 s at POLL_INTERVAL=3)
 
+    prompt_wait = int(os.environ.get("LUKS_PROMPT_WAIT") or 0)
+
+    def answer_prompt():
+        hold_at_prompt(serial_log, prompt_wait)
+        print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
+        qemu_send_passphrase(monitor_sock, passphrase)
+
     print(f"[luks-unlock] qemu mode — watching monitor {monitor_sock}...", flush=True)
     deadline = time.time() + PROMPT_DEADLINE
 
@@ -388,8 +416,7 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for the prompt to draw...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
             qemu_screendump(monitor_sock, "/tmp/luks-screenshot-plymouth.ppm")
-            print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
-            qemu_send_passphrase(monitor_sock, passphrase)
+            answer_prompt()
             print("[luks-unlock] Passphrase sent — watching for boot...", flush=True)
             break
 
@@ -404,8 +431,7 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
                 pass
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for Plymouth to settle...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
-            print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
-            qemu_send_passphrase(monitor_sock, passphrase)
+            answer_prompt()
             print("[luks-unlock] Passphrase sent — watching for boot...", flush=True)
             break
 
@@ -445,8 +471,7 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
                 pass
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for Plymouth to settle...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
-            print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
-            qemu_send_passphrase(monitor_sock, passphrase)
+            answer_prompt()
             print("[luks-unlock] Passphrase sent — watching for boot...", flush=True)
             break
 
