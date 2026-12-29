@@ -174,6 +174,29 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertIn("/usr/lib/bootc/kargs.d/31-bluetooth.toml", kargs)
         self.assertNotIn('kargs = ["bluetooth.disable_ertm=1"]', kargs)
 
+    def test_setup_welcome_and_greeter_show_ohios_mark(self):
+        # Initial Setup and the Tuna Desktop welcome look LOGO up in the icon
+        # theme, which wins over pixmaps; tunaOS renders its fish there (#489).
+        # Run the element's own install commands and compare what they leave.
+        env = branding_env()
+        block = element("tuna/branding.bst").split("  install-commands:\n")[1]
+        script = "set -e\n" + "".join(
+            line[4:] + "\n" for line in block.splitlines() if line.startswith("    "))
+        with tempfile.TemporaryDirectory() as tmp:
+            work, root = Path(tmp) / "work", Path(tmp) / "root"
+            shutil.copytree(BRANDING, work)
+            shutil.copytree(GENERATED / "rootfs", work / "generated", symlinks=True)
+            (work / "albacore.jpg").touch()
+            for key, value in (("install-root", str(root)), ("datadir", "/usr/share"),
+                               ("sysconfdir", "/etc")):
+                script = script.replace("%{" + key + "}", value)
+            subprocess.run(["bash", "-c", script], cwd=work, check=True)
+            logo, mark = env["TUNAOS_PROJECT_ID"], (BRANDING / "ohio.svg").read_bytes()
+            for path in (f"icons/hicolor/scalable/apps/{logo}.svg", f"pixmaps/{logo}.svg"):
+                self.assertEqual((root / "usr/share" / path).read_bytes(), mark, path)
+        # The greeter's wordmark is the lettermark with the same mark.
+        self.assertIn("ohio-gdm-wordmark.svg'", element("bluefin/common.bst"))
+
     def test_os_release_names_no_other_project(self):
         text = (ROOT / "include/os-release.yml").read_text()
         self.assertNotIn("projectbluefin", text)
