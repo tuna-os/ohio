@@ -20,7 +20,7 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
-  ref: 66c15a58be58b79ffc780e0e2cd4439bc11035f1
+  ref: fa3219f3ff1e52885ddefac0dc686e01a40bb816
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   directory: runa/.deps/rune-adwaita
