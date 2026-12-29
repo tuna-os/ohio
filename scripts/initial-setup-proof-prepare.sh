@@ -6,7 +6,7 @@
 #
 # The install has no first user, so GDM starts gnome-initial-setup on Tuna
 # instead of the greeter. In each deployment's /etc this installs a oneshot
-# unit that waits for gnome-initial-setup and prints OHIO_INITIAL_SETUP_OK to
+# unit that waits for Initial Setup (Tuna Setup or GNOME's) and prints OHIO_INITIAL_SETUP_OK to
 # /dev/ttyS0, or OHIO_INITIAL_SETUP_FAIL with a short process list on timeout.
 # Before OK it prints OHIO_INITIAL_SETUP_TEXT_SCALE, the text-scaling-factor
 # that process reads. A second unit turns on Large Text (1.25) before GDM, only
@@ -31,7 +31,8 @@ for etc in "${etcs[@]}"; do
 # Give up well before the host does (BOOT_DEADLINE in luks-unlock.py, counted
 # from QEMU's start), so the FAIL marker and process list reach its log.
 for _ in $(seq 1 150); do
-    if pid=$(pgrep -o -f '/gnome-initial-setup( |$)'); then
+    if pid=$(pgrep -o -f '(^|/)(gnome-initial-setup|tuna-setup)( |$)'); then
+        ps -o args= -p "$pid" > /dev/ttyS0
         # Ask with that process's own user and environment (dconf profile).
         mapfile -d '' -t penv < "/proc/$pid/environ"
         scale=$(setpriv --reuid="$(ps -o uid= -p "$pid" | tr -d ' ')" \
