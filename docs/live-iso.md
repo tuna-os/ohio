@@ -63,7 +63,7 @@ update is applied and the machine restarts. For that time the installer
 - a modprobe deny-list for the NVIDIA modules, which `systemd-modules-load`
   skips without an error, and masks for the NVIDIA units that fail or load
   the driver without the hardware;
-- `dakota-nvidia-switch.timer`, which starts `uupd.service` two minutes after
+- `dakota-nvidia-switch.timer`, which starts `tuna-update.service` two minutes after
   startup, so the update is staged then and not at the updater's next
   scheduled run;
 - `dakota-nvidia-switch-cleanup.service`, which removes all of these files on

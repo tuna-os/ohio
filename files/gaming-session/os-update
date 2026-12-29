@@ -9,8 +9,8 @@
 #           success, 7 on failure
 #
 # Steam treats every exit code other than 0 as "nothing to do", so each
-# failure path exits 7. uupd is the image's updater; the timer-driven
-# uupd.service uses the same binary.
+# failure path exits 7. uupd is used here for its progress output only;
+# automatic updates are tuna-update.timer.
 
 set -u
 
@@ -43,7 +43,7 @@ check)
     ;;
 update)
     # System image only: Flatpak, Homebrew and Distrobox updates belong to
-    # the user's desktop session and the uupd timer, and would make Steam's
+    # the user's desktop session and tuna-update.timer, and would make Steam's
     # progress bar wait on them. --json gives one object per line; the
     # "Updating" records carry the overall percentage.
     uupd --hw-check=false --disable-module-brew --disable-module-distrobox \

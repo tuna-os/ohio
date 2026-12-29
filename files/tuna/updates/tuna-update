@@ -1,0 +1,66 @@
+#!/usr/bin/bash
+# Automatic updates (elements/tuna/updates.bst).
+#
+#   system     stage the next system image and update system Flatpaks (root)
+#   user       update this user's Flatpaks
+#   unmetered  exit 1 on a metered connection
+#   allowed    exit 1 when automatic updates are off, or on a metered one
+#
+# Turning automatic updates off means disabling tuna-update.timer; the user
+# and Homebrew units ask `allowed` so that one switch covers them all.
+set -u
+
+unmetered() {
+    # NMMetered: 1 is yes, 3 is guessed yes. No NetworkManager is unmetered.
+    ! busctl get-property org.freedesktop.NetworkManager \
+        /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Metered \
+        2>/dev/null | grep -qxE 'u [13]'
+}
+
+# A Flatpak that fails to update (a removed remote, a local build older than
+# the installed one) is logged and left behind. It does not fail the run.
+flatpaks() {
+    flatpak update "$1" -y --noninteractive ||
+        echo "tuna-update: some Flatpaks did not update; see above" >&2
+    flatpak uninstall "$1" --unused -y --noninteractive ||
+        echo "tuna-update: could not remove unused runtimes" >&2
+}
+
+# Stages only: never --apply, so nothing reboots. The staged image is used at
+# the next shutdown or restart.
+image() {
+    local log rc=0
+    log="$(mktemp)" || return 1
+    bootc upgrade --quiet 2>"$log" || rc=$?
+    cat "$log" >&2
+    # On composefs bootc refuses when the newest image is already booted or
+    # staged. That is an up-to-date system.
+    if [ "$rc" -ne 0 ] &&
+        grep -qF "Target image has the same fs-verity digest as the existing" "$log"; then
+        rc=0
+    fi
+    rm -f "$log"
+    return "$rc"
+}
+
+case "${1:-}" in
+system)
+    rc=0
+    image || rc=$?
+    flatpaks --system
+    exit "$rc"
+    ;;
+user)
+    flatpaks --user
+    ;;
+unmetered)
+    unmetered
+    ;;
+allowed)
+    systemctl is-enabled --quiet tuna-update.timer && unmetered
+    ;;
+*)
+    echo "usage: tuna-update system|user|unmetered|allowed" >&2
+    exit 2
+    ;;
+esac

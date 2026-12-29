@@ -135,6 +135,21 @@ config:
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
 
+    # Automatic updates are tuna/updates.bst's timers, not uupd. Drop common's
+    # uupd units and their triggers, and point `ujust update` at the new
+    # units. Fail if upstream renames them, so uupd cannot come back unseen.
+    UNITS="%{install-root}%{prefix}/lib/systemd/system"
+    UPDATE_JUST="%{install-root}%{datadir}/ublue-os/just/update.just"
+    if [ ! -f "$UNITS/uupd.timer" ] || [ "$(sed -n '/uupd\.timer/p' "$UPDATE_JUST" | wc -l)" != 1 ]; then
+      echo "ERROR: common's uupd timer or ujust update changed upstream; re-fit the replacement" >&2
+      exit 1
+    fi
+    rm -rf "$UNITS"/uupd*.service "$UNITS"/uupd*.timer "$UNITS"/uupd.service.d \
+      "%{install-root}%{prefix}/lib/systemd/system-preset/01-uupd.preset" \
+      "%{install-root}%{prefix}/lib/udev/rules.d/99-uupd-on-ac.rules" \
+      "%{install-root}%{datadir}/polkit-1/rules.d/uupd.rules"
+    sed -i 's/uupd\.\(timer\|service\)/tuna-update.\1/g' "$UPDATE_JUST"
+
     # GNOME's Extension Manager installs GNOME Shell extensions, which Tuna
     # Desktop cannot run; Tuna's own Extensions app replaces it. Drop
     # common's preinstall and its Brewfile entry, and fail if upstream

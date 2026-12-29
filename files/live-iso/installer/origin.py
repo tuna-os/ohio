@@ -41,7 +41,7 @@ ConditionPathExists={NVIDIA_IMAGE_MARKER}
 
 [Timer]
 OnBootSec=2min
-Unit=uupd.service
+Unit=tuna-update.service
 
 [Install]
 WantedBy=timers.target

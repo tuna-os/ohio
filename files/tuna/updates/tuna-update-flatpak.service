@@ -1,0 +1,10 @@
+[Unit]
+Description=Update this user's Flatpaks
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/libexec/tuna-update allowed
+ExecStart=/usr/libexec/tuna-update user
+Nice=10
+IOSchedulingClass=idle

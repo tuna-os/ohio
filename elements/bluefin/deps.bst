@@ -44,7 +44,9 @@ depends:
   - tuna/extension-defaults.bst
   - tuna/valent.bst
   - tuna/valent-nautilus.bst
+  # uupd's binary, for Gaming Mode's update page; tuna/updates.bst updates.
   - bluefin/uupd.bst
+  - tuna/updates.bst
   - bluefin/chairlift.bst
 
 
