@@ -19,15 +19,23 @@ kargs=(--karg splash --karg quiet --karg systemd.firstboot=no)
 
 rm -f "$out"
 truncate -s "$size" "$out"
+# bootc reads partition types from the udev database right after it creates
+# the partitions. A loop device's new partitions are not in it yet, so keep
+# refreshing it while bootc runs.
+(while :; do udevadm trigger --subsystem-match=block --action=change 2>/dev/null; udevadm settle -t 2 2>/dev/null; sleep 0.3; done) &
+refresher=$!
+trap 'kill $refresher 2>/dev/null || true' EXIT
 podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
     -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v /run/udev:/run/udev \
     -v "$(dirname "$out"):/data" "$image" \
     bootc install to-disk --via-loopback "/data/${out##*/}" --wipe --generic-image \
     --filesystem btrfs --composefs-backend --bootloader systemd "${kargs[@]}"
+kill "$refresher" 2>/dev/null || true
 
 work=$(mktemp -d)
 loop=
 cleanup() {
+    kill "$refresher" 2>/dev/null || true
     umount "$work" 2>/dev/null || true
     [ -z "$loop" ] || losetup -d "$loop"
     rmdir "$work"
