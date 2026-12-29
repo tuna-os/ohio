@@ -1,15 +1,17 @@
 kind: manual
 description: |
-  Lets the initramfs wait for the person at the LUKS passphrase prompt.
+  Lets boot wait for the person at the LUKS passphrase prompt.
   systemd's 90 s default device timeout otherwise drops an encrypted boot to
   emergency mode while they are still typing:
   https://github.com/tuna-os/ohio/issues/491
 
-  `rd.` limits the setting to the initramfs. Not `rootflags=`: fisherman
-  replaces it in the installed boot entries.
+  No `rd.` prefix: systemd has no initramfs-only variant of this option and
+  ignores the prefixed name. Not `rootflags=`: fisherman replaces it in the
+  installed boot entries.
 
-  Trade-off: a missing root or other initramfs device now waits instead of
-  opening the emergency shell.
+  Trade-off: the setting applies to the initramfs and the booted system. A
+  missing root device, or a missing /etc/fstab device without `nofail`, now
+  waits forever instead of opening the emergency shell.
 
   Remove once the installers Ohio uses set an unlimited unlock wait for
   encrypted roots themselves.
@@ -31,5 +33,5 @@ config:
   - |
     install -d "%{install-root}/usr/lib/bootc/kargs.d"
     cat > "%{install-root}/usr/lib/bootc/kargs.d/30-unlock-wait.toml" <<'EOT'
-    kargs = ["rd.systemd.default_device_timeout_sec=infinity"]
+    kargs = ["systemd.default_device_timeout_sec=infinity"]
     EOT

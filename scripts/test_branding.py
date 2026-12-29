@@ -175,13 +175,15 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertIn("/usr/lib/bootc/kargs.d/31-bluetooth.toml", kargs)
         self.assertNotIn('kargs = ["bluetooth.disable_ertm=1"]', kargs)
 
-    def test_initramfs_waits_at_the_passphrase_prompt(self):
+    def test_boot_waits_at_the_passphrase_prompt(self):
         # The 90 s default device timeout drops an encrypted boot to emergency
         # mode while the passphrase is still being typed (tuna-os/ohio#491).
         # Not rootflags=: fisherman replaces those in the installed entries.
         self.assertIn("  - tuna/unlock-wait-kargs.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
         kargs = element("tuna/unlock-wait-kargs.bst")
-        self.assertIn('kargs = ["rd.systemd.default_device_timeout_sec=infinity"]', kargs)
+        self.assertIn('kargs = ["systemd.default_device_timeout_sec=infinity"]', kargs)
+        # systemd has no rd. variant of this option and ignores the prefixed name.
+        self.assertNotIn("rd.systemd.default_device_timeout_sec", kargs)
         self.assertIn("/usr/lib/bootc/kargs.d/30-unlock-wait.toml", kargs)
 
     def test_setup_welcome_and_greeter_show_ohios_mark(self):
