@@ -54,14 +54,17 @@ class FakeExtents:
 
 
 class FakeComponent:
-    def __init__(self, extents: FakeExtents, on_focus=None):
+    def __init__(self, extents: FakeExtents, on_focus=None, focus_error=None):
         self._extents = extents
         self._on_focus = on_focus
+        self._focus_error = focus_error
 
     def get_extents(self, _coord_type) -> FakeExtents:
         return self._extents
 
     def grab_focus(self) -> bool:
+        if self._focus_error is not None:
+            raise self._focus_error
         if self._on_focus:
             self._on_focus()
         return True
@@ -119,6 +122,7 @@ class FakeNode:
         children: list["FakeNode"] | None = None,
         on_activate=None,
         on_focus=None,
+        focus_error=None,
         on_text=None,
         text_value: str = "",
         editable: bool = False,
@@ -132,6 +136,7 @@ class FakeNode:
         self.children = list(children or [])
         self.on_activate = on_activate
         self.on_focus = on_focus
+        self.focus_error = focus_error
         self.on_text = on_text
         self.text_value = text_value
         self._editable = editable
@@ -159,7 +164,7 @@ class FakeNode:
         return self.children[idx]
 
     def get_component_iface(self):
-        return FakeComponent(self._extents, self.on_focus)
+        return FakeComponent(self._extents, self.on_focus, self.focus_error)
 
     def get_action_iface(self):
         return FakeAction("click", self.on_activate) if self.on_activate else None
@@ -412,12 +417,13 @@ class GuiInstallTests(unittest.TestCase):
         )
         self.assertIs(picked, en_row)
 
-    def _welcome_window(self, on_row_action=None, on_focus=None):
+    def _welcome_window(self, on_row_action=None, on_focus=None, focus_error=None):
         row = FakeNode(
             "Install Installs to your internal disk",
             FakeAtspi.Role.LIST_ITEM,
             on_activate=on_row_action or (lambda: None),
             on_focus=on_focus,
+            focus_error=focus_error,
         )
         return self._window_with_pages([row], next_sensitive=False)
 
@@ -466,6 +472,42 @@ class GuiInstallTests(unittest.TestCase):
         self.assertIn("actions=click", dump)
         self.assertIn("states=", dump)
         self.assertIn("description=", dump)
+
+    def test_welcome_survives_grab_focus_error_and_still_sends_return(self):
+        # In CI Component.grab_focus raised GLib.GError (atspi_error) and
+        # killed the driver; the Return key must still be tried.
+        state = {"page": "welcome"}
+
+        class KeyAtspi(FakeAtspi):
+            key_events: list = []
+
+            @classmethod
+            def generate_keyboard_event(cls, keyval, keystring, synth_type):
+                cls.key_events.append(keyval)
+                if keyval == 0xFF0D:
+                    state["page"] = "done"
+                return True
+
+        def make_page():
+            if state["page"] == "done":
+                return self._window_with_pages(
+                    [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+                )
+            return self._welcome_window(focus_error=RuntimeError("atspi_error"))
+
+        outcome = self.drv.drive_wizard(
+            get_window=make_page,
+            atspi=KeyAtspi,
+            fullname="Test",
+            username="tester",
+            password="tester",
+            expected_image="ghcr.io/tuna-os/ohio:stable",
+            poll_interval=0.0,
+            timeout=5.0,
+            welcome_settle=0.0,
+        )
+        self.assertTrue(outcome["finished"])
+        self.assertEqual(KeyAtspi.key_events, [0xFF0D])
 
     def test_stall_raises_with_tree_dump_before_overall_timeout(self):
         win = self._welcome_window()
