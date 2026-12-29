@@ -1366,7 +1366,7 @@ class RunaSessionTests(unittest.TestCase):
             subprocess.run(["sh", "-ec", script], cwd=temp, check=True)
             built = (temp / "root/usr/share/wayland-sessions/tuna-gtk.desktop").read_text()
         self.assertEqual(
-            built, "[Desktop Entry]\nName=Tuna Desktop (GTK fallback)\nExec=tuna-session\n")
+            built, "[Desktop Entry]\nName=Tuna Desktop (GTK fallback)\nExec=env TUNA_SHELL_BIN=tuna-shell-gtk tuna-session\n")
 
 
 class DockFavouritesTests(unittest.TestCase):
