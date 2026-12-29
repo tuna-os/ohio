@@ -26,7 +26,7 @@ truncate -s "$size" "$out"
 refresher=$!
 trap 'kill $refresher 2>/dev/null || true' EXIT
 podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-    -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v /run/udev:/run/udev \
+    -e RUST_LOG -v /var/lib/containers:/var/lib/containers -v /dev:/dev \
     -v "$(dirname "$out"):/data" "$image" \
     bootc install to-disk --via-loopback "/data/${out##*/}" --wipe --generic-image \
     --filesystem btrfs --composefs-backend --bootloader systemd "${kargs[@]}"
