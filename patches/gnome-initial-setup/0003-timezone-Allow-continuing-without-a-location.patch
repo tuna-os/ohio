@@ -14,7 +14,7 @@ Keep the page complete (and Next enabled) even when no location is
 selected, while still showing the search prompt overlay on the map and
 leaving the system time zone untouched unless a location is chosen.
 
-Upstream-Status: Pending
+Upstream-Status: Inappropriate [carried in Ohio by the maintainer's decision, not sent to GNOME (tuna-os/ohio#469)]
 Exit: Drop when upstream gnome-initial-setup makes the Time Zone page complete without a selected location and gnome-build-meta ships that release.
 ---
  .../pages/timezone/gis-timezone-page.c           | 16 +++++++++-------

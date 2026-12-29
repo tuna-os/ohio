@@ -286,7 +286,7 @@ class InitialSetupAiAssistantTests(unittest.TestCase):
         patches = sorted(self.PATCHES.glob("0003-*.patch"))
         self.assertEqual(len(patches), 1, patches)
         patch = patches[0].read_text()
-        self.assertRegex(patch, r"\nUpstream-Status: Pending\b")
+        self.assertRegex(patch, r"\nUpstream-Status: Inappropriate \[")
         self.assertRegex(patch, r"\nExit: .+")
         self.assertIn("a/gnome-initial-setup/pages/timezone/gis-timezone-page.c", patch)
         self.assertEqual(
