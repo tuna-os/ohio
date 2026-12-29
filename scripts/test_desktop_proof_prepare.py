@@ -70,6 +70,11 @@ class DesktopProofPrepareTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.etc / "gdm/custom.conf").is_file())
 
+    def test_passwordless_sudo_outranks_the_wheel_rule(self) -> None:
+        self.prepare()
+        rules = sorted(path.name for path in (self.etc / "sudoers.d").iterdir())
+        self.assertGreater(rules[-1], "wheel")
+
     def test_a_dconf_failure_stops_the_install(self) -> None:
         self.assertNotEqual(self.prepare(dconf_status=1).returncode, 0)
 
