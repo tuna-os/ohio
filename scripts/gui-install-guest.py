@@ -208,9 +208,16 @@ def iter_showing(
             stack.append(node.get_child_at_index(idx))
 
 
-def collect_texts(root, atspi, win_w: int, *, win_h: int | None = None) -> list[str]:
+def collect_texts(
+    root,
+    atspi,
+    win_w: int,
+    *,
+    require_showing: bool = True,
+    win_h: int | None = None,
+) -> list[str]:
     texts = []
-    for node in iter_showing(root, atspi, win_w, win_h=win_h):
+    for node in iter_showing(root, atspi, win_w, require_showing=require_showing, win_h=win_h):
         txt = node_own_text(node)
         if txt:
             texts.append(txt)
@@ -592,6 +599,10 @@ def verify_confirm_summary(summary_text: str, expected_image: str) -> None:
         )
 
 
+# The installer renames the confirm page's "Confirm installation" heading (to
+# "Install Ohio") when it shows the page; the section title stays.
+CONFIRM_MARKERS = ("confirm installation", "what the install changes")
+
 CHOICE_PAGES = (
     (
         "language",
@@ -969,10 +980,12 @@ def drive_wizard(
             return {"finished": True, "summary": joined}
 
         # Confirm page
-        if "confirm installation" in lower:
+        if any(marker in lower for marker in CONFIRM_MARKERS):
             log_stage("confirm")
             if not confirmed:
-                verify_confirm_summary(joined, expected_image)
+                # Summary rows below the fold count too.
+                summary = "\n".join(collect_texts(win, atspi, win_w, require_showing=False))
+                verify_confirm_summary(summary, expected_image)
                 btn_install = find_button(win, atspi, win_w, "Install", require_sensitive=True, win_h=win_h)
                 if btn_install is not None:
                     print("[gui-install] Confirm summary verified (Btrfs + Ohio); clicking Install...", flush=True)
@@ -987,7 +1000,7 @@ def drive_wizard(
             find_button(win, atspi, win_w, "Cancel", win_h=win_h) is not None
             or "do not power off the computer" in lower
             or find_button(win, atspi, win_w, "Show Console Output", win_h=win_h) is not None
-        ) and "confirm changes" not in lower and "confirm installation" not in lower:
+        ) and "confirm changes" not in lower:
             log_stage("installing")
             time.sleep(poll_interval)
             continue
@@ -1075,7 +1088,14 @@ def drive_wizard(
         # then look for a Next or Install button by name, then request a
         # host-side QEMU sendkey ret (for Wayland where AT-SPI actions and
         # keyboard synthesis cannot trigger GtkListBoxRow), and start over.
-        for node in iter_showing(win, atspi, win_w, win_h=win_h):
+        # Only before any later stage: its "Install" match would otherwise
+        # click Install on a page that was not recognised, and so not verified.
+        welcome_nodes = (
+            iter_showing(win, atspi, win_w, win_h=win_h)
+            if last_stage in ("", "welcome")
+            else ()
+        )
+        for node in welcome_nodes:
             if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
                 txt = subtree_text(node).strip().lower()
                 if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
