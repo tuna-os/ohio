@@ -285,8 +285,10 @@ class GuiInstallTests(unittest.TestCase):
                 )
             if p == "keyboard":
                 radio = FakeNode(
-                    "English (US) us",
+                    "English (US)",
                     FakeAtspi.Role.RADIO_BUTTON,
+                    states=("visible", "showing", "sensitive")
+                    + (("checked",) if state["kb_picked"] else ()),
                     on_activate=lambda: state.__setitem__("kb_picked", True),
                 )
                 return self._window_with_pages(
@@ -295,8 +297,15 @@ class GuiInstallTests(unittest.TestCase):
                     on_next=lambda: state.__setitem__("page", "timezone"),
                 )
             if p == "timezone":
+                radio = FakeNode(
+                    "New York",
+                    FakeAtspi.Role.RADIO_BUTTON,
+                    states=("visible", "showing", "sensitive")
+                    + (("checked",) if state.get("tz_picked") else ()),
+                    on_activate=lambda: state.__setitem__("tz_picked", True),
+                )
                 return self._window_with_pages(
-                    [FakeNode("Date & Time", FakeAtspi.Role.LABEL)],
+                    [FakeNode("Date & Time", FakeAtspi.Role.LABEL), radio],
                     next_sensitive=True,
                     on_next=lambda: state.__setitem__("page", "qr"),
                 )
@@ -373,6 +382,7 @@ class GuiInstallTests(unittest.TestCase):
             expected_image="ghcr.io/tuna-os/ohio:stable",
             poll_interval=0.0,
             timeout=5.0,
+            welcome_settle=0.0,
         )
         self.assertTrue(outcome["finished"])
         self.assertFalse(state["encrypted"])
@@ -758,231 +768,125 @@ printf '%s\\n' "$line" >> "{calls}"
             self.assertIn("Install Installs to your internal disk", str(ctx.exception))
             self.assertIn("stall in stage welcome", log.read_text(encoding="utf-8"))
 
-    def test_keyboard_page_filters_search_and_selects_gtk4_list_item_via_selection(self):
-        # Match BootcDefaultKeyboard in gui-installer-atspi.log: search ENTRY,
-        # Test your keyboard row, and GtkListBoxRows (LIST_ITEM) with NO AT-SPI
-        # actions; Next starts insensitive until a keyboard layout is selected.
-        state = {"page": "keyboard", "query": "", "selected": None}
+    def _drive_radio_page(
+        self,
+        header,
+        titles,
+        *,
+        grab_focus_works,
+        next_always=False,
+        collapsed=False,
+        filter_works=True,
+        start_focus="entry",
+        stall_timeout=1.0,
+        welcome_settle=0.0,
+    ):
+        """Drive a page shaped like the pinned installer's keyboard page.
 
-        def make_page():
-            if state["page"] == "done":
-                return self._window_with_pages(
-                    [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
-                )
-            all_layouts = [
-                ("af", "Afghani"),
-                ("us", "English (US)"),
-                ("fr", "French"),
-            ]
-            q = state["query"].strip().lower()
-            visible_rows = [
-                FakeNode(
-                    label,
-                    FakeAtspi.Role.LIST_ITEM,
-                    on_activate=None,
-                    children=[FakeNode(label, FakeAtspi.Role.LABEL)],
-                )
-                for code, label in all_layouts
-                if not q or q in label.lower() or q in code.lower()
-            ]
-            # Test your keyboard appears on the page with LIST_ITEM role and no actions.
-            test_row = FakeNode(
-                "Test your keyboard Test your keyboard",
-                FakeAtspi.Role.LIST_ITEM,
-                on_activate=None,
-                children=[FakeNode("Test your keyboard", FakeAtspi.Role.TEXT, editable=True)],
-            )
-            layout_list = FakeNode(
-                "",
-                FakeAtspi.Role.LIST,
-                children=visible_rows,
-                on_select_child=lambda _idx, child: state.__setitem__("selected", child.get_name()),
-            )
-            search_entry = FakeNode(
-                "",
-                FakeAtspi.Role.ENTRY,
-                editable=True,
-                text_value=state["query"],
-                on_text=lambda val: state.__setitem__("query", val),
-            )
-            return self._window_with_pages(
-                [
-                    FakeNode("Keyboard Layout", FakeAtspi.Role.LABEL),
-                    FakeNode("Select your preferred keyboard layout", FakeAtspi.Role.LABEL),
-                    search_entry,
-                    layout_list,
-                    FakeNode("", FakeAtspi.Role.LIST, children=[test_row]),
-                ],
-                next_sensitive=(state["selected"] == "English (US)"),
-                on_next=lambda: state.__setitem__("page", "done"),
-            )
+        Each row is a list item holding a radio button, neither with AT-SPI
+        actions. Only a real key (host sendkey) on the focused row toggles it;
+        selecting the list item does not. The search applies only when a key
+        is released in the focused search entry: setting the text does nothing.
 
-        outcome = self.drv.drive_wizard(
-            get_window=make_page,
-            atspi=FakeAtspi,
-            fullname="Test",
-            username="tester",
-            password="tester",
-            expected_image="ghcr.io/tuna-os/ohio:stable",
-            poll_interval=0.0,
-            timeout=5.0,
-            welcome_settle=0.0,
-        )
-        self.assertTrue(outcome["finished"])
-        self.assertEqual(state["selected"], "English (US)")
-        self.assertEqual(state["query"], "English (US)")
-
-    def test_keyboard_page_falls_back_to_host_sendkey_when_atspi_selection_and_keyboard_fail(self):
-        state = {"page": "keyboard", "query": "", "focus": "entry", "selected": None, "sendkeys": []}
+        With collapsed=True the page is shaped like the timezone page: the
+        rows sit under a collapsed country expander, whose zero-height
+        revealer hides them until a search expands it.
+        """
+        state = {"page": "choice", "query": "", "filter": "", "expanded": not collapsed,
+                 "focus": start_focus, "checked": None, "at_next": None, "sendkeys": []}
+        base = ("visible", "showing", "enabled", "sensitive")
 
         class BrokenKeyAtspi(FakeAtspi):
             @classmethod
             def generate_keyboard_event(cls, keyval, keystring, synth_type):
-                raise RuntimeError("wayland keyboard synthesis unsupported")
+                return False
+
+        def focused(key):
+            return base + (("focused",) if state["focus"] == key else ())
+
+        def focus_on(key):
+            if not grab_focus_works:
+                return {"focus_error": RuntimeError("atspi_error")}
+            return {"on_focus": lambda: state.__setitem__("focus", key)}
+
+        def words(text):
+            return re.sub(r"[^a-z0-9 ]", "", text.lower())
+
+        def shown():
+            return [t for t in titles if words(state["filter"]) in words(t)]
+
+        def row(i, title):
+            radio = FakeNode(
+                title,
+                FakeAtspi.Role.RADIO_BUTTON,
+                states=focused(("radio", i)) + (("checked",) if state["checked"] == title else ()),
+                **focus_on(("radio", i)),
+            )
+            return FakeNode(title, FakeAtspi.Role.LIST_ITEM, states=focused(("row", i)), children=[radio])
+
+        def next_page():
+            state["at_next"] = state["checked"]
+            state["page"] = "done"
 
         def make_page():
             if state["page"] == "done":
                 return self._window_with_pages(
                     [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
                 )
-            entry_states = (
-                ("visible", "showing", "enabled", "sensitive", "focused")
-                if state["focus"] == "entry"
-                else ("visible", "showing", "enabled", "sensitive")
-            )
-            row_states = (
-                ("visible", "showing", "enabled", "sensitive", "focused")
-                if state["focus"] == "row"
-                else ("visible", "showing", "enabled", "sensitive")
-            )
-            row = FakeNode(
-                "English (US)",
-                FakeAtspi.Role.LIST_ITEM,
-                states=row_states,
-                on_activate=None,
-                focus_error=RuntimeError("atspi_error"),
-            )
-            search_entry = FakeNode(
-                "",
-                FakeAtspi.Role.ENTRY,
-                states=entry_states,
-                editable=True,
-                text_value=state["query"],
-                on_text=lambda val: state.__setitem__("query", val),
-            )
-            return self._window_with_pages(
-                [
-                    FakeNode("Keyboard Layout", FakeAtspi.Role.LABEL),
-                    search_entry,
-                    FakeNode("", FakeAtspi.Role.LIST, children=[row]),
-                ],
-                next_sensitive=(state["selected"] == "English (US)"),
-                on_next=lambda: state.__setitem__("page", "done"),
-            )
-
-        class HostWatcher(io.StringIO):
-            def __init__(self):
-                super().__init__()
-                self._seen = 0
-
-            def write(self, s):
-                n = super().write(s)
-                lines = self.getvalue().splitlines()
-                for line in lines[self._seen:]:
-                    if line == "[gui-install] Requesting host sendkey: tab":
-                        state["sendkeys"].append("tab")
-                        if state["focus"] == "entry":
-                            state["focus"] = "row"
-                    elif line == "[gui-install] Requesting host sendkey: ret":
-                        state["sendkeys"].append("ret")
-                        if state["focus"] == "row":
-                            state["selected"] = "English (US)"
-                self._seen = len(lines)
-                return n
-
-        buf = HostWatcher()
-        with contextlib.redirect_stdout(buf):
-            outcome = self.drv.drive_wizard(
-                get_window=make_page,
-                atspi=BrokenKeyAtspi,
-                fullname="Test",
-                username="tester",
-                password="tester",
-                expected_image="ghcr.io/tuna-os/ohio:stable",
-                poll_interval=0.0,
-                timeout=5.0,
-                welcome_settle=0.0,
-            )
-        self.assertTrue(outcome["finished"])
-        self.assertEqual(state["sendkeys"], ["tab", "ret"])
-
-    def test_keyboard_page_walks_list_rows_with_down_when_focused_row_does_not_match(self):
-        # Wayland: no AT-SPI actions, no keyboard synthesis, and the search
-        # filter had no effect. Tab enters the list on its first row, which is
-        # not the wanted layout; only the arrow keys move between rows.
-        layouts = ["Afghan", "Albanian", "English (UK)", "English (US)", "French"]
-        state = {"page": "keyboard", "focus": "entry", "row": 0, "selected": None, "sendkeys": []}
-
-        class BrokenKeyAtspi(FakeAtspi):
-            @classmethod
-            def generate_keyboard_event(cls, keyval, keystring, synth_type):
-                raise RuntimeError("wayland keyboard synthesis unsupported")
-
-        def make_page():
-            if state["page"] == "done":
-                return self._window_with_pages(
-                    [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
-                )
-            base = ("visible", "showing", "enabled", "sensitive")
             entry = FakeNode(
-                "",
-                FakeAtspi.Role.ENTRY,
-                states=base + (("focused",) if state["focus"] == "entry" else ()),
-                editable=True,
+                "", FakeAtspi.Role.ENTRY, states=focused("entry"), editable=True,
+                text_value=state["query"],
+                on_text=lambda val: state.__setitem__("query", val),
+                **focus_on("entry"),
             )
-            rows = [
-                FakeNode(
-                    name,
-                    FakeAtspi.Role.LIST_ITEM,
-                    states=base + (("focused",) if state["focus"] == "list" and state["row"] == i else ()),
-                    focus_error=RuntimeError("atspi_error"),
+            rows = FakeNode(
+                "", FakeAtspi.Role.LIST,
+                children=[row(i, t) for i, t in enumerate(shown())],
+                on_select_child=lambda _idx, _child: None,
+            )
+            if collapsed:
+                revealer = FakeNode(
+                    "",
+                    extents=FakeExtents(height=30 if state["expanded"] else 0),
+                    children=[rows],
                 )
-                for i, name in enumerate(layouts)
-            ]
+                rows = FakeNode(
+                    "", FakeAtspi.Role.LIST,
+                    children=[FakeNode("United States", FakeAtspi.Role.LIST_ITEM, children=[revealer])],
+                )
             return self._window_with_pages(
-                [
-                    FakeNode("Keyboard Layout", FakeAtspi.Role.LABEL),
-                    entry,
-                    FakeNode("", FakeAtspi.Role.LIST, children=rows),
-                ],
-                next_sensitive=(state["selected"] == "English (US)"),
-                on_next=lambda: state.__setitem__("page", "done"),
+                [FakeNode(header, FakeAtspi.Role.LABEL), entry, rows],
+                next_sensitive=next_always or state["checked"] is not None,
+                on_next=next_page,
             )
 
         class HostWatcher(io.StringIO):
-            def __init__(self):
-                super().__init__()
-                self._seen = 0
+            seen = 0
 
             def write(self, s):
                 n = super().write(s)
                 lines = self.getvalue().splitlines()
-                for line in lines[self._seen:]:
+                for line in lines[self.seen:]:
                     if not line.startswith("[gui-install] Requesting host sendkey: "):
                         continue
                     key = line.split(": ", 1)[1]
                     state["sendkeys"].append(key)
-                    if key == "tab" and state["focus"] == "entry":
-                        state["focus"] = "list"
-                    elif key == "down" and state["focus"] == "list":
-                        state["row"] = min(state["row"] + 1, len(layouts) - 1)
-                    elif key == "ret" and state["focus"] == "list":
-                        state["selected"] = layouts[state["row"]]
-                self._seen = len(lines)
+                    focus = state["focus"]
+                    if focus == "entry" and filter_works and key == "shift":
+                        state["filter"] = state["query"]
+                        state["expanded"] = bool(state["query"]) or not collapsed
+                    elif key == "tab" and focus == "entry":
+                        state["focus"] = ("row", 0)
+                    elif key == "tab" and focus == "back":
+                        state["focus"] = "entry"
+                    elif key == "down" and focus[0] == "row":
+                        state["focus"] = ("row", min(focus[1] + 1, len(shown()) - 1))
+                    elif key == "ret" and focus[0] in ("row", "radio"):
+                        state["checked"] = shown()[focus[1]]
+                self.seen = len(lines)
                 return n
 
-        buf = HostWatcher()
-        with contextlib.redirect_stdout(buf):
+        with contextlib.redirect_stdout(HostWatcher()):
             outcome = self.drv.drive_wizard(
                 get_window=make_page,
                 atspi=BrokenKeyAtspi,
@@ -991,12 +895,58 @@ printf '%s\\n' "$line" >> "{calls}"
                 password="tester",
                 expected_image="ghcr.io/tuna-os/ohio:stable",
                 poll_interval=0.0,
-                timeout=5.0,
-                stall_timeout=2.0,
-                welcome_settle=0.0,
+                timeout=15.0,
+                stall_timeout=stall_timeout,
+                welcome_settle=welcome_settle,
             )
         self.assertTrue(outcome["finished"])
-        self.assertEqual(state["sendkeys"], ["tab", "down", "down", "down", "ret"])
+        return state
+
+    def test_keyboard_page_toggles_focused_check_button_then_presses_next(self):
+        state = self._drive_radio_page(
+            "Keyboard Layout",
+            ["English (US)", "English (US, euro on 5)"],
+            grab_focus_works=True,
+        )
+        self.assertEqual(state["at_next"], "English (US)")
+        self.assertEqual(state["sendkeys"], ["shift", "ret"])
+        self.assertEqual(state["filter"], "English (US)")
+
+    def test_keyboard_page_walks_to_exact_title_when_grab_focus_fails(self):
+        # "Russian" and "English (US, euro on 5)" both contain "us"; the
+        # search drops the first once a key is released in the entry.
+        state = self._drive_radio_page(
+            "Keyboard Layout",
+            ["Russian", "English (US, euro on 5)", "English (US)"],
+            grab_focus_works=False,
+        )
+        self.assertEqual(state["at_next"], "English (US)")
+        self.assertEqual(state["sendkeys"], ["shift", "tab", "down", "ret"])
+
+    def test_keyboard_page_tabs_to_the_search_entry_when_grab_focus_fails(self):
+        state = self._drive_radio_page(
+            "Keyboard Layout",
+            ["Russian", "English (US)"],
+            grab_focus_works=False,
+            start_focus="back",
+        )
+        self.assertEqual(state["at_next"], "English (US)")
+        self.assertEqual(state["sendkeys"], ["tab", "shift", "tab", "ret"])
+
+    def test_keyboard_page_walks_a_long_unfiltered_list_within_the_stall_timeout(self):
+        # Walking keys must not wait welcome_settle each: the full layout list
+        # would outlast the stall timeout.
+        self.drv.WALK_KEY_INTERVAL = 0.0
+        state = self._drive_radio_page(
+            "Keyboard Layout",
+            [f"Layout {i}" for i in range(40)] + ["English (US)"],
+            grab_focus_works=False,
+            filter_works=False,
+            welcome_settle=0.2,
+            stall_timeout=4.0,
+        )
+        self.assertEqual(state["at_next"], "English (US)")
+        self.assertEqual(state["sendkeys"].count("down"), 40)
 
     def test_choice_page_never_sends_ret_when_exit_button_is_focused(self):
         state = {"exited": False, "sendkeys": []}
@@ -1013,7 +963,10 @@ printf '%s\\n' "$line" >> "{calls}"
                 states=("visible", "showing", "enabled", "sensitive", "focused"),
                 on_activate=lambda: state.__setitem__("exited", True),
             )
-            row = FakeNode("English (US)", FakeAtspi.Role.LIST_ITEM, on_activate=None)
+            radio = FakeNode(
+                "English (US)", FakeAtspi.Role.RADIO_BUTTON, focus_error=RuntimeError("atspi_error")
+            )
+            row = FakeNode("English (US)", FakeAtspi.Role.LIST_ITEM, children=[radio])
             return self._window_with_pages(
                 [
                     FakeNode("Keyboard Layout", FakeAtspi.Role.LABEL),
@@ -1059,53 +1012,29 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertNotIn("ret", state["sendkeys"])
         self.assertIn("tab", state["sendkeys"])
 
-    def test_timezone_page_selects_choice_when_next_starts_insensitive(self):
-        state = {"page": "timezone", "query": "", "selected": None}
-
-        def make_page():
-            if state["page"] == "done":
-                return self._window_with_pages(
-                    [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
-                )
-            tz_list = FakeNode(
-                "",
-                FakeAtspi.Role.LIST,
-                children=[
-                    FakeNode("UTC", FakeAtspi.Role.LIST_ITEM, on_activate=None),
-                ],
-                on_select_child=lambda _idx, child: state.__setitem__("selected", child.get_name()),
-            )
-            search_entry = FakeNode(
-                "",
-                FakeAtspi.Role.ENTRY,
-                editable=True,
-                text_value=state["query"],
-                on_text=lambda val: state.__setitem__("query", val),
-            )
-            return self._window_with_pages(
-                [
-                    FakeNode("Date & Time", FakeAtspi.Role.LABEL),
-                    FakeNode("Select your preferred timezone", FakeAtspi.Role.LABEL),
-                    search_entry,
-                    tz_list,
-                ],
-                next_sensitive=(state["selected"] == "UTC"),
-                on_next=lambda: state.__setitem__("page", "done"),
-            )
-
-        outcome = self.drv.drive_wizard(
-            get_window=make_page,
-            atspi=FakeAtspi,
-            fullname="Test",
-            username="tester",
-            password="tester",
-            expected_image="ghcr.io/tuna-os/ohio:stable",
-            poll_interval=0.0,
-            timeout=5.0,
-            welcome_settle=0.0,
+    def test_timezone_page_expands_the_country_and_checks_a_row_before_next(self):
+        state = self._drive_radio_page(
+            "Date & Time",
+            ["Newark", "New York"],
+            grab_focus_works=True,
+            next_always=True,
+            collapsed=True,
         )
-        self.assertTrue(outcome["finished"])
-        self.assertEqual(state["selected"], "UTC")
+        self.assertEqual(state["at_next"], "New York")
+        self.assertEqual(state["sendkeys"], ["shift", "ret"])
+
+    def test_timezone_page_keeps_the_image_zone_when_no_row_ever_shows(self):
+        # The installer allows Next with no row selected.
+        state = self._drive_radio_page(
+            "Date & Time",
+            ["New York"],
+            grab_focus_works=True,
+            next_always=True,
+            collapsed=True,
+            filter_works=False,
+        )
+        self.assertEqual(state["at_next"], None)
+        self.assertEqual(state["page"], "done")
 
     def test_is_showing_prunes_off_viewport_list_items_when_win_h_given(self):
         in_view = FakeNode(

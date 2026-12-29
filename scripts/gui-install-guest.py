@@ -603,15 +603,32 @@ CHOICE_PAGES = (
         "keyboard",
         ("keyboard layout", "search keyboard layouts"),
         "English (US)",
-        ("english (us)", "us"),
+        ("english (us)",),
     ),
     (
         "timezone",
         ("date & time", "search timezones"),
-        "UTC",
-        ("utc", "america/new_york", "new york", "london"),
+        "New York",
+        ("new york",),
     ),
 )
+
+# Pages whose rows are picked with a CheckButton. Their preferred tokens are
+# exact row titles.
+CHECK_ROW_STAGES = ("keyboard", "timezone")
+
+
+def find_radio(root, atspi, win_w: int, titles: tuple[str, ...]):
+    """The CheckButton of the row titled exactly like one of titles.
+
+    Rows scrolled out of the viewport count; filtered-out rows do not.
+    """
+    wanted = [t.lower() for t in titles]
+    found = {}
+    for node in iter_showing(root, atspi, win_w, require_showing=False):
+        if node.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
+            found.setdefault((node.get_name() or "").strip().lower(), node)
+    return next((found[t] for t in wanted if t in found), None)
 
 
 def _is_safe_to_activate_focused(
@@ -636,6 +653,36 @@ def _is_safe_to_activate_focused(
 
 
 MAX_LIST_DOWNS = 300
+# Pause after a key that only moves focus. At welcome_settle per key, a long
+# list would outlast the stall timeout.
+WALK_KEY_INTERVAL = 0.5
+MAX_ENTRY_TABS = 15
+MAX_TIMEZONE_SEARCHES = 3
+
+
+def _grab_focus(node) -> bool:
+    comp = node.get_component_iface()
+    try:
+        return comp is not None and bool(comp.grab_focus())
+    except Exception as exc:
+        print(f"[gui-install] Warning: Component.grab_focus failed: {exc}", flush=True)
+        return False
+
+
+def _holds_focus(node, atspi) -> bool:
+    """True when node or a descendant of it reports keyboard focus."""
+    focused_state = getattr(atspi.StateType, "FOCUSED", None)
+    if focused_state is None:
+        return False
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        if cur.get_state_set().contains(focused_state):
+            return True
+        stack.extend(cur.get_child_at_index(i) for i in range(cur.get_child_count()))
+    return False
 
 
 def _is_walkable_list_row(focused, atspi) -> bool:
@@ -684,6 +731,13 @@ def drive_wizard(
         "tabs": 0,
         "downs": 0,
         "last_try": None,
+        "activated": False,
+        "grabbed": False,
+        "wait": None,
+        "released": False,
+        "entry_grabbed": False,
+        "entry_tabs": 0,
+        "searches": 0,
     }
 
     def log_stage(stage: str) -> None:
@@ -714,8 +768,18 @@ def drive_wizard(
                     "tabs": 0,
                     "downs": 0,
                     "last_try": None,
+                    "activated": False,
+                    "grabbed": False,
+                    "wait": None,
+                    "released": False,
+                    "entry_grabbed": False,
+                    "entry_tabs": 0,
+                    "searches": 0,
                 }
             )
+        if stage in CHECK_ROW_STAGES:
+            handle_check_row_page(win, win_w, win_h, stage, search_query, preferred_tokens)
+            return
         btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
         now = time.monotonic()
         if btn_next is not None and not choice_state["initial_next_tried"]:
@@ -775,6 +839,110 @@ def drive_wizard(
                     choice_state["tries"] = 0
                     choice_state["tabs"] = 0
                 print("[gui-install] Requesting host sendkey: tab", flush=True)
+
+    def handle_check_row_page(
+        win,
+        win_w: int,
+        win_h: int,
+        stage: str,
+        search_query: str,
+        titles: tuple[str, ...],
+    ) -> None:
+        """Check the wanted row, confirm it is checked, then press Next.
+
+        GTK4 gives these rows and their CheckButtons no AT-SPI actions, and
+        selecting the list row does not toggle the button, so the toggle is a
+        real key on the focused row, sent by the host.
+
+        The installer filters its rows only when a key is released in the
+        search entry, so writing the text is followed by a host shift. The
+        timezone rows sit in collapsed country rows that only that filter
+        expands.
+        """
+        now = time.monotonic()
+        last_try = choice_state["last_try"]
+        wait = choice_state["wait"]
+        if last_try is not None and now - last_try < (welcome_settle if wait is None else wait):
+            return
+        choice_state["last_try"] = now
+        choice_state["wait"] = None
+
+        def send_walk_key(key: str) -> None:
+            choice_state["wait"] = min(welcome_settle, WALK_KEY_INTERVAL)
+            print(f"[gui-install] Requesting host sendkey: {key}", flush=True)
+
+        entry = find_search_entry(win, atspi, win_w, win_h=win_h)
+        if entry is not None and not choice_state["searched"]:
+            set_entry_text(entry, search_query)
+            choice_state["searched"] = True
+            choice_state["released"] = False
+            choice_state["entry_tabs"] = 0
+            choice_state["entry_grabbed"] = _grab_focus(entry)
+            return
+        if entry is not None and not choice_state["released"]:
+            if choice_state["entry_grabbed"] or _holds_focus(entry, atspi):
+                choice_state["released"] = True
+                print("[gui-install] Requesting host sendkey: shift", flush=True)
+                return
+            if choice_state["entry_tabs"] < MAX_ENTRY_TABS:
+                choice_state["entry_tabs"] += 1
+                send_walk_key("tab")
+                return
+            # Focus never reached the entry; look through the unfiltered rows.
+            choice_state["released"] = True
+        radio = find_radio(win, atspi, win_w, titles)
+        if radio is None:
+            choice_state["searches"] += 1
+            if stage == "timezone" and choice_state["searches"] >= MAX_TIMEZONE_SEARCHES:
+                # The installer allows Next with no zone; the image keeps its own.
+                btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
+                if btn_next is not None:
+                    print(
+                        f"[gui-install] Warning: no {titles[0]!r} row appeared; "
+                        "keeping the image's timezone",
+                        flush=True,
+                    )
+                    activate(btn_next)
+                    return
+            # Rows may still be loading; type the query again next time so
+            # the filter runs over them.
+            if entry is not None:
+                set_entry_text(entry, "")
+                choice_state["searched"] = False
+            return
+
+        if is_checked(radio, atspi):
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
+            if btn_next is not None:
+                activate(btn_next)
+            return
+
+        if _has_action(radio) and not choice_state["activated"]:
+            choice_state["activated"] = True
+            activate(radio)
+            return
+
+        focused = find_focused_node(win, atspi, win_w, win_h=win_h)
+        if (
+            focused is not None
+            and focused.get_role()
+            in (atspi.Role.LIST_ITEM, atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX)
+            and (focused.get_name() or "").strip().lower() in titles
+        ):
+            print("[gui-install] Requesting host sendkey: ret", flush=True)
+            return
+
+        if not choice_state["grabbed"]:
+            choice_state["grabbed"] = True
+            if _grab_focus(radio):
+                return
+
+        if _is_walkable_list_row(focused, atspi) and choice_state["downs"] < MAX_LIST_DOWNS:
+            choice_state["downs"] += 1
+            send_walk_key("down")
+        else:
+            choice_state["downs"] = 0
+            send_walk_key("tab")
 
     while time.monotonic() < deadline:
         win = get_window()
