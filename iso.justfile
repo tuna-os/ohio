@@ -465,7 +465,7 @@ luks-boot-qemu-installed target:
         -device virtio-vga \
         -audiodev none,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0 \
         -display none \
-        -daemonize
+        -daemonize ${OHIO_INSTALLED_QEMU_ARGS:-}
     echo "Installed QEMU started (monitor: {{luks-qemu-monitor-installed}})"
 
     for i in $(seq 1 15); do
@@ -526,6 +526,11 @@ plain-test-qemu target installer_channel="stable":
     just luks-qemu-ssh-port={{luks-qemu-ssh-port}} \
          luks-qemu-monitor-live="{{plain-qemu-monitor-live}}" \
          plain-install-qemu {{target}}
+    # The Initial Setup proof boots this install twice; -snapshot drops each
+    # boot's writes, so the second one still has no user.
+    if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
+        export OHIO_INSTALLED_QEMU_ARGS="-snapshot"
+    fi
     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
          luks-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
@@ -542,17 +547,42 @@ plain-test-qemu target installer_channel="stable":
     fi
     # INITIAL_SETUP_PROOF=1: the install has no user, so the unit from
     # scripts/initial-setup-proof-prepare.sh prints a serial marker once
-    # gnome-initial-setup runs under GDM.
+    # gnome-initial-setup runs under GDM. Then screenshot every page at
+    # 1280x800, at the default text size and, after a second boot, with Large
+    # Text (scripts/initial-setup-walk.sh).
     if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
         LOG="{{plain-qemu-serial-installed}}"
-        for _ in $(seq 1 120); do
-            sudo grep -qE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
-            sleep 5
+        OUT="${INITIAL_SETUP_PROOF_OUT:-output/initial-setup}"
+        failed=0
+        for size in default:1.0 large-text:1.25; do
+            name=${size%:*}
+            if [[ "$name" == large-text ]]; then
+                sudo cp "$LOG" "${LOG%.log}-default.log"
+                echo quit | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null
+                # QEMU under sudo left these root-owned in /tmp.
+                sudo rm -f "$LOG" "{{plain-qemu-monitor-installed}}"
+                OHIO_INSTALLED_QEMU_ARGS="-snapshot -smbios type=1,serial=ohio-large-text" \
+                    just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
+                         luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+                         luks-qemu-serial-installed="$LOG" \
+                         luks-boot-qemu-installed {{target}}
+                just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+                     plain-qemu-serial-installed="$LOG" \
+                     plain-wait-boot {{target}}
+            fi
+            for _ in $(seq 1 120); do
+                sudo grep -qE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
+                sleep 5
+            done
+            sudo grep -a -A20 -E 'OHIO_INITIAL_SETUP_(TEXT_SCALE|OK|FAIL)' "$LOG" || true
+            sudo grep -aq OHIO_INITIAL_SETUP_OK "$LOG"
+            if ! sudo grep -aq "OHIO_INITIAL_SETUP_TEXT_SCALE=${size#*:}" "$LOG"; then
+                echo "FAIL: $name: Initial Setup does not read text-scaling-factor ${size#*:}" >&2
+                failed=1
+            fi
+            ./scripts/initial-setup-walk.sh "{{plain-qemu-monitor-installed}}" "$OUT" "$name" || failed=1
         done
-        echo "screendump ${INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm}" \
-            | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
-        sudo grep -a -A20 -E 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" || true
-        sudo grep -aq OHIO_INITIAL_SETUP_OK "$LOG"
+        [[ "$failed" == 0 ]]
     fi
     # TUNA_SETUP_PROOF=1 (with DESKTOP_PROOF=1): the autologin user's first
     # login runs tuna-setup; scripts/tuna-setup-proof-prepare.sh prints the marker.
