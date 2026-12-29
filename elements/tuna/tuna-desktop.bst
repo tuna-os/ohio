@@ -3479,7 +3479,7 @@ depends:
 - freedesktop-sdk.bst:components/python3.bst
 # Extensions that declare dbus-talk (Valent, BudsLink) do not start without it.
 - freedesktop-sdk.bst:components/xdg-dbus-proxy.bst
-# tuna-read-aloud loads libspiel at run time.
+# tuna-read-aloud speaks through libspiel's spiel tool.
 - tuna/spiel/libspiel.bst
 
 environment:
