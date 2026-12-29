@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Tue, 29 Dec 2026 03:36:56 +0000
+Subject: [PATCH] matrix: Install a goa-account-matrix provider icon
+
+goamatrixprovider.c's get_provider_icon() already asks for
+"goa-account-matrix" first before falling back to
+"chat-message-new-symbolic". Install a scalable Matrix [m] icon under
+icons/hicolor/scalable/apps/goa-account-matrix.svg when the Matrix
+provider is enabled so Online Accounts shows a distinct Matrix icon.
+
+Upstream-Status: Inappropriate [Matrix provider is carried only here]
+Exit: drop it when tuna/3.58 has the icon and is exported again.
+---
+ data/icons/meson.build                     |  5 +++++
+ data/icons/scalable/goa-account-matrix.svg | 20 ++++++++++++++++++++
+ 2 files changed, 25 insertions(+)
+ create mode 100644 data/icons/scalable/goa-account-matrix.svg
+
+diff --git a/data/icons/meson.build b/data/icons/meson.build
+index b90e463..1575613 100644
+--- a/data/icons/meson.build
++++ b/data/icons/meson.build
+@@ -13,6 +13,11 @@ if enable_goabackend
+     'goa-account-ms365.svg',
+     'goa-account-owncloud.svg',
+   ]
++  if enable_matrix
++    icon_scalable_data += [
++      'goa-account-matrix.svg',
++    ]
++  endif
+   icon_symbolic_data += [
+     'goa-account-symbolic.svg',
+     'goa-account-exchange-symbolic.svg',
+diff --git a/data/icons/scalable/goa-account-matrix.svg b/data/icons/scalable/goa-account-matrix.svg
+new file mode 100644
+index 0000000..4efe5d9
+--- /dev/null
++++ b/data/icons/scalable/goa-account-matrix.svg
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="UTF-8" standalone="no"?>
++<svg
++   viewBox="0 0 128 128"
++   width="128"
++   height="128"
++   version="1.0"
++   xmlns="http://www.w3.org/2000/svg">
++  <rect
++     x="12"
++     y="12"
++     width="104"
++     height="104"
++     rx="16"
++     fill="#f6f5f4" />
++  <g fill="#000000">
++    <path d="M 45,36 H 35 V 92 H 45 V 87 H 40 V 41 H 45 Z" />
++    <path d="M 83,36 H 93 V 92 H 83 V 87 H 88 V 41 H 83 Z" />
++    <path d="M 47,78 V 51 H 52 V 54.5 C 53.8,51.8 56.5,50.5 59.5,50.5 C 62.5,50.5 64.5,51.8 65.8,54.2 C 67.6,51.7 70.2,50.5 73.2,50.5 C 77.8,50.5 81,53.8 81,59.5 V 78 H 76 V 60 C 76,56.5 74.2,54.8 71.5,54.8 C 68.8,54.8 66.5,56.8 66.5,60.5 V 78 H 61.5 V 60 C 61.5,56.5 59.7,54.8 57,54.8 C 54.3,54.8 52,56.8 52,60.5 V 78 Z" />
++  </g>
++</svg>
+-- 
+2.56.1
+

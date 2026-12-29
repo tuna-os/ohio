@@ -113,6 +113,31 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertIn("AutomaticLogin=${LIVE_USER}", body)
         self.assertIn("FallbackSession=tuna", body)
 
+    def test_live_user_skips_initial_setup_and_keyring_prompts(self):
+        # Issue #472: liveuser has no password and must not get GNOME Initial
+        # Setup's first-login pages or a keyring unlock prompt over the
+        # installer. Stamps and unit masks match elements/iso/installer.bst.
+        body = text(SRC / "configure-live.sh")
+        for stamp in (
+            "gnome-initial-setup-done",
+            "gnome-initial-setup-ai-assistant-done",
+            "gnome-initial-setup-online-accounts-done",
+        ):
+            self.assertIn(stamp, body)
+        self.assertRegex(body, r"\$\{?LIVE_HOME\}?/\.config/")
+        for unit in (
+            "oo7-daemon.service",
+            "oo7-portal.service",
+            "gnome-keyring-daemon.service",
+            "gnome-keyring-daemon.socket",
+            "dbus-org.freedesktop.secrets.service",
+        ):
+            self.assertIn(unit, body)
+        self.assertRegex(
+            body,
+            r"ln\s+-s[f]?\s+/dev/null\s+['\"]?\$\{?LIVE_HOME\}?/\.config/systemd/user/",
+        )
+
     def test_containerfile_wires_this_targets_dracut_modules(self):
         body = text(ROOT / "ohio/Containerfile")
         self.assertIn("ohio-isofile ohio-plymouth", body)

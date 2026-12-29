@@ -144,11 +144,26 @@ SystemAccount=false
 ASEOF
 chmod 0600 "/var/lib/AccountsService/users/${LIVE_USER}"
 
-# GNOME Initial Setup's per-user first-login run is not wanted in the live
-# session.
+# GNOME Initial Setup's per-user first-login run (including Ohio's AI
+# Assistant and Online Accounts pages) is not wanted in the live session.
 LIVE_HOME=$(getent passwd "$LIVE_USER" | cut -d: -f6)
 install -d -o "$LIVE_USER" -g "$LIVE_USER" "${LIVE_HOME}/.config"
-install -o "$LIVE_USER" -g "$LIVE_USER" -m 0644 /dev/null "${LIVE_HOME}/.config/gnome-initial-setup-done"
+for stamp in gnome-initial-setup-done \
+             gnome-initial-setup-ai-assistant-done \
+             gnome-initial-setup-online-accounts-done; do
+    install -o "$LIVE_USER" -g "$LIVE_USER" -m 0644 /dev/null "${LIVE_HOME}/.config/${stamp}"
+    printf 'yes\n' > "${LIVE_HOME}/.config/${stamp}"
+done
+
+# The live user has no password, so no Secret Service or keyring daemon may run
+# and prompt to unlock a keyring (matching elements/iso/installer.bst).
+install -d -o "$LIVE_USER" -g "$LIVE_USER" \
+    "${LIVE_HOME}/.config/systemd" "${LIVE_HOME}/.config/systemd/user"
+for unit in oo7-daemon.service oo7-portal.service gnome-keyring-daemon.service \
+            gnome-keyring-daemon.socket dbus-org.freedesktop.secrets.service; do
+    ln -sf /dev/null "${LIVE_HOME}/.config/systemd/user/${unit}"
+    chown -h "${LIVE_USER}:${LIVE_USER}" "${LIVE_HOME}/.config/systemd/user/${unit}"
+done
 
 # ── No lock screen, blanking or sleep in the live session ────────────────────
 # Ohio reads the `distro` system database (elements/bluefin/common.bst writes

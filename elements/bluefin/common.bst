@@ -208,6 +208,20 @@ config:
     fi
     install -Dm644 -t "%{install-root}${FIREFOX_SYSTEMCONFIG}/defaults/pref" \
       system_files/bluefin/usr/share/ublue-os/firefox-config/*.js
+    install -Dm644 /dev/null "%{install-root}${FIREFOX_SYSTEMCONFIG}/defaults/pref/99-ohio.js"
+    cat > "%{install-root}${FIREFOX_SYSTEMCONFIG}/defaults/pref/99-ohio.js" <<'EOF'
+    // Allow local OAuth callback pages (such as GNOME Online Accounts Matrix
+    // sign-in) to close their own browser tab after completing sign-in.
+    pref("dom.allow_scripts_to_close_windows", true);
+    EOF
+    install -Dm644 /dev/null "%{install-root}${FIREFOX_SYSTEMCONFIG}/policies/policies.json"
+    cat > "%{install-root}${FIREFOX_SYSTEMCONFIG}/policies/policies.json" <<'EOF'
+    {
+      "policies": {
+        "OfferToSaveLoginsDefault": false
+      }
+    }
+    EOF
     install -Dm644 /dev/null "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"
     printf 'L+ /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/%{arch}/stable - - - - %s\n' \
       "${FIREFOX_SYSTEMCONFIG}" > "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"

@@ -16,8 +16,10 @@
 #   (files under tuna/ only; not built or installed).
 # - 0005 makes the Matrix provider accept only https endpoints from a
 #   homeserver, or plain http on a loopback address the person typed.
-# - 0006 falls back to an icon that exists (chat-message-new-symbolic): no
-#   icon theme has goa-account-matrix or goa-account.
+# - 0006 falls back to an icon that exists (chat-message-new-symbolic) when
+#   the icon theme has neither goa-account-matrix nor goa-account; 0029 now
+#   installs goa-account-matrix, so chat-message-new-symbolic is only the
+#   fallback for builds without 0029.
 # - 0007 refuses a whoami answer without a user id.
 # - 0008 fixes 0007's test, which had no main loop for its fake server.
 # - 0009 refreshes a short-lived token near its end rather than on every
@@ -118,6 +120,16 @@
 #   a mail switch. All of it is off in the image with 0023: no meson option,
 #   no interface. It needs 0014 and 0023. Ohio's own until it lands in the
 #   fork, as 0010.
+# - 0027 maps G_RESOLVER_ERROR_NOT_FOUND during Matrix discovery to
+#   "Couldn't find that server" while keeping other G_RESOLVER_ERROR codes
+#   (#461). Ohio's own until it lands in the fork, as 0010.
+# - 0028 adds window.close() to the Matrix/OAuth loopback success page so
+#   browsers with self-close enabled do not leave a callback tab behind
+#   (#461). Ohio's own until it lands in the fork, as 0010.
+# - 0029 installs goa-account-matrix.svg into hicolor/scalable/apps when
+#   Matrix is enabled so get_provider_icon() resolves it instead of falling
+#   back to chat-message-new-symbolic (#461). Ohio's own until it lands in
+#   the fork, as 0010.
 #
 # 0005 and 0007 were Ohio's own 0004 and 0005 (#89, #93, for #81), now in
 # the fork. 0006, 0008 and 0009 came out of the Matrix account journey in
