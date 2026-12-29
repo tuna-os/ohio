@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1123,15 +1124,34 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn(in_view, shown)
         self.assertNotIn(off_view, shown)
 
-    def test_workflow_gates_stable_promotion_on_gui_plain_install(self):
+    def test_gui_install_is_a_dispatch_only_advisory_proof(self):
         plain_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
-        self.assertIn("GUI_INSTALL=1", plain_yml)
-        self.assertIn("scripts/gui-install-guest.py", plain_yml)
-        self.assertIn("output/gui-installer-atspi.log", plain_yml)
+        jobs = plain_yml.split("\njobs:\n", 1)[1]
+        blocks = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", "\n" + jobs)
+        by_name = {b.strip().split(":", 1)[0]: b for b in blocks if b.strip()}
+
+        proof = by_name["gui-install-proof"]
+        self.assertIn("GUI_INSTALL=1", proof)
+        self.assertIn("name: GUI install proof", proof)
+        self.assertIn(
+            "if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof",
+            proof,
+        )
+        self.assertIn("continue-on-error: true", proof)
+        self.assertIn("name: gui-install-proof-stable", proof)
+        self.assertIn("output/gui-installer-debug.log", proof)
+        self.assertIn("output/gui-installer-atspi.log", proof)
+        self.assertIn("gui_install_proof:", plain_yml.split("\njobs:\n", 1)[0])
+
+        # The required gate still calls fisherman directly.
+        self.assertNotIn("GUI_INSTALL", by_name["plain-e2e"])
+        self.assertEqual(plain_yml.count("GUI_INSTALL=1"), 1)
 
         promote_yml = (WORKFLOWS / "promote-stable.yml").read_text(encoding="utf-8")
         self.assertIn("uses: ./.github/workflows/test-plain-install.yml", promote_yml)
         self.assertIn("needs: [candidate, iso, iso-nvidia, plain, plain-nvidia, luks, luks-nvidia]", promote_yml)
+        self.assertNotIn("gui-install-proof", promote_yml)
+        self.assertNotIn("gui_install_proof", promote_yml)
 
         plain_sh = (ROOT / "scripts" / "plain-install-qemu.sh").read_text(encoding="utf-8")
         self.assertIn("GUI_INSTALL", plain_sh)

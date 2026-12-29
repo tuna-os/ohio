@@ -66,6 +66,10 @@ on:
         description: 'Also run the advisory GNOME Initial Setup boot proof'
         type: boolean
         default: false
+      gui_install_proof:
+        description: 'Also run the advisory GUI install proof (drives the installer over AT-SPI)'
+        type: boolean
+        default: false
       tuna_setup_proof:
         description: 'Also run the advisory Tuna Setup first-login proof'
         type: boolean
@@ -206,10 +210,7 @@ jobs:
           START=$(date +%s)
           # DESKTOP_PROOF: log in to the installed Tuna desktop and require a
           # terminal running fastfetch, read back by OCR (after projectbluefin/utah).
-          # GUI_INSTALL: drive the autostarted org.bootcinstaller.Installer GUI
-          # rather than calling fisherman directly (promoted by promote-stable.yml).
           DESKTOP_PROOF=1 DESKTOP_PROOF_OUT=output/desktop-fastfetch.png \
-            GUI_INSTALL=1 GUI_INSTALLER_LOG=output/gui-installer-debug.log \
             just output_dir=output plain-test-qemu "$TARGET" ${{ matrix.installer_channel }}
           echo "duration=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
         continue-on-error: true
@@ -325,8 +326,6 @@ jobs:
             output/desktop-fastfetch.png
             output/branding-proof.log
             output/desktop-session-state.log
-            output/gui-installer-debug.log
-            output/gui-installer-atspi.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -640,6 +639,84 @@ jobs:
         with:
           name: initial-setup-proof-serial-logs
           path: |
+            /tmp/ohio-qemu-plain-live-serial.log
+            /tmp/ohio-qemu-plain-installed-serial.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  gui-install-proof:
+    # Advisory until it has passed once: continue-on-error, and nothing in
+    # promote-stable.yml depends on it (a workflow_call never runs it).
+    if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof
+    name: GUI install proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Select candidate payload
+        if: inputs.payload_ref != ''
+        env:
+          PAYLOAD_REF: ${{ inputs.payload_ref }}
+        run: printf '%s\n' "$PAYLOAD_REF" > ohio/payload_ref
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
+        with:
+          tool-cache: true
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - name: Expose just to sudo/root
+        run: sudo ln -sf "$(command -v just)" /usr/local/bin/just
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            podman skopeo mtools xorriso squashfs-tools \
+            qemu-system-x86 qemu-utils ovmf socat sshpass imagemagick jq tesseract-ocr -qq
+
+      - name: Log in to GHCR
+        run: |
+          echo "$GITHUB_TOKEN" | \
+            sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build debug ISO
+        run: |
+          sudo mkdir -p /var/iso-build
+          mkdir -p output
+          sudo "$(command -v just)" debug=1 installer_channel=stable \
+            output_dir=/var/iso-build iso-sd-boot "$TARGET"
+          sudo cp "/var/iso-build/${TARGET}-live.iso" "/var/iso-build/${TARGET}-payload-ref" output/
+          sudo chown -R "$USER:$(id -gn)" output/
+          sudo rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/just"
+
+      - name: Install through the installer GUI
+        # GUI_INSTALL: drive the autostarted org.bootcinstaller.Installer GUI
+        # over AT-SPI rather than calling fisherman directly.
+        run: |
+          GUI_INSTALL=1 GUI_INSTALLER_LOG=output/gui-installer-debug.log \
+            just output_dir=output plain-test-qemu "$TARGET" stable
+
+      - name: Make logs readable
+        if: always()
+        run: sudo chmod a+r /tmp/ohio-qemu-plain-*.log 2>/dev/null || true
+
+      - name: Upload GUI install logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gui-install-proof-stable
+          path: |
+            output/gui-installer-debug.log
+            output/gui-installer-atspi.log
             /tmp/ohio-qemu-plain-live-serial.log
             /tmp/ohio-qemu-plain-installed-serial.log
           if-no-files-found: ignore
