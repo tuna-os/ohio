@@ -256,10 +256,26 @@ class InitialSetupAiAssistantTests(unittest.TestCase):
         self.assertRegex(patch, r"\nUpstream-Status: Pending\b")
         self.assertRegex(patch, r"\nExit: .+")
         self.assertIn("a/gnome-initial-setup/pages/timezone/gis-timezone-page.c", patch)
-        self.assertIn("+  gis_page_set_complete (GIS_PAGE (page), TRUE);", patch)
-        self.assertIn("+  page->is_complete = TRUE;", patch)
-        self.assertNotIn("+  queue_set_timezone", patch)
-        self.assertNotIn("DEFAULT_TZ", patch)
+        self.assertEqual(
+            patch.count("-  gis_page_set_complete (GIS_PAGE (page), (location != NULL));"),
+            2,
+        )
+        self.assertIn("-  page->is_complete = (location != NULL);", patch)
+        self.assertEqual(
+            patch.count("+  gis_page_set_complete (GIS_PAGE (page), TRUE);"),
+            2,
+        )
+        self.assertEqual(patch.count("+  page->is_complete = TRUE;"), 2)
+        self.assertIn(
+            "-  update_timezone (page, location);\n"
+            "-  queue_set_timezone (page, location->zone);\n"
+            "+  if (location != NULL)\n"
+            "+    {\n"
+            "+      update_timezone (page, location);\n"
+            "+      queue_set_timezone (page, location->zone);\n"
+            "+    }",
+            patch,
+        )
         element = self.ELEMENT.read_text()
         self.assertRegex(element, r"(?m)^# - 0003\b")
 
