@@ -1,9 +1,11 @@
 name: Aurora image (Apple Silicon)
 
 # Builds the whole aarch64 image with -o aurora true and checks what is in it.
-# It publishes no image and signs nothing: the only registry writes are
-# BuildStream artifacts, to bst-cache-ohio-aarch64-aurora, which no other
-# build reads. There is no id-token permission and no secret but GITHUB_TOKEN.
+# A pull request run publishes no image. A manual run also publishes the
+# unsigned ghcr.io/<owner>/ohio:aurora-experimental, for testing on a Mac.
+# Nothing is signed. The other registry writes are BuildStream artifacts, to
+# bst-cache-ohio-aarch64-aurora, which no other build reads. There is no
+# id-token permission and no secret but GITHUB_TOKEN.
 #
 # A cold build does not fit in one job. When it stops at the time budget,
 # re-run the failed job: it pulls what the earlier run saved.
@@ -30,11 +32,11 @@ jobs:
     name: Build and check the image
     # A fork's token cannot save the cache, so its build could never finish.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 355
     permissions:
       contents: read
-      packages: write # the BuildStream artifact cache only
+      packages: write # the BuildStream artifact cache, and the experimental tag
     env:
       BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf -o arch aarch64 -o aurora true
       BST_CI_COMMIT: 9388452a98b9108af98c2d4bba03e89024ae866e
@@ -111,3 +113,23 @@ jobs:
           sudo chmod -R a+rX .aurora-image
           df -h /
           python3 -I scripts/check-aurora-image.py .aurora-image
+
+      - name: Publish the experimental image
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_REF: ghcr.io/${{ github.repository_owner }}/ohio:aurora-experimental
+          BUILD_IMAGE_NAME: ohio
+          OCI_IMAGE_REVISION: ${{ github.sha }}
+          OCI_IMAGE_VERSION: aurora-experimental
+        run: |
+          set -euo pipefail
+          sudo rm -rf .aurora-image
+          EXPORT_DROP_BST_CACHE=1 just export default
+          sudo podman image prune -f >/dev/null || true
+          just chunkify localhost/ohio:latest
+          just lint
+          echo "$GH_TOKEN" | sudo podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          sudo podman tag localhost/ohio:latest "$IMAGE_REF"
+          sudo podman push --compression-format=zstd "$IMAGE_REF"
+          echo "- \`$IMAGE_REF\` (unsigned, experimental)" >> "$GITHUB_STEP_SUMMARY"

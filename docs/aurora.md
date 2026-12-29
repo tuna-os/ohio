@@ -2,8 +2,9 @@
 
 `-o arch aarch64 -o aurora true` builds Ohio for Apple Silicon Macs with the
 [Aurora Silicon](https://github.com/aurora-silicon) stack. The option defaults
-to off, and other builds have the same element keys as without it. No workflow
-publishes an Aurora image.
+to off, and other builds have the same element keys as without it. A manual run
+of the `Aurora image` workflow publishes the unsigned, untested
+`ghcr.io/tuna-os/ohio:aurora-experimental`. No stream or release has it.
 
 ```sh
 BST_FLAGS="-o arch aarch64 -o aurora true" just bst build oci/bluefin.bst
