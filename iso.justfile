@@ -511,6 +511,8 @@ plain-qemu-monitor-live := "/tmp/ohio-qemu-plain-live.sock"
 plain-qemu-monitor-installed := "/tmp/ohio-qemu-plain-installed.sock"
 plain-qemu-serial-live := "/tmp/ohio-qemu-plain-live-serial.log"
 plain-qemu-serial-installed := "/tmp/ohio-qemu-plain-installed-serial.log"
+# The last frame luks-unlock.py's wait-live saw, root-owned.
+initial-setup-snap := "/tmp/luks-live-boot-snap.ppm"
 
 # Run the full plain install end-to-end test in QEMU (CI entry point).
 # Builds nothing — expects the ISO to already exist in {{output_dir}}.
@@ -530,8 +532,29 @@ plain-test-qemu target installer_channel="stable":
     # boot's writes, so the second one still has no user.
     if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
         export OHIO_INSTALLED_QEMU_ARGS="-snapshot"
-        # A failed proof shows how far the installed boot got.
-        trap '[[ $? == 0 ]] || sudo tail -n 60 "{{plain-qemu-serial-installed}}" >&2 || true' EXIT
+        # The live boot left its own frame there.
+        sudo rm -f "{{initial-setup-snap}}"
+        # The guest dumps its journal some time after GDM starts; do not
+        # collect the serial log before that.
+        wait_diag() {
+            sudo test -s "{{plain-qemu-serial-installed}}" || return 0
+            for _ in $(seq 1 36); do
+                sudo grep -aq OHIO_INITIAL_SETUP_DIAG_END "{{plain-qemu-serial-installed}}" && return 0
+                sleep 5
+            done
+            echo "no journal dump on the serial log" >&2
+        }
+        # A failed proof keeps the last frame and shows how far the boot got.
+        proof_failed() {
+            out="${INITIAL_SETUP_PROOF_OUT:-output/initial-setup}"
+            if sudo test -f "{{initial-setup-snap}}"; then
+                mkdir -p "$out"
+                sudo cat "{{initial-setup-snap}}" | convert ppm:- "$out/last-screendump.png" || true
+            fi
+            wait_diag
+            sudo tail -n 60 "{{plain-qemu-serial-installed}}" >&2 || true
+        }
+        trap '[[ $? == 0 ]] || proof_failed' EXIT
     fi
     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
@@ -559,6 +582,8 @@ plain-test-qemu target installer_channel="stable":
         for size in default:1.0 large-text:1.25; do
             name=${size%:*}
             if [[ "$name" == large-text ]]; then
+                # This boot's dump is lost once it quits.
+                [[ "$failed" == 0 ]] || wait_diag
                 sudo cp "$LOG" "${LOG%.log}-default.log"
                 echo quit | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null
                 # QEMU under sudo left these root-owned in /tmp.
