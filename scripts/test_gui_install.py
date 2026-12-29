@@ -1124,24 +1124,43 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn(in_view, shown)
         self.assertNotIn(off_view, shown)
 
-    def test_gui_install_is_a_dispatch_only_advisory_proof(self):
+    def test_gui_install_is_a_dispatch_only_proof(self):
         plain_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
-        jobs = plain_yml.split("\njobs:\n", 1)[1]
+        header, jobs = plain_yml.split("\njobs:\n", 1)
         blocks = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", "\n" + jobs)
         by_name = {b.strip().split(":", 1)[0]: b for b in blocks if b.strip()}
 
+        concurrency_match = re.search(
+            r"^concurrency:\n((?:  .*\n)+)", header, re.MULTILINE
+        )
+        self.assertIsNotNone(concurrency_match)
+        group_match = re.search(
+            r"^\s+group:\s*(.+)$", concurrency_match.group(1), re.MULTILINE
+        )
+        self.assertIsNotNone(group_match)
+        group_expr = group_match.group(1).strip()
+        self.assertIn("${{ github.event_name }}", group_expr)
+        self.assertIn("${{ inputs.gui_install_proof }}", group_expr)
+        self.assertEqual(
+            group_expr,
+            "plain-e2e-${{ github.ref }}-${{ inputs.payload_ref }}-${{ github.event_name }}-${{ inputs.gui_install_proof }}",
+        )
+
         proof = by_name["gui-install-proof"]
+        proof_non_comment = "\n".join(
+            line for line in proof.splitlines() if not line.lstrip().startswith("#")
+        )
         self.assertIn("GUI_INSTALL=1", proof)
         self.assertIn("name: GUI install proof", proof)
         self.assertIn(
             "if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof",
             proof,
         )
-        self.assertIn("continue-on-error: true", proof)
+        self.assertNotIn("continue-on-error", proof_non_comment)
         self.assertIn("name: gui-install-proof-stable", proof)
         self.assertIn("output/gui-installer-debug.log", proof)
         self.assertIn("output/gui-installer-atspi.log", proof)
-        self.assertIn("gui_install_proof:", plain_yml.split("\njobs:\n", 1)[0])
+        self.assertIn("gui_install_proof:", header)
 
         # The required gate still calls fisherman directly.
         self.assertNotIn("GUI_INSTALL", by_name["plain-e2e"])
