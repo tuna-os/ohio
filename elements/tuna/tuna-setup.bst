@@ -15,7 +15,7 @@ sources:
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   track: main
-  ref: 09714f70cd65f4af5c149e55bc551b731f9e6a73
+  ref: 213e2bdb28814274cfd9bb30810d028bba89e04b
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: .deps/rune
@@ -446,7 +446,6 @@ config:
     for patch in patches/rune-*.patch; do
       patch -d .deps/rune -p1 < "$patch"
     done
-    sed -i 's/^\[workspace\]$/[workspace]\nexclude = [".deps"]/' Cargo.toml
     cat >> Cargo.toml <<'PATCH'
 
     [patch."https://github.com/anomalyco/rune"]
