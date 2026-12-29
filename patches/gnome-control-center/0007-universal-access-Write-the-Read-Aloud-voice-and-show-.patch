@@ -86,8 +86,8 @@ index 80f787e..b414e8c 100644
 +#define TUNA_SPEECH_SCHEMA "org.tuna.speech"
 +#define TUNA_KEYBINDINGS_SCHEMA "org.tuna.shell.keybindings"
 +#define TUNA_SPEAK_SELECTION_KEY "speak-selection"
-+#define TUNA_MIN_RATE 0.5
-+#define TUNA_MAX_RATE 3.0
++#define TUNA_MIN_RATE 0.1
++#define TUNA_MAX_RATE 10.0
 +#define TUNA_MIN_PITCH 0.5
 +#define TUNA_MAX_PITCH 2.0
  #define SPEED_NORMAL 50
