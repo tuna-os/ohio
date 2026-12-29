@@ -64,5 +64,50 @@ class TunaUpdate(unittest.TestCase):
         self.assertNotEqual(self.run_script("allowed", STUB_SYSTEMCTL_RC="1")[0], 0)
 
 
+class Enablement(unittest.TestCase):
+    """A timer nothing wants never runs: the user one has no [Install]."""
+
+    def test_both_timers_are_switched_on_by_the_image(self):
+        element = (ROOT / "elements/tuna/updates.bst").read_text()
+        self.assertIn("ln -s ../tuna-update-flatpak.timer", element)
+        self.assertIn("enable tuna-update.timer", element)
+
+
+def proof_section(start, end):
+    text = (ROOT / "scripts/system-proof.sh").read_text()
+    return text[text.index(start):text.index(end)]
+
+
+class SystemProof(unittest.TestCase):
+    """The new sections of scripts/system-proof.sh, with stubbed commands."""
+
+    def run_section(self, section, **stubs):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in stubs.items():
+                path = Path(tmp) / name.replace("_", "-")
+                path.write_text("#!/bin/bash\n" + body + "\n")
+                path.chmod(0o755)
+            script = ("fails=0; shell=runa-tuna\n"
+                      'ok() { echo "ok: $*"; }\n'
+                      'fail() { echo "FAIL: $*"; fails=$((fails+1)); }\n'
+                      + section + 'echo "fails=$fails"\n')
+            return subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                env={"PATH": f"{tmp}:{os.environ['PATH']}"}).stdout
+
+    def known(self, runa_tuna):
+        section = proof_section('echo "Known issues"', 'echo "${fails} failure(s)"')
+        return self.run_section(section, runa_tuna=runa_tuna)
+
+    def test_a_second_shell_is_reported_without_failing(self):
+        out = self.known("echo 'runa-tuna: dock shown'")
+        self.assertIn("KNOWN: runa-tuna --version starts a second shell", out)
+        self.assertIn("fails=0", out)
+
+    def test_a_fixed_version_flag_is_noticed(self):
+        self.assertIn("FIXED: runa-tuna --version",
+                      self.known("echo 'runa-tuna 0.1.0'"))
+
+
 if __name__ == "__main__":
     unittest.main()

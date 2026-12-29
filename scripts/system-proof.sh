@@ -33,7 +33,9 @@
 #     hook and unit instead. That proves the move and the single greeting
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
-#   - gvfs ships the OneDrive backend (.mount file and its daemon).
+#   - gvfs ships the OneDrive backend (.mount file and its daemon);
+#   - automatic updates run from tuna-update's timers, and uupd's is off.
+# Known issues (KNOWN lines) are reported without failing.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -770,6 +772,54 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "-c", "exec bash -xil 2>\"
         systemctl --user daemon-reload
     fi
 fi
+echo "Automatic updates"
+# elements/tuna/updates.bst, in place of uupd.
+if [ -f /usr/lib/systemd/system/tuna-update.timer ]; then
+    state="$(systemctl is-enabled tuna-update.timer 2>/dev/null)/$(systemctl is-active tuna-update.timer 2>/dev/null)"
+    if [ "$state" = enabled/active ]; then ok "tuna-update.timer is enabled and waiting"; else fail "tuna-update.timer is $state"; fi
+    if systemctl --user is-active --quiet tuna-update-flatpak.timer; then
+        ok "the user's Flatpak update timer is waiting"
+    else
+        fail "tuna-update-flatpak.timer is not active in the user session"
+    fi
+    for unit in uupd.timer bootc-fetch-apply-updates.timer; do
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then fail "$unit is still enabled"; else ok "$unit is not enabled"; fi
+    done
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates tuna-update"
+else
+    fail "tuna-update.timer is not installed"
+fi
+
+# Bugs found on real hardware whose fix is not in the image yet. They are
+# reported, not failed; once one passes, turn it into ok/fail.
+echo "Known issues"
+known() { echo "  KNOWN: $*"; }
+fixed() { echo "  FIXED: $* (make this a failing check)"; }
+# The shells count a system image update only where /run/ostree-booted exists,
+# and composefs has none.
+if [ -e /run/ostree-booted ]; then
+    fixed "the update indicator looks at the system image"
+else
+    known "the update indicator never shows a system image update on composefs"
+fi
+# Read Aloud's voice is set on GNOME Settings' Speech page only, which the
+# default session does not show.
+if grep -qa 'org\.tuna\.speech' /usr/bin/tuna-settings 2>/dev/null; then
+    fixed "Tuna Settings has the Read Aloud settings"
+else
+    known "Tuna Settings has no Read Aloud voice settings"
+fi
+# Last, because an unfixed runa-tuna starts a second shell here, and the running
+# one is restarted about a minute later.
+if [ "$shell" = runa-tuna ]; then
+    version=$(timeout 10 runa-tuna --version 2>/dev/null)
+    case "$version" in
+        "runa-tuna "[0-9]*) fixed "runa-tuna --version prints a version" ;;
+        *) known "runa-tuna --version starts a second shell" ;;
+    esac
+fi
+
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
 GUEST
