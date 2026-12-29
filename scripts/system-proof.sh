@@ -618,10 +618,10 @@ fi
 echo "Known issues"
 known() { echo "  KNOWN: $*"; }
 fixed() { echo "  FIXED: $* (make this a failing check)"; }
-# The shells count a system image update only where /run/ostree-booted exists,
-# and composefs has none.
-if [ -e /run/ostree-booted ]; then
-    fixed "the update indicator looks at the system image"
+# composefs has no /run/ostree-booted, so the shell has to read the status
+# tuna-update publishes (tuna-os/tuna-desktop#3713).
+if grep -qa 'tuna-update/bootc-status\.json' /usr/bin/runa-tuna 2>/dev/null; then
+    fixed "the update indicator reads the published image status"
 else
     known "the update indicator never shows a system image update on composefs"
 fi

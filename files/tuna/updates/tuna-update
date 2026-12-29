@@ -26,6 +26,17 @@ flatpaks() {
         echo "tuna-update: could not remove unused runtimes" >&2
 }
 
+# `bootc status` needs root, so what it says is left where the shell's update
+# indicator can read it (tuna-os/tuna-desktop#3713).
+publish() {
+    local dir="${TUNA_UPDATE_RUN:-/run/tuna-update}"
+    install -d -m 0755 "$dir" &&
+        bootc status --json >"$dir/bootc-status.tmp" &&
+        chmod 0644 "$dir/bootc-status.tmp" &&
+        mv "$dir/bootc-status.tmp" "$dir/bootc-status.json" ||
+        echo "tuna-update: could not publish the image status" >&2
+}
+
 # Stages only: never --apply, so nothing reboots. The staged image is used at
 # the next shutdown or restart.
 image() {
@@ -47,6 +58,7 @@ case "${1:-}" in
 system)
     rc=0
     image || rc=$?
+    publish
     flatpaks --system
     exit "$rc"
     ;;

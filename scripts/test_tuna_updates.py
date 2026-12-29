@@ -30,7 +30,10 @@ class TunaUpdate(unittest.TestCase):
             calls.touch()
             done = subprocess.run(
                 ["bash", str(SCRIPT), action], capture_output=True, text=True,
-                env={"PATH": f"{tmp}:{os.environ['PATH']}", "CALLS": str(calls), **env})
+                env={"PATH": f"{tmp}:{os.environ['PATH']}", "CALLS": str(calls),
+                     "TUNA_UPDATE_RUN": f"{tmp}/run", **env})
+            published = Path(tmp) / "run/bootc-status.json"
+            self.published = published.read_text() if published.exists() else None
             return done.returncode, calls.read_text().splitlines()
 
     def test_system_stages_and_never_reboots(self):
@@ -39,6 +42,12 @@ class TunaUpdate(unittest.TestCase):
         self.assertIn("bootc upgrade --quiet", calls)
         self.assertIn("flatpak update --system -y --noninteractive", calls)
         self.assertFalse([c for c in calls if "apply" in c or "reboot" in c])
+
+    def test_the_image_status_is_published_for_the_shell(self):
+        self.run_script("system", STUB_BOOTC_OUT='{"status":{}}')
+        self.assertEqual(self.published, '{"status":{}}\n')
+        self.run_script("user")
+        self.assertIsNone(self.published)
 
     def test_already_up_to_date_is_success(self):
         rc, _ = self.run_script("system", STUB_BOOTC_RC="1", STUB_BOOTC_ERR=SAME_DIGEST)
