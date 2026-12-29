@@ -21,6 +21,11 @@
 #   and not sent upstream (#469); drop it if GNOME fixes this itself and
 #   gnome-build-meta ships that release.
 #
+# - 0004 shows a banner while GNetworkMonitor reports no network, naming
+#   what will not work until then; every page can still be completed
+#   (#511). Pending upstream; drop it once a GNOME release says the same
+#   and gnome-build-meta ships it.
+#
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Initial Setup to a new release, rebase the patches
 # onto it. The build tools are freedesktop-sdk's meson stack in place of
