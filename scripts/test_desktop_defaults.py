@@ -1315,5 +1315,46 @@ class SpeechDefaultsTests(unittest.TestCase):
         self.assertIn("synthesizer='org.espeak.Speech.Provider'", element)
 
 
+class CommonLeftoversTests(unittest.TestCase):
+    """Ohio drops Bluefin's uwelcome links and uninstalled goose-desktop shortcuts (#462)."""
+
+    COMMON = ROOT / "elements/bluefin/common.bst"
+    UWELCOME_PATCH = ROOT / "patches/common/0013-uwelcome-ohio-links.patch"
+    KEYBINDINGS_PATCH = ROOT / "patches/common/0014-keybindings-drop-goose-desktop.patch"
+
+    def test_uwelcome_links_point_to_ohio_and_tunaos(self) -> None:
+        self.assertIn("path: patches/common/0013-uwelcome-ohio-links.patch", self.COMMON.read_text())
+        patch = self.UWELCOME_PATCH.read_text()
+        self.assertRegex(patch, r"^Upstream-Status:\s*(Submitted|Pending|Inappropriate|Accepted|Backport|Not-applicable)")
+        self.assertIn("--- a/system_files/shared/etc/uwelcome/config.toml", patch)
+        self.assertIn('-url = "https://issues.projectbluefin.io/"', patch)
+        self.assertIn('-url = "https://docs.projectbluefin.io/"', patch)
+        self.assertIn('+url = "https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"', patch)
+        self.assertIn('+url = "https://docs.tunaos.org/"', patch)
+
+    def test_goose_desktop_keybindings_are_dropped(self) -> None:
+        self.assertIn("path: patches/common/0014-keybindings-drop-goose-desktop.patch", self.COMMON.read_text())
+        patch = self.KEYBINDINGS_PATCH.read_text()
+        self.assertRegex(patch, r"^Upstream-Status:\s*(Submitted|Pending|Inappropriate|Accepted|Backport|Not-applicable)")
+        self.assertIn("--- a/system_files/bluefin/etc/dconf/db/distro.d/02-bluefin-keybindings", patch)
+        self.assertIn("-[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3]", patch)
+        self.assertIn("-binding='<Control><Alt>BackSpace'", patch)
+        self.assertIn("-[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom5]", patch)
+        self.assertIn("-binding='<Super><Shift>Return'", patch)
+        self.assertEqual(patch.count("-command='/home/linuxbrew/.linuxbrew/bin/goose-desktop'"), 2)
+        self.assertIn(
+            "--- a/system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override",
+            patch,
+        )
+        added = "\n".join(line for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        self.assertNotIn("goose-desktop", added)
+        self.assertNotIn("custom3", added)
+        self.assertNotIn("custom5", added)
+        for kept in ("custom0/", "custom1/", "custom2/", "custom4/"):
+            self.assertIn(kept, added)
+        self.assertNotIn("goose-desktop", (ROOT / "files/dconf/06-dakota-keybindings").read_text())
+        self.assertIn("open-agent=['<Shift><Control><Super>a']", (ROOT / "files/dconf/15-tuna-agents").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
