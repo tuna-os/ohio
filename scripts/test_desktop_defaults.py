@@ -249,6 +249,20 @@ class InitialSetupAiAssistantTests(unittest.TestCase):
         self.assertIn("+ConditionPathExists=|!%E/gnome-initial-setup-online-accounts-done", text)
         self.assertNotIn("goa_", text.split("Add an Online Accounts page")[1])
 
+    def test_timezone_page_is_complete_without_a_selected_location(self) -> None:
+        patches = sorted(self.PATCHES.glob("0003-*.patch"))
+        self.assertEqual(len(patches), 1, patches)
+        patch = patches[0].read_text()
+        self.assertRegex(patch, r"\nUpstream-Status: Pending\b")
+        self.assertRegex(patch, r"\nExit: .+")
+        self.assertIn("a/gnome-initial-setup/pages/timezone/gis-timezone-page.c", patch)
+        self.assertIn("+  gis_page_set_complete (GIS_PAGE (page), TRUE);", patch)
+        self.assertIn("+  page->is_complete = TRUE;", patch)
+        self.assertNotIn("+  queue_set_timezone", patch)
+        self.assertNotIn("DEFAULT_TZ", patch)
+        element = self.ELEMENT.read_text()
+        self.assertRegex(element, r"(?m)^# - 0003\b")
+
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
 class OfficeSuitePreinstallTests(unittest.TestCase):
