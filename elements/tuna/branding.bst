@@ -83,7 +83,10 @@ config:
   - |
     # os-release's LOGO is the project id, as on TunaOS; Ohio's mark and
     # lettermarks under that icon name (GNOME Settings' About tries
-    # LOGO-text-dark, LOGO-text, LOGO-dark, then LOGO).
+    # LOGO-text-dark, LOGO-text, LOGO-dark, then LOGO). Initial Setup and the
+    # welcome look LOGO up in the icon theme, which wins over pixmaps, so the
+    # mark also replaces the rendered TunaOS fish there.
+    install -Dm644 ohio.svg "%{install-root}%{datadir}/icons/hicolor/scalable/apps/tunaos.svg"
     pixmaps="%{install-root}%{datadir}/pixmaps"
     install -Dm644 ohio.svg "$pixmaps/tunaos.svg"
     install -Dm644 ohio.svg "$pixmaps/tunaos-dark.svg"
