@@ -49,8 +49,13 @@ dump_diag() {
         done
         echo "--- coredumpctl ---"
         coredumpctl list --no-pager 2>&1 | tail -n 20 || true
+        # The compositor and session units get a section of their own: in the
+        # general tail below, Mesa/Vulkan probe noise from gnome-initial-setup
+        # (a dozen lines per probe) pushes them out.
+        echo "--- tuna journal ---"
+        journalctl -b --no-pager 2>&1 | grep -E 'tuna-compositor|tuna-greeter|tuna-initial-setup|gnome-session|gnome-initial-setup\.service' | tail -n 60 || true
         echo "--- journalctl ---"
-        journalctl -b --no-pager 2>&1 | grep -iE 'gdm|tuna|initial-setup|plymouth|wayland|drm|egl|gtk|segfault|aborted' | tail -n 60 || true
+        journalctl -b --no-pager 2>&1 | grep -iE 'gdm|tuna|initial-setup|plymouth|wayland|drm|egl|gtk|segfault|aborted' | grep -viE 'MESA|Vulkan|radv' | tail -n 60 || true
         echo OHIO_INITIAL_SETUP_DIAG_END
     } >> /dev/ttyS0
 }

@@ -86,7 +86,10 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
             ),
             "systemctl": 'echo "active"\n',
             "coredumpctl": 'echo "No coredumps found." >&2; exit 1\n',
-            "journalctl": 'for i in $(seq 1 80); do echo "line $i gdm tuna wayland"; done\n',
+            "journalctl": (
+                'echo "tuna-compositor[1639]: session services: display environment imported"\n'
+                'for i in $(seq 1 80); do echo "line $i gdm tuna wayland"; done\n'
+            ),
         }
         for name, body in stubs.items():
             p = stub_bin / name
@@ -110,6 +113,10 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
         self.assertIn("plymouth-quit-wait:", log)
         self.assertIn("graphical.target:", log)
         self.assertIn("No coredumps found.", log)
+        # The compositor's own lines get a section of their own: the general
+        # journal tail is dominated by Mesa noise from gnome-initial-setup.
+        tuna_section = log.split("--- tuna journal ---\n", 1)[1]
+        self.assertIn("tuna-compositor[1639]: session services:", tuna_section)
         # journalctl output is bounded to the last 60 matching lines.
         journal_lines = re.findall(r"^line \d+ gdm tuna wayland$", log, re.MULTILINE)
         self.assertEqual(len(journal_lines), 60)

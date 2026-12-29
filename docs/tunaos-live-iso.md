@@ -99,10 +99,11 @@ just luks-test-qemu ohio         # passphrase: testpassphrase
 ```
 
 The recipes run the fisherman shipped on the ISO with a recipe that creates
-the user `ohiotest`: Ohio cannot yet run GNOME Initial Setup on Tuna
-(tuna-desktop#1431), so without a user GDM would not show the Tuna greeter
-the boot check waits for. Only the console arguments are changed after the
-install, so the installed boot is visible on serial.
+the user `ohiotest`: without a user GDM starts GNOME Initial Setup instead
+of the Tuna greeter the boot check waits for. `INITIAL_SETUP_PROOF=1 just
+plain-test-qemu ohio` omits the user to boot into Initial Setup. Only the
+console arguments are changed after the install, so the installed boot is
+visible on serial.
 
 ## Not ported (yet)
 
