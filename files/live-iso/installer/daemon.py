@@ -313,13 +313,16 @@ def start_flatpak_preinstall():
     except FileNotFoundError:
         pass
     record = f"/bin/sh -c 'echo \"$$SERVICE_RESULT\" >{APPS_RESULT}'"
+    cmd = ['/usr/libexec/ohio-flatpak-preinstall']
+    if not os.access(cmd[0], os.X_OK):
+        cmd = ['/usr/bin/flatpak', 'preinstall', '-y']
     r = quiet('systemd-run', f'--unit={APPS_UNIT}', '--no-block',
               '--collect', '--description=Preinstall Flatpaks after the install',
               '-p', 'Type=oneshot', '-p', 'After=network-online.target',
               '-p', 'Wants=network-online.target', '-p', 'Restart=on-failure',
               '-p', 'RestartSec=30', '-p', 'StartLimitIntervalSec=600',
               '-p', 'StartLimitBurst=3', '-p', f'ExecStopPost={record}',
-              '/usr/bin/flatpak', 'preinstall', '-y')
+              *cmd)
     if r.returncode != 0:
         log(f'flatpak preinstall not started: {(r.stderr or r.stdout).strip()}')
 
