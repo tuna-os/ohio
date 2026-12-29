@@ -1337,17 +1337,36 @@ class GdmFallbackSessionTests(unittest.TestCase):
 
 
 class RunaSessionTests(unittest.TestCase):
-    """Runa is an extra session; the default one stays the GTK shell's."""
+    """Runa is the default session; the GTK shell is a named fallback."""
 
-    def test_runa_adds_a_session_without_replacing_the_default(self) -> None:
+    def test_the_default_session_runs_runa(self) -> None:
         runa = (ROOT / "elements/tuna/runa.bst").read_text()
-        self.assertIn('wayland-sessions/runa.desktop"', runa)
-        self.assertNotIn("wayland-sessions/tuna.desktop", runa)
         self.assertIn(
-            'wayland-sessions/tuna.desktop"',
-            (ROOT / "elements/tuna/tuna-desktop.bst").read_text(),
-        )
+            'install -Dm0644 runa/data/tuna.desktop '
+            '"%{install-root}%{datadir}/wayland-sessions/tuna.desktop"', runa)
+        # One entry for Runa at the login screen, not two.
+        self.assertNotIn("wayland-sessions/runa.desktop", runa)
         self.assertIn("- tuna/runa.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+
+    def test_gtk_shell_stays_as_a_named_fallback_session(self) -> None:
+        element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+        # Two elements must not install the same file.
+        self.assertNotIn('wayland-sessions/tuna.desktop"', element)
+        self.assertNotIn("tuna-gtk", (ROOT / "elements/tuna/runa.bst").read_text())
+        command = re.search(r"  - \|\n(    install -d [^\n]*wayland-sessions.*?\n)(?=  [-#])", element, re.S)
+        self.assertIsNotNone(command)
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            source = temp / "share/wayland-sessions/tuna.desktop"
+            source.parent.mkdir(parents=True)
+            source.write_text("[Desktop Entry]\nName=Tuna Desktop\nExec=tuna-session\n")
+            script = (command.group(1)
+                      .replace("%{install-root}", str(temp / "root"))
+                      .replace("%{datadir}", "/usr/share"))
+            subprocess.run(["sh", "-ec", script], cwd=temp, check=True)
+            built = (temp / "root/usr/share/wayland-sessions/tuna-gtk.desktop").read_text()
+        self.assertEqual(
+            built, "[Desktop Entry]\nName=Tuna Desktop (GTK fallback)\nExec=tuna-session\n")
 
 
 class DockFavouritesTests(unittest.TestCase):
