@@ -1,8 +1,8 @@
 #!/usr/bin/bash
 # scripts/plain-install-qemu.sh
-# Run fisherman with a plain (unencrypted) recipe via SSH into the live QEMU
-# VM. Mirrors scripts/luks-install-qemu.sh minus everything LUKS-specific —
-# this is the install path most users actually run. Shared orchestration
+# Install unencrypted via SSH into the live QEMU VM, with the recipe the
+# installer GUI builds (scripts/gui-recipe.py) and the fisherman it runs. This
+# is the install path most users actually run. Shared orchestration
 # lives in scripts/lib-install-qemu.sh.
 
 set -euo pipefail
@@ -88,23 +88,24 @@ if [[ "${GUI_INSTALL:-0}" == 1 ]]; then
 		[[ \"\$FSTYPE\" == \"btrfs\" ]]
 	"'
 else
-	RECIPE_TMP=$(mktemp /tmp/plain-recipe-XXXXXX.json)
-	trap 'rm -f "${RECIPE_TMP}"' EXIT
+	# The recipe comes from the installer GUI's own code on the booted ISO, not
+	# from this script: a hand-written one passed while the GUI erased the disk and
+	# then failed (#471). The default path creates a first user so GDM shows the
+	# Tuna greeter the boot check, the desktop proof and the other proofs expect.
+	# INITIAL_SETUP_PROOF=1 omits the user so GDM starts GNOME Initial Setup
+	# instead.
+	USER_ARG=""
+	[[ "${INITIAL_SETUP_PROOF:-0}" != 1 ]] || USER_ARG="--no-user"
+	APP_ID=$(tr -d '[:space:]' <"${TARGET}/src/installer-app-id")
+	$SCP "${SCRIPT_DIR}/gui-recipe.py" liveuser@127.0.0.1:/tmp/gui-recipe.py
+	echo "Building the recipe with the installer GUI's code..."
+	$SSH "XDG_RUNTIME_DIR=/run/user/\$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$(id -u)/bus \
+		flatpak run --command=python3 ${APP_ID} - ${DISK} ${USER_ARG} </tmp/gui-recipe.py >/tmp/plain-recipe.json"
 
-	# The default path creates a first user so GDM shows the Tuna greeter the boot
-	# check, the desktop proof and the other proofs expect. INITIAL_SETUP_PROOF=1
-	# omits the user so GDM starts GNOME Initial Setup instead.
-	COMPOSEFS_JSON=$(jq -n \
-		--arg disk "${DISK}" --arg fs "${FILESYSTEM}" --arg target "${PAYLOAD_IMAGE}" --arg image "${INSTALL_IMAGE}" \
-		--arg bootloader "${BOOTLOADER}" --arg hostname "ohio-plain-test" \
-		--arg nouser "${INITIAL_SETUP_PROOF:-0}" \
-		'{disk: $disk, filesystem: $fs, image: $image, targetImgref: $target,
-		  composeFsBackend: true, bootloader: $bootloader, hostname: $hostname,
-		  encryption: {type: "none"}, flatpaks: []}
-		  + (if $nouser == "1" then {} else
-		    {user: {username: "ohiotest", fullname: "Ohio Test", password: "ohiotest", groups: []}} end)')
-
-	install_qemu_run_fisherman "${RECIPE_TMP}" "plain-recipe.json" "${COMPOSEFS_JSON}"
+	# The GUI runs the fisherman bundled in its Flatpak, staged in the app cache,
+	# not the one in /usr/local/bin.
+	echo "Running the installer's fisherman (takes several minutes)..."
+	$SSH "sudo \$HOME/.var/app/${APP_ID}/cache/bootc-installer/fisherman - </tmp/plain-recipe.json"
 fi
 
 echo "Patching BLS entries to enable dual serial+VT console..."

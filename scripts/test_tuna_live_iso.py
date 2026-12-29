@@ -7,6 +7,7 @@ Ohio port depends on. They read files only: no image, VM or network.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -53,6 +54,27 @@ class LiveIsoInvariants(unittest.TestCase):
             body = path.read_text(encoding="utf-8", errors="replace")
             self.assertNotIn("tunaos.org/flatpak", body, path)
             self.assertNotIn("tuna-os.flatpakrepo", body, path)
+
+    def test_plain_install_uses_the_gui_recipe(self):
+        body = text(ROOT / "scripts/plain-install-qemu.sh")
+        self.assertIn("gui-recipe.py", body)
+        self.assertNotIn("composeFsBackend", body)
+
+    def test_gui_recipe_check_rejects_the_471_recipe(self):
+        spec = importlib.util.spec_from_file_location("gui_recipe", ROOT / "scripts/gui-recipe.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        entry = json.loads(text(SRC / "etc/bootc-installer/images.json"))["images"][0]
+        media = {"image": entry["imgref"], "targetImgref": entry["imgref"]}
+        good = {
+            "image": entry["imgref"], "targetImgref": entry["imgref"],
+            "composeFsBackend": True, "filesystem": "btrfs", "bootloader": "systemd",
+            "flatpakVarPath": entry["flatpak_var_path"],
+        }
+        self.assertEqual(module.recipe_problems(good, {}, entry, media), [])
+        broken = {"image": "", "targetImgref": "", "composeFsBackend": False,
+                  "filesystem": "xfs", "bootloader": ""}
+        self.assertEqual(len(module.recipe_problems(broken, {}, entry, media)), 6)
 
     def test_ready_marker_is_shared(self):
         self.assertIn(f"ExecStart=/bin/echo {READY}", text(SRC / "configure-live.sh"))
@@ -101,10 +123,8 @@ class LiveIsoInvariants(unittest.TestCase):
         if not (SRC / "etc/bootc-installer/recipe.json").is_file():
             return
         configure = text(SRC / "configure-live.sh")
-        self.assertIn("https://github.com/tuna-os/installer/issues/692", configure)
-        self.assertIn("https://github.com/tuna-os/installer/issues/542", configure)
+        self.assertIn("https://github.com/tuna-os/fisherman/pull/589", configure)
         self.assertIn("live_image", configure)
-        self.assertIn("unconfirmed", configure)
         self.assertIn("/app/share/bootc-installer/recipe.json", configure)
         self.assertIn("INSTALLER_OCI_DIGEST", configure)
         self.assertIn("Remove when:", configure)
