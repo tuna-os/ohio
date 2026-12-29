@@ -124,7 +124,14 @@ def _window_bounds(win, atspi) -> tuple[int, int]:
     return 900, 680
 
 
-def is_showing(node, atspi, win_w: int, *, require_showing: bool = True) -> bool:
+def is_showing(
+    node,
+    atspi,
+    win_w: int,
+    *,
+    require_showing: bool = True,
+    win_h: int | None = None,
+) -> bool:
     states = node.get_state_set()
     if not states.contains(atspi.StateType.VISIBLE):
         return False
@@ -136,6 +143,14 @@ def is_showing(node, atspi, win_w: int, *, require_showing: bool = True) -> bool
         if ext.width <= 0 or ext.height <= 0:
             return False
         if ext.x + ext.width <= 0 or ext.x >= win_w:
+            return False
+        if (
+            require_showing
+            and win_h is not None
+            and win_h > 0
+            and node.get_role() == atspi.Role.LIST_ITEM
+            and (ext.y + ext.height <= 0 or ext.y >= win_h)
+        ):
             return False
     return True
 
@@ -170,13 +185,22 @@ def node_own_text(node) -> str:
     return " ".join(parts)
 
 
-def iter_showing(root, atspi, win_w: int, *, require_showing: bool = True):
+def iter_showing(
+    root,
+    atspi,
+    win_w: int,
+    *,
+    require_showing: bool = True,
+    win_h: int | None = None,
+):
     stack = [root]
     while stack:
         node = stack.pop()
         if node is None:
             continue
-        if node is not root and not is_showing(node, atspi, win_w, require_showing=require_showing):
+        if node is not root and not is_showing(
+            node, atspi, win_w, require_showing=require_showing, win_h=win_h
+        ):
             continue
         yield node
         count = node.get_child_count()
@@ -184,9 +208,9 @@ def iter_showing(root, atspi, win_w: int, *, require_showing: bool = True):
             stack.append(node.get_child_at_index(idx))
 
 
-def collect_texts(root, atspi, win_w: int) -> list[str]:
+def collect_texts(root, atspi, win_w: int, *, win_h: int | None = None) -> list[str]:
     texts = []
-    for node in iter_showing(root, atspi, win_w):
+    for node in iter_showing(root, atspi, win_w, win_h=win_h):
         txt = node_own_text(node)
         if txt:
             texts.append(txt)
@@ -241,43 +265,184 @@ def set_entry_text(node, value: str) -> bool:
     return bool(ed.set_text_contents(value))
 
 
-def find_button(root, atspi, win_w: int, label: str, *, require_sensitive: bool = False):
+def find_button(
+    root,
+    atspi,
+    win_w: int,
+    label: str,
+    *,
+    require_sensitive: bool = False,
+    win_h: int | None = None,
+):
     want = label.lower()
-    for node in iter_showing(root, atspi, win_w):
+    for node in iter_showing(root, atspi, win_w, win_h=win_h):
         if node.get_role() != atspi.Role.PUSH_BUTTON:
             continue
         name = (node.get_name() or "").strip().lower()
-        if name == want:
+        desc = (node.get_description() or "").strip().lower()
+        if name == want or (not name and desc == want):
             if not require_sensitive or is_sensitive(node, atspi):
                 return node
     return None
 
 
-def find_entry_by_title(root, atspi, win_w: int, title: str):
+def find_entry_by_title(
+    root,
+    atspi,
+    win_w: int,
+    title: str,
+    *,
+    win_h: int | None = None,
+):
     want = title.lower()
-    for node in iter_showing(root, atspi, win_w):
+    for node in iter_showing(root, atspi, win_w, win_h=win_h):
         name = (node.get_name() or "").strip().lower()
         if name == want and find_editable(node) is not None:
             return node
     return None
 
 
-def find_choice_row(root, atspi, win_w: int, preferred_tokens: tuple[str, ...]):
-    radios = []
+def find_search_entry(root, atspi, win_w: int, *, win_h: int | None = None):
+    entry_role = getattr(atspi.Role, "ENTRY", None)
+    if entry_role is None:
+        return None
+    for node in iter_showing(root, atspi, win_w, win_h=win_h):
+        if node.get_role() == entry_role and is_sensitive(node, atspi):
+            if find_editable(node) is not None:
+                return node
+    return None
+
+
+def find_focused_node(root, atspi, win_w: int, *, win_h: int | None = None):
+    focused_state = getattr(atspi.StateType, "FOCUSED", None)
+    if focused_state is None:
+        return None
+    for node in iter_showing(root, atspi, win_w, win_h=win_h):
+        if node.get_state_set().contains(focused_state):
+            return node
+    return None
+
+
+def _has_action(node) -> bool:
+    action = node.get_action_iface()
+    return action is not None and action.get_n_actions() > 0
+
+
+def _is_ignored_choice_text(txt: str) -> bool:
+    return txt.startswith("test your keyboard") or txt.startswith("power off")
+
+
+def find_choice_row(
+    root,
+    atspi,
+    win_w: int,
+    preferred_tokens: tuple[str, ...],
+    *,
+    win_h: int | None = None,
+):
+    def _collect(require_showing: bool) -> list[tuple[object, str]]:
+        items: list[tuple[object, str]] = []
+        for node in iter_showing(
+            root,
+            atspi,
+            win_w,
+            require_showing=require_showing,
+            win_h=win_h if require_showing else None,
+        ):
+            role = node.get_role()
+            if role in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
+                if node.get_action_iface() is not None:
+                    txt = subtree_text(node).strip().lower()
+                    if not _is_ignored_choice_text(txt):
+                        items.append((node, txt))
+            elif role == atspi.Role.LIST_ITEM:
+                txt = (node_own_text(node) or subtree_text(node)).strip().lower()
+                if txt and not _is_ignored_choice_text(txt):
+                    items.append((node, txt))
+        return items
+
+    def _pick(items: list[tuple[object, str]], *, allow_fallback: bool):
+        for token in preferred_tokens:
+            tok = token.lower()
+            for node, txt in items:
+                if tok in txt:
+                    return node
+        if not allow_fallback:
+            return None
+        for node, _ in items:
+            if node.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
+                return node
+        return items[0][0] if items else None
+
+    # Check the visible viewport first to avoid walking hundreds of off-screen rows.
+    viewport_items = _collect(require_showing=True)
+    picked = _pick(viewport_items, allow_fallback=False)
+    if picked is not None:
+        return picked
     # List rows scrolled below a GtkScrolledWindow viewport keep VISIBLE and
     # horizontal page bounds (0 <= x < win_w) even when SHOWING is unset.
-    for node in iter_showing(root, atspi, win_w, require_showing=False):
-        if node.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX, atspi.Role.LIST_ITEM):
-            if node.get_action_iface() is not None:
-                radios.append((node, subtree_text(node).lower()))
-    for token in preferred_tokens:
-        for node, txt in radios:
-            if token.lower() in txt:
-                return node
-    for node, _ in radios:
-        if node.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
-            return node
-    return radios[0][0] if radios else None
+    all_items = _collect(require_showing=False)
+    return _pick(all_items, allow_fallback=True)
+
+
+def activate_choice_row(root, choice, atspi) -> bool:
+    if activate(choice):
+        return True
+    interactive_roles = tuple(
+        r
+        for r in (
+            atspi.Role.RADIO_BUTTON,
+            atspi.Role.CHECK_BOX,
+            atspi.Role.TOGGLE_BUTTON,
+            atspi.Role.PUSH_BUTTON,
+        )
+        if r is not None
+    )
+    stack = [choice]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        if cur is not choice and cur.get_role() in interactive_roles and _has_action(cur):
+            if activate(cur):
+                return True
+        for idx in range(cur.get_child_count() - 1, -1, -1):
+            stack.append(cur.get_child_at_index(idx))
+
+    # GTK4 GtkListBox exposes Atspi.Selection on the parent LIST container.
+    get_parent = getattr(choice, "get_parent", None)
+    get_index = getattr(choice, "get_index_in_parent", None)
+    if callable(get_parent) and callable(get_index):
+        try:
+            parent = get_parent()
+            idx = get_index()
+            sel = getattr(parent, "get_selection_iface", lambda: None)() if parent is not None else None
+            if sel is not None and idx is not None and idx >= 0:
+                if sel.select_child(idx):
+                    return True
+        except Exception:
+            pass
+
+    list_role = getattr(atspi.Role, "LIST", None)
+    if root is not None and list_role is not None:
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if cur is None:
+                continue
+            if cur.get_role() == list_role:
+                sel = getattr(cur, "get_selection_iface", lambda: None)()
+                if sel is not None:
+                    for idx in range(cur.get_child_count()):
+                        if cur.get_child_at_index(idx) is choice:
+                            try:
+                                if sel.select_child(idx):
+                                    return True
+                            except Exception:
+                                pass
+            for idx in range(cur.get_child_count() - 1, -1, -1):
+                stack.append(cur.get_child_at_index(idx))
+    return False
 
 
 def find_encryption_switch(root, atspi, win_w: int):
@@ -427,6 +592,49 @@ def verify_confirm_summary(summary_text: str, expected_image: str) -> None:
         )
 
 
+CHOICE_PAGES = (
+    (
+        "language",
+        ("select your language", "search languages"),
+        "English (United States)",
+        ("en_us.utf-8", "english (united states)", "english"),
+    ),
+    (
+        "keyboard",
+        ("keyboard layout", "search keyboard layouts"),
+        "English (US)",
+        ("english (us)", "us"),
+    ),
+    (
+        "timezone",
+        ("date & time", "search timezones"),
+        "UTC",
+        ("utc", "america/new_york", "new york", "london"),
+    ),
+)
+
+
+def _is_safe_to_activate_focused(
+    focused,
+    atspi,
+    btn_next,
+    preferred_tokens: tuple[str, ...],
+) -> bool:
+    if focused is None:
+        return False
+    role = focused.get_role()
+    txt = (node_own_text(focused) or subtree_text(focused)).strip().lower()
+    if btn_next is not None and role == atspi.Role.PUSH_BUTTON:
+        name = (focused.get_name() or "").strip().lower()
+        desc = (focused.get_description() or "").strip().lower()
+        return name == "next" or (not name and desc == "next")
+    if role in (atspi.Role.LIST_ITEM, atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
+        if _is_ignored_choice_text(txt):
+            return False
+        return any(tok.lower() in txt for tok in preferred_tokens)
+    return False
+
+
 def drive_wizard(
     *,
     get_window: Callable[[], object],
@@ -456,6 +664,15 @@ def drive_wizard(
     confirmed = False
     welcome_tries = 0
     welcome_last_try: float | None = None
+    choice_state = {
+        "stage": "",
+        "initial_next_tried": False,
+        "searched": False,
+        "cleared_search": False,
+        "tries": 0,
+        "tabs": 0,
+        "last_try": None,
+    }
 
     def log_stage(stage: str) -> None:
         nonlocal last_stage, last_change
@@ -464,6 +681,79 @@ def drive_wizard(
             last_stage = stage
             last_change = time.monotonic()
             write_dump(atspi_log, f"stage {stage}", cur_win)
+
+    def handle_choice_page(
+        win,
+        win_w: int,
+        win_h: int,
+        stage: str,
+        search_query: str,
+        preferred_tokens: tuple[str, ...],
+    ) -> None:
+        log_stage(stage)
+        if choice_state["stage"] != stage:
+            choice_state.update(
+                {
+                    "stage": stage,
+                    "initial_next_tried": False,
+                    "searched": False,
+                    "cleared_search": False,
+                    "tries": 0,
+                    "tabs": 0,
+                    "last_try": None,
+                }
+            )
+        btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
+        now = time.monotonic()
+        if btn_next is not None and not choice_state["initial_next_tried"]:
+            choice_state["initial_next_tried"] = True
+            choice_state["last_try"] = now
+            activate(btn_next)
+            return
+
+        last_try = choice_state["last_try"]
+        if last_try is not None and now - last_try < welcome_settle:
+            return
+
+        if not choice_state["searched"]:
+            entry = find_search_entry(win, atspi, win_w, win_h=win_h)
+            if entry is not None and search_query.lower() not in node_own_text(entry).lower():
+                set_entry_text(entry, search_query)
+            choice_state["searched"] = True
+
+        choice = find_choice_row(win, atspi, win_w, preferred_tokens, win_h=win_h)
+        if choice is None and choice_state["searched"] and not choice_state["cleared_search"]:
+            entry = find_search_entry(win, atspi, win_w, win_h=win_h)
+            if entry is not None and node_own_text(entry):
+                set_entry_text(entry, "")
+            choice_state["cleared_search"] = True
+            choice = find_choice_row(win, atspi, win_w, preferred_tokens, win_h=win_h)
+
+        method = ("atspi", "keyboard", "host-sendkey")[min(choice_state["tries"], 2)]
+        choice_state["last_try"] = now
+        if method == "atspi":
+            choice_state["tries"] = 1
+            if btn_next is not None:
+                activate(btn_next)
+            if choice is not None:
+                activate_choice_row(win, choice, atspi)
+        elif method == "keyboard":
+            choice_state["tries"] = 2
+            target = btn_next if btn_next is not None else choice
+            if target is not None:
+                focus_and_press_return(target, atspi)
+        else:
+            focused = find_focused_node(win, atspi, win_w, win_h=win_h)
+            if _is_safe_to_activate_focused(focused, atspi, btn_next, preferred_tokens):
+                choice_state["tries"] = 0
+                choice_state["tabs"] = 0
+                print("[gui-install] Requesting host sendkey: ret", flush=True)
+            else:
+                choice_state["tabs"] += 1
+                if choice_state["tabs"] >= 15:
+                    choice_state["tries"] = 0
+                    choice_state["tabs"] = 0
+                print("[gui-install] Requesting host sendkey: tab", flush=True)
 
     while time.monotonic() < deadline:
         win = get_window()
@@ -477,15 +767,15 @@ def drive_wizard(
         if win is None:
             time.sleep(poll_interval)
             continue
-        win_w, _ = _window_bounds(win, atspi)
-        texts = collect_texts(win, atspi, win_w)
+        win_w, win_h = _window_bounds(win, atspi)
+        texts = collect_texts(win, atspi, win_w, win_h=win_h)
         joined = "\n".join(texts)
         lower = joined.lower()
 
-        if "installation failed" in lower or find_button(win, atspi, win_w, "Try Again") is not None:
+        if "installation failed" in lower or find_button(win, atspi, win_w, "Try Again", win_h=win_h) is not None:
             raise RuntimeError(f"GUI installer reported installation failed:\n{joined}")
 
-        if "finished!" in lower or find_button(win, atspi, win_w, "Reboot Now") is not None:
+        if "finished!" in lower or find_button(win, atspi, win_w, "Reboot Now", win_h=win_h) is not None:
             log_stage("done")
             return {"finished": True, "summary": joined}
 
@@ -494,7 +784,7 @@ def drive_wizard(
             log_stage("confirm")
             if not confirmed:
                 verify_confirm_summary(joined, expected_image)
-                btn_install = find_button(win, atspi, win_w, "Install", require_sensitive=True)
+                btn_install = find_button(win, atspi, win_w, "Install", require_sensitive=True, win_h=win_h)
                 if btn_install is not None:
                     print("[gui-install] Confirm summary verified (Btrfs + Ohio); clicking Install...", flush=True)
                     if activate(btn_install):
@@ -505,9 +795,9 @@ def drive_wizard(
         # Progress page (Cancel button, "Do not power off the computer.", or
         # "Show Console Output" in bootc-installer 3.0+)
         if (
-            find_button(win, atspi, win_w, "Cancel") is not None
+            find_button(win, atspi, win_w, "Cancel", win_h=win_h) is not None
             or "do not power off the computer" in lower
-            or find_button(win, atspi, win_w, "Show Console Output") is not None
+            or find_button(win, atspi, win_w, "Show Console Output", win_h=win_h) is not None
         ) and "confirm changes" not in lower and "confirm installation" not in lower:
             log_stage("installing")
             time.sleep(poll_interval)
@@ -516,7 +806,7 @@ def drive_wizard(
         # Disk confirm modal (if disk page was shown)
         if "confirm changes" in lower:
             log_stage("disk-confirm-modal")
-            btn_apply = find_button(win, atspi, win_w, "Confirm Changes", require_sensitive=True)
+            btn_apply = find_button(win, atspi, win_w, "Confirm Changes", require_sensitive=True, win_h=win_h)
             if btn_apply is not None:
                 activate(btn_apply)
             time.sleep(poll_interval)
@@ -527,10 +817,10 @@ def drive_wizard(
             log_stage("disk")
             if "no disks detected" in lower:
                 raise RuntimeError(f"GUI installer detected no eligible disk:\n{joined}")
-            disk_row = find_choice_row(win, atspi, win_w, ("/dev/vda", "vda"))
+            disk_row = find_choice_row(win, atspi, win_w, ("/dev/vda", "vda"), win_h=win_h)
             if disk_row is not None and not is_checked(disk_row, atspi):
-                activate(disk_row)
-            btn_auto = find_button(win, atspi, win_w, "Use Entire Disk", require_sensitive=True)
+                activate_choice_row(win, disk_row, atspi)
+            btn_auto = find_button(win, atspi, win_w, "Use Entire Disk", require_sensitive=True, win_h=win_h)
             if btn_auto is not None:
                 activate(btn_auto)
             time.sleep(poll_interval)
@@ -540,10 +830,10 @@ def drive_wizard(
         if "create user" in lower:
             log_stage("user")
             if not user_filled:
-                name_e = find_entry_by_title(win, atspi, win_w, "Name")
-                user_e = find_entry_by_title(win, atspi, win_w, "Username")
-                pw_e = find_entry_by_title(win, atspi, win_w, "Password")
-                pw2_e = find_entry_by_title(win, atspi, win_w, "Confirm Password")
+                name_e = find_entry_by_title(win, atspi, win_w, "Name", win_h=win_h)
+                user_e = find_entry_by_title(win, atspi, win_w, "Username", win_h=win_h)
+                pw_e = find_entry_by_title(win, atspi, win_w, "Password", win_h=win_h)
+                pw2_e = find_entry_by_title(win, atspi, win_w, "Confirm Password", win_h=win_h)
                 if all(e is not None for e in (name_e, user_e, pw_e, pw2_e)):
                     set_entry_text(name_e, fullname)
                     set_entry_text(user_e, username)
@@ -551,7 +841,7 @@ def drive_wizard(
                     set_entry_text(pw2_e, password)
                     user_filled = True
                     print(f"[gui-install] Filled user account '{username}'", flush=True)
-            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
             if btn_next is not None:
                 activate(btn_next)
             time.sleep(poll_interval)
@@ -566,14 +856,14 @@ def drive_wizard(
                 activate(sw)
                 time.sleep(poll_interval)
                 continue
-            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
             if btn_next is not None:
                 activate(btn_next)
             time.sleep(poll_interval)
             continue
 
         # QR Companion page
-        btn_skip = find_button(win, atspi, win_w, "Skip", require_sensitive=True)
+        btn_skip = find_button(win, atspi, win_w, "Skip", require_sensitive=True, win_h=win_h)
         if btn_skip is not None:
             log_stage("qr-companion")
             activate(btn_skip)
@@ -581,35 +871,13 @@ def drive_wizard(
             continue
 
         # Language / Keyboard / Timezone pages
-        if "select your language" in lower or "search languages" in lower:
-            log_stage("language")
-            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
-            if btn_next is None:
-                choice = find_choice_row(win, atspi, win_w, ("en_us.utf-8", "english (united states)", "english"))
-                if choice is not None:
-                    activate(choice)
-            else:
-                activate(btn_next)
-            time.sleep(poll_interval)
-            continue
-
-        if "keyboard layout" in lower or "search keyboard layouts" in lower:
-            log_stage("keyboard")
-            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
-            if btn_next is None:
-                choice = find_choice_row(win, atspi, win_w, ("english (us)", "us"))
-                if choice is not None:
-                    activate(choice)
-            else:
-                activate(btn_next)
-            time.sleep(poll_interval)
-            continue
-
-        if "date & time" in lower or "search timezones" in lower:
-            log_stage("timezone")
-            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
-            if btn_next is not None:
-                activate(btn_next)
+        matched_choice_stage = False
+        for stage, markers, search_query, preferred_tokens in CHOICE_PAGES:
+            if any(marker in lower for marker in markers):
+                handle_choice_page(win, win_w, win_h, stage, search_query, preferred_tokens)
+                matched_choice_stage = True
+                break
+        if matched_choice_stage:
             time.sleep(poll_interval)
             continue
 
@@ -618,7 +886,7 @@ def drive_wizard(
         # then look for a Next or Install button by name, then request a
         # host-side QEMU sendkey ret (for Wayland where AT-SPI actions and
         # keyboard synthesis cannot trigger GtkListBoxRow), and start over.
-        for node in iter_showing(win, atspi, win_w):
+        for node in iter_showing(win, atspi, win_w, win_h=win_h):
             if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
                 txt = subtree_text(node).strip().lower()
                 if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
@@ -635,7 +903,7 @@ def drive_wizard(
                             focus_and_press_return(node, atspi)
                         elif method == "button":
                             for label in ("Next", "Install"):
-                                btn = find_button(win, atspi, win_w, label, require_sensitive=True)
+                                btn = find_button(win, atspi, win_w, label, require_sensitive=True, win_h=win_h)
                                 if btn is not None:
                                     activate(btn)
                                     break
@@ -644,7 +912,7 @@ def drive_wizard(
                     break
 
         # Generic header Next fallback
-        btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True)
+        btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
         if btn_next is not None:
             activate(btn_next)
 
