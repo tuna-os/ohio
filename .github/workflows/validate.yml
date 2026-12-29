@@ -49,7 +49,15 @@ jobs:
             exit 1
           fi
 
+      # scripts/test_initial_setup_offline.py compiles GTK code from a patch.
+      - name: Install the GTK test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libadwaita-1-dev xauth xvfb
+
       - name: Validate repository, workflows, tests, and element graphs
+        env:
+          OHIO_GTK_TESTS: required
         run: just validate
 
       # `bst show` applies the junctions' patch queues, but not a patch queue

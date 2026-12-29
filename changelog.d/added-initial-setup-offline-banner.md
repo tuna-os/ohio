@@ -1,0 +1,1 @@
+With no network connection, Initial Setup now says the machine is offline and that online accounts, AI sign-in and automatic location will not work until you connect. You can still finish setup. This covers GNOME Initial Setup; Tuna Setup, the default first-login app, needs the same change.
