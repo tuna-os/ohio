@@ -202,9 +202,9 @@ only shows it.
     key is bound to nothing until Secure Boot is turned on, so anything
     started on the computer can get it: the row says so.
   - **With a passphrase** the user sets in the installer and types at every
-    start, the default with Secure Boot off. The disk is not tied to the TPM at all, so this also works on a
-    computer without one, or for someone who does not want a disk that
-    opens by itself.
+    start, the default with Secure Boot off. The disk is not tied to the TPM
+    at all, so this also works on a computer without one, or for someone who
+    does not want a disk that opens by itself.
 
   Both get the recovery key. Without a TPM the switch starts off, as it did
   when encryption was not possible there, and turning it on offers the
