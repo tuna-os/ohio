@@ -1,5 +1,5 @@
 # Generated from tunaos.toml ([[sibling_images]] ohio branding.plymouth).
 [Daemon]
-Theme=bgrt
+Theme=ohio
 ShowDelay=0
 DeviceTimeout=8

@@ -12,7 +12,10 @@ the TunaOS accent `#0069DA`.
 - `ohio-gdm-wordmark.svg` — `ohio-lettermark.svg` sized 150x53 for the greeter.
 - `ohio-boot-logo.png` — `ohio-lettermark.svg` at 48 px high (gnome-boot-logo).
 
-The same PNG is `files/plymouth/ohio-boot-logo.png`, the Plymouth watermark.
+The same PNG is `files/plymouth/ohio-boot-logo.png`, the watermark of the bgrt
+theme for a system that selects it. Ohio's own boot theme is
+`files/plymouth/ohio`, drawn by `scripts/make-plymouth-theme.py`
+(docs/branding.md).
 Regenerate all of them together; builds never run the generators.
 
 Ohio's other TunaOS assets, installed by `elements/tuna/branding.bst`

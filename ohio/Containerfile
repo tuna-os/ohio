@@ -39,10 +39,10 @@ RUN apt-get update && \
 
 COPY --from=ohio-ref /usr/lib/modules /usr/lib/modules
 
-# Ohio's Plymouth configuration (files/plymouth: Theme=bgrt, with the
-# watermark in spinner/), so the live boot looks like an installed one.
-COPY --from=ohio-ref /usr/share/plymouth/themes/bgrt /usr/share/plymouth/themes/bgrt
-COPY --from=ohio-ref /usr/share/plymouth/themes/spinner /usr/share/plymouth/themes/spinner
+# Ohio's Plymouth configuration and themes, so the live boot looks like an
+# installed one. All of them: 96ohio-plymouth takes the one plymouthd.defaults
+# names, which depends on the age of BASE_IMAGE.
+COPY --from=ohio-ref /usr/share/plymouth/themes /usr/share/plymouth/themes
 COPY --from=ohio-ref /usr/share/plymouth/plymouthd.defaults /usr/share/plymouth/plymouthd.defaults
 
 COPY src/dracut/95ohio-isofile /usr/lib/dracut/modules.d/95ohio-isofile

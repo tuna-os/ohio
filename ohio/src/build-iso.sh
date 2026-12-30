@@ -91,7 +91,7 @@ EOF
 #   rd.live.image               enable dmsquash-live mode
 #   rd.live.overlay.overlayfs=1 use overlayfs (not device mapper) for the rw layer
 #   enforcing=0                 disable SELinux enforcement (GNOME OS ships it)
-#   splash                      plymouth graphical splash (Ohio's bgrt theme, built
+#   splash                      plymouth graphical splash (Ohio's own theme, built
 #                                into the live initramfs — see ohio/Containerfile)
 #   (no quiet)                  CI's serial-log assertions need the boot text
 #   console=ttyS0,115200n8      serial output on amd64 (16550/QEMU q35) — validation target

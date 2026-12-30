@@ -479,10 +479,16 @@ luks-unlock-qemu target:
     #!/usr/bin/bash
     set -euo pipefail
     PASSPHRASE="{{luks-passphrase}}"
-    # Ohio's boot logo flattened onto black: what Plymouth's bgrt theme draws
-    # as its watermark, for luks-unlock.py to find the graphical splash.
-    WATERMARK=$(mktemp --suffix=.ppm)
-    convert files/plymouth/ohio-boot-logo.png -background black -alpha remove -alpha off -depth 8 "ppm:$WATERMARK"
+    # The theme's watermark flattened onto black, for luks-unlock.py to find the
+    # graphical splash. The second is bgrt's, for payloads published before the
+    # `ohio` theme (see luks-unlock.py).
+    WATERMARKS=()
+    for png in files/plymouth/ohio/watermark.png files/plymouth/ohio-boot-logo.png; do
+        ppm=$(mktemp --suffix=.ppm)
+        convert "$png" -background black -alpha remove -alpha off -depth 8 "ppm:$ppm"
+        WATERMARKS+=("$ppm")
+    done
+    WATERMARK=$(IFS=:; echo "${WATERMARKS[*]}")
     echo "Unlocking LUKS on installed QEMU VM..."
     sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" LUKS_PROMPT_WAIT="${LUKS_PROMPT_WAIT:-0}" python3 "{{target}}/src/luks-unlock.py" qemu \
         "{{luks-qemu-monitor-installed}}" \
