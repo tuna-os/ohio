@@ -62,6 +62,13 @@ class Image(unittest.TestCase):
             element = (ROOT / f"elements/oci/{name}.bst").read_text()
             self.assertIn("check_sudoers.py --root /layer", element, name)
 
+    def test_image_assembly_sets_the_drop_in_mode(self) -> None:
+        # visudo -c wants 0440, and artifacts do not keep it (#591).
+        for name in ("bluefin-base.bst", "bluefin-nvidia-base.bst"):
+            with self.subTest(name):
+                text = (CHECK.parents[1] / "elements/oci" / name).read_text()
+                self.assertIn("      chmod 0440 /layer/etc/sudoers.d/*\n", text)
+
 
 if __name__ == "__main__":
     unittest.main()
