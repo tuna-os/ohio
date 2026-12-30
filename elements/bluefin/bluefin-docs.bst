@@ -1,7 +1,7 @@
 kind: manual
 
 # Offline Bluefin documentation, opened by the logo menu's Documentation entry
-# (the preinstalled Papers Flatpak gets read-only access in bluefin/common.bst).
+# (the logo menu no longer opens it: patches/common/0015).
 # The documentation repository publishes every build as an immutable YY.MM.N
 # release; scripts/update_sources.py advances the URL and checksum to the latest
 # one.
