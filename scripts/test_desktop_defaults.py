@@ -1427,6 +1427,7 @@ class CommonLeftoversTests(unittest.TestCase):
     UWELCOME_PATCH = ROOT / "patches/common/0013-uwelcome-ohio-links.patch"
     KEYBINDINGS_PATCH = ROOT / "patches/common/0014-keybindings-drop-goose-desktop.patch"
     MENU_PATCH = ROOT / "patches/common/0015-logo-menu-tunaos-docs.patch"
+    CHAIRLIFT_PATCH = ROOT / "patches/common/0011-chairlift-tuna-config.patch"
 
     def test_uwelcome_links_point_to_ohio_and_tunaos(self) -> None:
         self.assertIn("path: patches/common/0013-uwelcome-ohio-links.patch", self.COMMON.read_text())
@@ -1436,7 +1437,11 @@ class CommonLeftoversTests(unittest.TestCase):
         self.assertIn('-url = "https://issues.projectbluefin.io/"', patch)
         self.assertIn('-url = "https://docs.projectbluefin.io/"', patch)
         self.assertIn('+url = "https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"', patch)
-        self.assertIn('+url = "https://docs.tunaos.org/"', patch)
+        self.assertIn('+url = "https://tunaos.org/docs/"', patch)
+
+    def test_chairlift_documentation_link_is_tunaos_docs(self) -> None:
+        patch = self.CHAIRLIFT_PATCH.read_text()
+        self.assertIn("+    chat: https://tunaos.org/docs/\n", patch)
 
     def test_logo_menu_opens_tunaos_docs_and_has_no_ask_bluefin(self) -> None:
         common = self.COMMON.read_text()
@@ -1448,7 +1453,7 @@ class CommonLeftoversTests(unittest.TestCase):
         self.assertIn("--- a/system_files/bluefin/etc/dconf/db/distro.d/04-bluefin-custom-command-menu", patch)
         # The menu as the patch leaves it: context and added lines.
         after = [line[1:] for line in patch.split("\n@@", 1)[1].splitlines() if line.startswith((" ", "+"))]
-        self.assertIn("command10=('Documentation', 'xdg-open https://docs.tunaos.org/', '', true)", after)
+        self.assertIn("command10=('Documentation', 'xdg-open https://tunaos.org/docs/', '', true)", after)
         self.assertNotIn("Ask Bluefin", "\n".join(after))
         self.assertIn("command-order=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]", after)
 

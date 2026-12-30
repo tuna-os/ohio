@@ -1,7 +1,7 @@
 kind: manual
 
-# Offline Bluefin documentation, opened by the logo menu's Documentation entry
-# (the logo menu no longer opens it: patches/common/0015).
+# Offline Bluefin documentation, shipped at /usr/share/doc/bluefin. The logo
+# menu does not open it (patches/common/0015).
 # The documentation repository publishes every build as an immutable YY.MM.N
 # release; scripts/update_sources.py advances the URL and checksum to the latest
 # one.

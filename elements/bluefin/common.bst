@@ -37,14 +37,14 @@ sources:
 # the launcher open Ohio's issue form instead (#163).
 - kind: patch
   path: patches/common/0012-report-ohio-issue-form.patch
-# uwelcome: point issues and docs links at Ohio's issue form and docs.tunaos.org (#462).
+# uwelcome: point issues and docs links at Ohio's issue form and tunaos.org/docs (#462).
 - kind: patch
   path: patches/common/0013-uwelcome-ohio-links.patch
 # Keybindings: drop the Ctrl+Alt+BackSpace and Super+Shift+Return shortcuts
 # pointing at the uninstalled goose-desktop (#462).
 - kind: patch
   path: patches/common/0014-keybindings-drop-goose-desktop.patch
-# Logo menu: Documentation opens docs.tunaos.org, and no Ask Bluefin (#605).
+# Logo menu: Documentation opens tunaos.org/docs, and no Ask Bluefin (#605).
 - kind: patch
   path: patches/common/0015-logo-menu-tunaos-docs.patch
 - kind: git_module
