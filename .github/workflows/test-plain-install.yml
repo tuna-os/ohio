@@ -612,6 +612,17 @@ jobs:
           INITIAL_SETUP_PROOF=1 INITIAL_SETUP_PROOF_OUT=output/initial-setup \
             just output_dir=output plain-test-qemu "$TARGET" stable
 
+      - name: Print screenshots (temporary)
+        if: always()
+        run: |
+          shopt -s nullglob
+          shots=(output/initial-setup/*.png)
+          (( ${#shots[@]} )) || exit 0
+          montage "${shots[@]}" -tile 2x -geometry 640x400+4+4 -quality 55 /tmp/sheet.jpg
+          echo "${shots[@]##*/}"
+          echo BEGIN-SHEET; base64 -w 4000 /tmp/sheet.jpg; echo END-SHEET
+          sudo grep -ah 'OHIO_\|tuna-setup\|tuna-initial' /tmp/ohio-qemu-plain-installed*.log | tail -n 60 || true
+
       - name: List screenshots in the step summary
         if: always()
         run: |
