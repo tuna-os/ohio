@@ -70,6 +70,22 @@ class SssdBuildTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
 
+    def test_unconfigured_sssd_skips_its_responder_sockets(self) -> None:
+        text = ELEMENT.read_text()
+        block = text.split("    # sssd.service is skipped", 1)[1].split("    - |\n", 1)[1]
+        block = textwrap.dedent(block.split('> "$dropin/50-ohio-configured.conf"', 1)[0]
+                                + '> "$dropin/50-ohio-configured.conf"\n      done\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            script = block.replace("%{install-root}", tmp).replace("%{indep-libdir}", "/usr/lib")
+            subprocess.run(["bash", "-eu", "-c", script], check=True)
+            for unit in ("nss", "pam", "pam-priv", "ssh"):
+                dropin = Path(tmp) / f"usr/lib/systemd/system/sssd-{unit}.socket.d/50-ohio-configured.conf"
+                self.assertEqual(
+                    dropin.read_text(),
+                    "[Unit]\nConditionPathExists=|/etc/sssd/sssd.conf\n"
+                    "ConditionDirectoryNotEmpty=|/etc/sssd/conf.d/\n",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
