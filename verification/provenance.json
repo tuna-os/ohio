@@ -1,6 +1,6 @@
 {
-  "source_sha": "b522df53b5951383e89be2ee6b8db70a855a8251",
-  "e2e_run": "52668855721",
+  "source_sha": "754413458860b079f86adba8a8c74b0a7b31eefc",
+  "e2e_run": "52678970402",
   "image": "ghcr.io/tuna-os/ohio:testing",
   "digest": "sha256:d19ad2cbf6ddc70f73c28414813ed55d3c2687ebce4f567c526fdc9fb8ec3653",
   "proves": "plain install of the image, first boot auto-logged-in to Tuna, a terminal on the desktop running fastfetch, read back by OCR"
