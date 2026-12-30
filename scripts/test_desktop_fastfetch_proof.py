@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
+from scripts.test_show_apps_icon import DOTS, screenshot
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 APP = "org.tunaos.blueshell"
 
@@ -80,7 +82,7 @@ fi
 
 class DesktopFastfetchProof(unittest.TestCase):
     def run_proof(self, declared="1", ready_after=0, running=APP, branding=0,
-                  display="on", shown_at=1):
+                  display="on", shown_at=1, dots=DOTS):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             bindir = root / "bin"
@@ -92,7 +94,11 @@ class DesktopFastfetchProof(unittest.TestCase):
             for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh",
                          "check_show_apps_icon.py"):
                 shutil.copy(SCRIPTS / name, root / name)
+            # A PGM by the name of the PNG: the checker reads it without the
+            # stubbed convert.
+            (root / "desktop.pgm").write_bytes(screenshot(dots=dots))
             (root / "branding-proof.sh").write_text(
+                f'cp "$FAKE_DIR/desktop.pgm" "$5/desktop-wallpaper.png"\n'
                 f'echo "  FAIL: stub check" >"$5/branding-proof.log"\nexit {branding}\n')
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
@@ -200,11 +206,16 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertIn("/var/tmp/vte_term.py", self.launch)
         self.assertFalse([c for c in self.calls if c.startswith("flatpak info")])
 
-    def test_a_wrong_show_apps_icon_warns_without_failing(self):
-        # The stubbed screenshot holds no dot grid.
+    def test_the_show_apps_dot_grid_is_reported_without_a_warning(self):
         r = self.run_proof()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("::warning::Show Apps icon", r.stdout)
+        self.assertIn("OHIO_SHOW_APPS_OK nine dots", r.stdout)
+        self.assertNotIn("::warning::Show Apps icon", r.stdout)
+
+    def test_a_wrong_show_apps_icon_warns_without_failing(self):
+        r = self.run_proof(dots=DOTS[:-1])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps icon: OHIO_SHOW_APPS_FAIL no 3x3 dot grid", r.stdout)
 
     def test_branding_failure_still_fails_at_the_end(self):
         r = self.run_proof(branding=1)

@@ -10,6 +10,7 @@ Takes a binary PGM, or anything ImageMagick's convert turns into one.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -22,11 +23,14 @@ def read_pgm(path: Path) -> tuple[int, int, bytes]:
     if not data.startswith(b"P5"):
         data = subprocess.run(["convert", str(path), "-colorspace", "gray", "-depth", "8", "pgm:-"],
                               check=True, capture_output=True).stdout
-    magic, width, height, depth, pixels = data.split(maxsplit=4)
-    width, height = int(width), int(height)
-    if magic != b"P5" or depth != b"255" or len(pixels) < width * height:
-        raise ValueError(f"{path}: not an 8-bit PGM")
-    return width, height, pixels[-width * height:]
+    # One whitespace byte ends the header: a pixel can have the value of one too.
+    header = re.match(rb"P5\s+(\d+)\s+(\d+)\s+255\s", data)
+    if header:
+        width, height = int(header[1]), int(header[2])
+        pixels = data[header.end():]
+        if len(pixels) >= width * height:
+            return width, height, pixels[:width * height]
+    raise ValueError(f"{path}: not an 8-bit PGM")
 
 
 def blobs(pixels: set[tuple[int, int]]) -> list[list[tuple[int, int]]]:

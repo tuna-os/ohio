@@ -1,5 +1,7 @@
 """check_show_apps_icon.py finds the dock's Show Apps grid in a screenshot."""
 import pathlib
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -8,10 +10,11 @@ from scripts import check_show_apps_icon as check
 WIDTH, HEIGHT = 640, 200
 # The Adwaita view-app-grid-symbolic icon at 48px: 6px dots, 12px apart.
 DOTS = [(400 + 12 * x, 150 + 12 * y) for y in range(3) for x in range(3)]
+NO_GRID = "no 3x3 dot grid in the dock"
 
 
-def screenshot(dots=DOTS, extra=()):
-    pixels = bytearray([40]) * (WIDTH * HEIGHT)
+def screenshot(dots=DOTS, extra=(), background=40):
+    pixels = bytearray([background]) * (WIDTH * HEIGHT)
 
     def paint(x, y):
         pixels[y * WIDTH + x] = 255
@@ -36,13 +39,29 @@ class ShowAppsIcon(unittest.TestCase):
     def test_the_dot_grid_passes(self):
         self.assertIsNone(self.run_check(screenshot()))
 
+    def test_a_background_of_a_whitespace_byte_value_is_still_pixels(self):
+        # The grey values that are also ASCII whitespace.
+        for grey in (9, 10, 11, 12, 13, 32):
+            with self.subTest(grey=grey):
+                self.assertIsNone(self.run_check(screenshot(background=grey)))
+
+    @unittest.skipUnless(shutil.which("convert"), "needs ImageMagick")
+    def test_a_png_screenshot_is_converted(self):
+        png = subprocess.run(["convert", "pgm:-", "png:-"], input=screenshot(background=32),
+                             check=True, capture_output=True).stdout
+        self.assertIsNone(self.run_check(png))
+
+    def test_a_truncated_screenshot_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not an 8-bit PGM"):
+            self.run_check(screenshot()[:-1])
+
     def test_a_white_quarter_circle_fails(self):
         shape = [(x, y) for x in range(388, 436) for y in range(138, 186)
                  if (x - 436) ** 2 + (y - 186) ** 2 <= 48 ** 2]
-        self.assertIsNotNone(self.run_check(screenshot(dots=[], extra=shape)))
+        self.assertEqual(self.run_check(screenshot(dots=[], extra=shape)), NO_GRID)
 
     def test_eight_dots_fail(self):
-        self.assertIsNotNone(self.run_check(screenshot(dots=DOTS[:-1])))
+        self.assertEqual(self.run_check(screenshot(dots=DOTS[:-1])), NO_GRID)
 
     def test_a_tenth_blob_in_the_icon_box_fails(self):
         arc = [(x, 141) for x in range(392, 432)]
@@ -50,7 +69,7 @@ class ShowAppsIcon(unittest.TestCase):
 
     def test_a_grid_above_the_dock_does_not_count(self):
         high = [(x, y - 130) for x, y in DOTS]
-        self.assertIsNotNone(self.run_check(screenshot(dots=high)))
+        self.assertEqual(self.run_check(screenshot(dots=high)), NO_GRID)
 
 
 if __name__ == "__main__":
