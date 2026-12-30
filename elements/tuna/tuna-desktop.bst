@@ -3633,6 +3633,8 @@ config:
       install -Dm0755 target/release/tuna-extensions "%{install-root}%{bindir}/tuna-extensions"
       install -Dm0644 share/applications/org.tuna.Extensions.desktop \
         "%{install-root}%{datadir}/applications/org.tuna.Extensions.desktop"
+      install -Dm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
+        "%{install-root}%{datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg"
     fi
     for port in target/release/tuna-ext-*; do
       [ -x "$port" ] && [ -f "$port" ] || continue
