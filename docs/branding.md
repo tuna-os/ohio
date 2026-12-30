@@ -153,7 +153,10 @@ resolve to the same app.
 - [test-luks-install](../.github/workflows/test-luks-install.yml) requires
   the installed boot to have `splash` and the passphrase prompt to be
   Plymouth's graphical splash with Ohio's watermark (`luks-unlock.py
-  splash-check`, which finds the name where the theme draws it). The test boots
+  splash-check`, which finds the name where the theme draws it). The fireflies
+  never stop, so the test knows the theme is asking by its passphrase box
+  (`entry.png`, where `ohio.script` centres it): move the box and
+  `entry_box_shown` with it. The test boots
   with `plymouth.ignore-serial-consoles`, because a serial console otherwise
   puts Plymouth in text mode. The prompt is uploaded as
   `luks-e2e-screenshots-<channel>`.
