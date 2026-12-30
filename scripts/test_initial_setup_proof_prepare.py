@@ -87,6 +87,7 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
             "coredumpctl": 'echo "No coredumps found." >&2; exit 1\n',
             "journalctl": (
                 'echo "tuna-compositor[1639]: session services: display environment imported"\n'
+                'echo "gnome-initial-setup[2]: [ 12.345] xdg_toplevel#9.set_app_id(\\"tuna-initial-setup\\")"\n'
                 'for i in $(seq 1 80); do echo "line $i gdm tuna wayland"; done\n'
             ),
         }
@@ -115,6 +116,8 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
         # journal tail is dominated by Mesa noise from gnome-initial-setup.
         tuna_section = log.split("== tuna journal\n", 1)[1].split("== gdm.service\n")[0]
         self.assertIn("tuna-compositor[1639]: session services:", tuna_section)
+        # WAYLAND_DEBUG lines are left to the window sections.
+        self.assertNotIn("set_app_id", tuna_section)
         # That section is bounded to the last 60 matching lines.
         self.assertLessEqual(len(tuna_section.splitlines()), 60)
 
