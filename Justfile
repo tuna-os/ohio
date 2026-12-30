@@ -1158,7 +1158,7 @@ lint:
 # ── Desktop entry audit ──────────────────────────────────────────────
 # Assert no unguarded .desktop entry has an unresolved Exec= launch command
 # (guards against #171-class bugs such as CUPS defaulting to absent htmlview),
-# and no visible Tuna launcher lacks a full-colour icon.
+# and no visible Tuna or Ohio launcher lacks a full-colour icon.
 [group('test')]
 desktop-audit:
     #!/usr/bin/env bash
@@ -1175,7 +1175,7 @@ desktop-audit:
         "{{image_name}}:{{image_tag}}" \
         python3 - --root / < "{{justfile_directory()}}/scripts/check_desktop_entries.py"
 
-    echo "==> Checking Tuna launcher icons in {{image_name}}:{{image_tag}}..."
+    echo "==> Checking launcher icons in {{image_name}}:{{image_tag}}..."
     $SUDO_CMD podman run --rm -i --pull=never \
         "{{image_name}}:{{image_tag}}" \
         python3 - --root / < "{{justfile_directory()}}/scripts/check_launcher_icons.py"
