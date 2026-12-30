@@ -452,22 +452,25 @@ def activate_choice_row(root, choice, atspi) -> bool:
     return False
 
 
-def find_encryption_switch(root, atspi, win_w: int):
-    for node in iter_showing(root, atspi, win_w):
-        if "encrypt this disk" in node_own_text(node).lower():
-            stack = [node]
-            while stack:
-                cur = stack.pop()
-                if cur is None:
-                    continue
-                if cur.get_role() in (atspi.Role.SWITCH, atspi.Role.CHECK_BOX, atspi.Role.TOGGLE_BUTTON):
-                    return cur
-                for idx in range(cur.get_child_count() - 1, -1, -1):
-                    stack.append(cur.get_child_at_index(idx))
-            return node
-    for node in iter_showing(root, atspi, win_w):
-        if node.get_role() == atspi.Role.SWITCH:
-            return node
+def find_check_row(root, atspi, win_w: int, wanted: Callable[[list[str]], bool]):
+    """(list row, its CheckButton) for the first row whose texts are wanted.
+
+    The texts are the lowercased own texts of the row and its descendants.
+    """
+    for row in iter_showing(root, atspi, win_w, require_showing=False):
+        if row.get_role() != atspi.Role.LIST_ITEM:
+            continue
+        texts, check, stack = [], None, [row]
+        while stack:
+            cur = stack.pop()
+            if cur is None:
+                continue
+            texts.append(node_own_text(cur).lower())
+            if check is None and cur.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
+                check = cur
+            stack.extend(cur.get_child_at_index(i) for i in range(cur.get_child_count()))
+        if check is not None and wanted(texts):
+            return row, check
     return None
 
 
@@ -654,6 +657,9 @@ CHOICE_PAGES = (
     ),
 )
 
+# What the disk page says when it has no disk to offer.
+NO_DISK_MARKERS = ("no disks detected", "no eligible disks", "could not detect disks")
+
 # Pages whose rows are picked with a CheckButton. Their preferred tokens are
 # exact row titles.
 CHECK_ROW_STAGES = ("keyboard", "timezone")
@@ -763,6 +769,8 @@ def drive_wizard(
     confirmed = False
     welcome_tries = 0
     welcome_last_try: float | None = None
+    modal_last_try: float | None = None
+    row_pages: dict[str, dict] = {}
     choice_state = {
         "stage": "",
         "initial_next_tried": False,
@@ -985,6 +993,63 @@ def drive_wizard(
             choice_state["downs"] = 0
             send_walk_key("tab")
 
+    def handle_row_then_next(
+        win,
+        win_w: int,
+        win_h: int,
+        stage: str,
+        wanted: Callable[[list[str]], bool],
+    ) -> None:
+        """Check the wanted radio row, then press Next with it checked.
+
+        As on the keyboard page, the rows and their CheckButtons have no
+        AT-SPI actions, so an unchecked one takes a real key from the host.
+        One step per welcome_settle: a second Next on the disk page would
+        stack a second confirmation dialog.
+        """
+        state = row_pages.setdefault(
+            stage, {"last_try": None, "wait": None, "activated": False, "grabbed": False, "walks": 0}
+        )
+        now = time.monotonic()
+        wait = welcome_settle if state["wait"] is None else state["wait"]
+        if state["last_try"] is not None and now - state["last_try"] < wait:
+            return
+        found = find_check_row(win, atspi, win_w, wanted)
+        if found is None:
+            return
+        row, check = found
+        state["last_try"] = now
+        state["wait"] = None
+
+        if is_checked(check, atspi):
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
+            if btn_next is not None:
+                activate(btn_next)
+            return
+        if _has_action(check) and not state["activated"]:
+            state["activated"] = True
+            activate(check)
+            return
+        if _holds_focus(row, atspi):
+            print("[gui-install] Requesting host sendkey: ret", flush=True)
+            return
+        if not state["grabbed"]:
+            state["grabbed"] = True
+            if _grab_focus(check):
+                return
+
+        key = "tab"
+        focused = find_focused_node(win, atspi, win_w, win_h=win_h)
+        if _is_walkable_list_row(focused, atspi) and state["walks"] < MAX_LIST_DOWNS:
+            state["walks"] += 1
+            # Arrow keys stop at the ends of a list: head towards the row.
+            rows = list(iter_showing(win, atspi, win_w, require_showing=False))
+            key = "up" if focused in rows and rows.index(focused) > rows.index(row) else "down"
+        else:
+            state["walks"] = 0
+        state["wait"] = min(welcome_settle, WALK_KEY_INTERVAL)
+        print(f"[gui-install] Requesting host sendkey: {key}", flush=True)
+
     while time.monotonic() < deadline:
         win = get_window()
         cur_win = win
@@ -1044,26 +1109,29 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Disk confirm modal (if disk page was shown)
+        # Disk confirm dialog, opened by Next on the disk page
         if "confirm changes" in lower:
             log_stage("disk-confirm-modal")
             btn_apply = find_button(win, atspi, win_w, "Confirm Changes", require_sensitive=True, win_h=win_h)
-            if btn_apply is not None:
+            now = time.monotonic()
+            # Once: the dialog stays in the tree while it closes, and each
+            # click moves the wizard one page on.
+            if btn_apply is not None and (
+                modal_last_try is None or now - modal_last_try >= welcome_settle
+            ):
+                modal_last_try = now
                 activate(btn_apply)
             time.sleep(poll_interval)
             continue
 
-        # Disk page (only shown if != 1 eligible disk)
+        # Disk page: always shown. /dev/vda is the only disk ever erased.
         if "install location" in lower:
             log_stage("disk")
-            if "no disks detected" in lower:
+            if any(marker in lower for marker in NO_DISK_MARKERS):
                 raise RuntimeError(f"GUI installer detected no eligible disk:\n{joined}")
-            disk_row = find_choice_row(win, atspi, win_w, ("/dev/vda", "vda"), win_h=win_h)
-            if disk_row is not None and not is_checked(disk_row, atspi):
-                activate_choice_row(win, disk_row, atspi)
-            btn_auto = find_button(win, atspi, win_w, "Use Entire Disk", require_sensitive=True, win_h=win_h)
-            if btn_auto is not None:
-                activate(btn_auto)
+            handle_row_then_next(
+                win, win_w, win_h, "disk", lambda texts: any("/dev/vda" in t for t in texts)
+            )
             time.sleep(poll_interval)
             continue
 
@@ -1088,18 +1156,13 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Disk Encryption page
+        # Disk Encryption page: one radio row per choice, Passphrase
+        # preselected, so a plain install has to pick the unencrypted row.
         if "disk encryption" in lower:
             log_stage("encryption")
-            sw = find_encryption_switch(win, atspi, win_w)
-            if sw is not None and is_checked(sw, atspi):
-                print("[gui-install] Disabling disk encryption for plain install...", flush=True)
-                activate(sw)
-                time.sleep(poll_interval)
-                continue
-            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
-            if btn_next is not None:
-                activate(btn_next)
+            handle_row_then_next(
+                win, win_w, win_h, "encryption", lambda texts: "no encryption" in texts
+            )
             time.sleep(poll_interval)
             continue
 
