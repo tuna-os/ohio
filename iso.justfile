@@ -614,6 +614,14 @@ plain-test-qemu target installer_channel="stable":
                 failed=1
             fi
             ./scripts/initial-setup-walk.sh "{{plain-qemu-monitor-installed}}" "$OUT" "$name" || failed=1
+            # Temporary: keep the VM up for the account dump.
+            if [[ "$name" == default ]]; then
+                for _ in $(seq 1 80); do
+                    sudo grep -aq OHIO_INITIAL_SETUP_DIAG_END "$LOG" && break
+                    sleep 5
+                done
+                sudo grep -a '^ACCT \|ACCT ' "$LOG" || true
+            fi
         done
         [[ "$failed" == 0 ]]
     fi

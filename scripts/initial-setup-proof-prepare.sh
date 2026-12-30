@@ -73,7 +73,7 @@ UNIT
     cat > "$etc/ohio-e2e/initial-setup-diagnostics.sh" <<'DIAG'
 #!/usr/bin/bash
 # Long enough for Initial Setup to have drawn its window, or given up trying.
-sleep 75
+sleep 240
 jc() { journalctl -b --no-pager -o short-monotonic "$@" 2>&1; }
 # A WAYLAND_DEBUG line. There are thousands, so the journal sections drop them.
 wl='\[ *[0-9]+\.[0-9]+\] .*[a-z0-9_]+[#@][0-9]+\.[a-z_]+'
@@ -114,6 +114,11 @@ wl='\[ *[0-9]+\.[0-9]+\] .*[a-z0-9_]+[#@][0-9]+\.[a-z_]+'
     # Also finds a session whose processes are already gone.
     echo "== session, by name"
     jc | grep -Ei 'gdm|gnome-initial|gnome-session|tuna|coredump|segfault' | grep -Ev "$wl" | tail -n 250
+    echo "== account"
+    { getent passwd ohio || echo "no account named ohio"
+      loginctl list-sessions --no-pager 2>&1
+      jc | grep -Ei 'tuna-initial-setup|accounts-daemon|gdm-password|session opened|useradd|new user|GisSetup' |
+          grep -Ev "$wl" | grep -Ev 'MESA|radv' | tail -n 80; } | sed 's/^/ACCT /'
     echo OHIO_INITIAL_SETUP_DIAG_END
 } | cut -c1-300 > /dev/ttyS0
 DIAG

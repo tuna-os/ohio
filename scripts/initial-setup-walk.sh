@@ -114,7 +114,15 @@ for n in $(seq -f '%02g' 1 12); do
     settle
     save "$n-$current"
     case "$current" in
-        setup-complete) exit 0 ;;
+        setup-complete)
+            # Temporary: does the account get made, and does Start Using sign in?
+            if [ "$PREFIX" = default ]; then
+                sleep 10; shot; save 08-done-later
+                monitor "sendkey tab"; sleep 1; shot; save 09-start-focused
+                monitor "sendkey ret"; sleep 45; shot; save 10-after-start
+                sleep 30; shot; save 11-later
+            fi
+            exit 0 ;;
         about-you)
             type_text "$NAME"
             sleep 2 # username validation is delayed
