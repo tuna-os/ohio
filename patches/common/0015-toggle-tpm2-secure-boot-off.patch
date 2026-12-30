@@ -1,0 +1,40 @@
+Upstream-Status: Pending
+
+toggle-tpm2 enrolled the TPM without a PIN whether or not Secure Boot was on.
+With it off, PCR 7 does not tell one boot medium from another, so anything
+started on the computer can unlock the disk (tuna-os/ohio#590). Say so, and
+ask again with "No" preselected.
+Exit: drop when projectbluefin/common checks Secure Boot in this script.
+
+diff --git a/system_files/shared/usr/bin/luks-tpm2-autounlock b/system_files/shared/usr/bin/luks-tpm2-autounlock
+index fc1627c..16c9acf 100755
+--- a/system_files/shared/usr/bin/luks-tpm2-autounlock
++++ b/system_files/shared/usr/bin/luks-tpm2-autounlock
+@@ -52,6 +52,10 @@ find_root_luks_device() {
+     return 1
+ }
+ 
++secure_boot_enabled() {
++    [[ "$(mokutil --sb-state 2>&1)" == *"SecureBoot enabled"* ]]
++}
++
+ # Only run when executed directly; sourcing this file loads only functions.
+ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+     gum confirm --affirmative="Enable" --negative="Disable" "Toggle TPM2 auto-unlock"
+@@ -89,7 +93,15 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+             export SET_PIN_ARG="--tpm2-with-pin=yes"
+             ;;
+         1)
+-            echo "No PIN: the disk will unlock automatically whenever this machine boots any OS trusted by its current Secure Boot setup, including other boot media signed with the same keys. Set a PIN to prevent that."
++            if secure_boot_enabled; then
++                echo "No PIN: the disk will unlock automatically whenever this machine boots any OS trusted by its current Secure Boot setup, including other boot media signed with the same keys. Set a PIN to prevent that."
++            else
++                echo "Secure Boot is off. Without a PIN, anyone who has this computer can open the disk, for example by starting it from a USB stick."
++                if ! gum confirm --default=false "Unlock without a PIN anyway?"; then
++                    echo "Nothing changed."
++                    exit 0
++                fi
++            fi
+             ;;
+         *)
+             exit 0

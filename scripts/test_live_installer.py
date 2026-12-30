@@ -5,6 +5,7 @@ None of them needs D-Bus, a disk, QEMU or root.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -449,6 +451,50 @@ class Unlock(unittest.TestCase):
         self.assertIn("UNLOCK_CHOICES = ('tpm', 'passphrase')", application)
         self.assertIn("self.unlock = 'tpm'", application)
         self.assertIn("options.get('unlock', UNLOCK_TPM)", self.daemon())
+
+    def set_up_encryption(self, secure_boot_on: bool, chip: bool = True):
+        """Run the application's _set_up_encryption() against stand-in rows."""
+        source = (self.INSTALLER / "ui/installer.py").read_text()
+        method = next(node for node in ast.walk(ast.parse(source))
+                      if isinstance(node, ast.FunctionDef) and node.name == "_set_up_encryption")
+        scope = {"_": str, "UNLOCK_CHOICES": ("tpm", "passphrase"), "STRENGTH_WORDS": [""] * 6,
+                 "strength": strength}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "installer.py", "exec"), scope)
+        page = mock.MagicMock()
+        page.EncryptionRow.get_active.return_value = True
+        page.UnlockRow.selected = 0
+        page.UnlockRow.get_selected.side_effect = lambda: page.UnlockRow.selected
+        page.UnlockRow.set_selected.side_effect = lambda n: setattr(page.UnlockRow, "selected", n)
+        page.PassphraseRow.get_text.return_value = ""
+        page.ConfirmRow.get_text.return_value = ""
+        application = mock.MagicMock()
+        application.installer.encryption_blocker.return_value = "" if chip else "no chip"
+        scope["_set_up_encryption"](application, page, secure_boot_on)
+        return application.installer, page.UnlockRow
+
+    def test_with_secure_boot_on_the_chip_is_preselected(self) -> None:
+        installer, row = self.set_up_encryption(secure_boot_on=True)
+        self.assertEqual(installer.unlock, "tpm")
+        self.assertIn("Nothing to type", row.set_subtitle.call_args.args[0])
+
+    def test_with_secure_boot_off_a_passphrase_is_preselected(self) -> None:
+        installer, _row = self.set_up_encryption(secure_boot_on=False)
+        self.assertEqual(installer.unlock, "passphrase")
+
+    def test_choosing_the_chip_with_secure_boot_off_says_the_disk_is_open(self) -> None:
+        _installer, row = self.set_up_encryption(secure_boot_on=False)
+        row.selected = 0
+        update = row.connect.call_args.args[1]
+        update()
+        self.assertIn("anyone who has this computer can open the disk",
+                      row.set_subtitle.call_args.args[0])
+
+    def test_toggle_tpm2_is_patched_to_ask_again_with_secure_boot_off(self) -> None:
+        patch = "patches/common/0015-toggle-tpm2-secure-boot-off.patch"
+        self.assertIn(patch, (ROOT / "elements/bluefin/common.bst").read_text())
+        added = (ROOT / patch).read_text()
+        self.assertIn("mokutil --sb-state", added)
+        self.assertIn("gum confirm --default=false", added)
 
     def test_application_and_daemon_judge_the_passphrase_alike(self) -> None:
         application = (self.INSTALLER / "ui/installer.py").read_text()

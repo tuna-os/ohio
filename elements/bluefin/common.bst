@@ -44,6 +44,10 @@ sources:
 # pointing at the uninstalled goose-desktop (#462).
 - kind: patch
   path: patches/common/0014-keybindings-drop-goose-desktop.patch
+# toggle-tpm2: with Secure Boot off, ask again before enrolling without a PIN
+# (tuna-os/ohio#590).
+- kind: patch
+  path: patches/common/0015-toggle-tpm2-secure-boot-off.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding

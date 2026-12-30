@@ -198,7 +198,11 @@ only shows it.
   disk opens at startup in one of two ways, and the choice is a row of its
   own right under the switch ("Unlock at Startup"), not behind a dialog:
   - **Automatically**, the default: the TPM 2.0 unlocks the disk and
-    nothing is typed. It needs a TPM.
+    nothing is typed. It needs a TPM. With Secure Boot off the passphrase
+    is preselected instead, because the TPM then gives the key to anything
+    started on the computer; choosing this anyway says so on the row. With
+    Secure Boot on it is still not proof against theft: other media signed
+    with the same keys can reproduce the measurement (tuna-os/ohio#590).
   - **With a passphrase** the user sets in the installer and types at every
     start. The disk is not tied to the TPM at all, so this also works on a
     computer without one, or for someone who does not want a disk that
