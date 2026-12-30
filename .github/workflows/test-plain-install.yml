@@ -320,7 +320,7 @@ jobs:
           echo "final_url=https://raw.githubusercontent.com/${REPO}/ci-screenshots/${PATH_IN_REPO}" >> "$GITHUB_OUTPUT"
 
       - name: Upload desktop and branding proof
-        # The bare desktop with its wallpaper, the hovered Show Apps button and
+        # The bare desktop with its wallpaper, Show Apps at rest and hovered and
         # what drew it (scripts/show-apps-evidence.sh), Blueshell running fastfetch,
         # the branding proof's log (scripts/branding-proof.sh) and, after a
         # failed terminal proof, the session's state.
@@ -333,6 +333,7 @@ jobs:
             output/desktop-fastfetch.png
             output/branding-proof.log
             output/desktop-session-state.log
+            output/show-apps-rest.png
             output/show-apps-hover.png
             output/show-apps-evidence.log
           if-no-files-found: warn
