@@ -1461,5 +1461,16 @@ class CommonLeftoversTests(unittest.TestCase):
         self.assertIn("open-agent=['<Shift><Control><Super>a']", (ROOT / "files/dconf/15-tuna-agents").read_text())
 
 
+class GnomeTourTests(unittest.TestCase):
+    def test_no_element_ships_gnome_tour(self) -> None:
+        # Its pages teach GNOME Shell's gestures; Tuna Desktop has its own tour.
+        users = [
+            str(element.relative_to(ROOT))
+            for element in sorted((ROOT / "elements").rglob("*.bst"))
+            if re.search(r"^\s*-.*\bgnome-tour\.bst", element.read_text(), re.MULTILINE)
+        ]
+        self.assertEqual(users, [])
+
+
 if __name__ == "__main__":
     unittest.main()
