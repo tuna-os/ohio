@@ -129,6 +129,28 @@ class TunaExtensionPorts(unittest.TestCase):
         self.assertIn("cp -a share/tuna/extensions/screenshots/.", element)
 
 
+class TunaExtensionsWindow(unittest.TestCase):
+    """The Extensions window is built and installed (tuna-os/ohio#600)."""
+
+    ELEMENT = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+
+    def test_crate_is_built(self) -> None:
+        build = self.ELEMENT.split("cargo build", 1)[1].split("install-commands:", 1)[0]
+        self.assertIn("-p tuna-extensions-app", build)
+
+    def test_window_is_installed_unconditionally(self) -> None:
+        for name in (
+            "target/release/tuna-extensions ",
+            "org.tuna.Extensions.desktop",
+            "org.tuna.Extensions.svg",
+            "org.tuna.Extensions.service",
+            "org.tuna.Extensions.search-provider.ini",
+        ):
+            self.assertIn(name, self.ELEMENT)
+        # A guard would ship an image without the window and say nothing.
+        self.assertNotIn("-x target/release/tuna-extensions ]", self.ELEMENT)
+
+
 class TunaDock(unittest.TestCase):
     """Dakota ships Dash to Dock on; Ohio ships Tuna's dock on (#1507:
     an image's enabled-extensions default no longer turns it on)."""
