@@ -7,11 +7,15 @@ AppStream components, and the appstream:, flatpak: and flatpak+https:
 schemes. Tuna Desktop's App Details opens appstream:<id> with this handler.
 Bazaar declares no handler for .flatpakrepo files; Ohio's own
 tuna/flatpakrepo-handler.bst is the only one installed for them.
+Also name two defaults that a competing app would otherwise take:
+.flatpakrepo files for Ohio's handler (tuna-os/ohio#602), and audio/flac,
+which Decibels only declares under its old name, for Decibels
+(tuna-os/ohio#587).
 Exit: drop once common sets these defaults itself.
 
 --- a/system_files/bluefin/etc/xdg/mimeapps.list
 +++ b/system_files/bluefin/etc/xdg/mimeapps.list
-@@ -1,6 +1,11 @@
+@@ -1,6 +1,13 @@
  [Default Applications]
  application/pdf=org.gnome.Papers.desktop
  application/vnd.flatpak.ref=io.github.kolunmi.Bazaar.desktop
@@ -20,6 +24,8 @@ Exit: drop once common sets these defaults itself.
 +x-scheme-handler/appstream=io.github.kolunmi.Bazaar.desktop
 +x-scheme-handler/flatpak=io.github.kolunmi.Bazaar.desktop
 +x-scheme-handler/flatpak+https=io.github.kolunmi.Bazaar.desktop
++application/vnd.flatpak.repo=org.tunaos.ohio.FlatpakRepo.desktop
++audio/flac=org.gnome.Decibels.desktop
  application/vnd.appimage=noop.desktop
  image/avif=org.gnome.Loupe.desktop
  image/bmp=org.gnome.Loupe.desktop
