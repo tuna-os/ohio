@@ -73,6 +73,8 @@ depends:
   - tuna/bluetooth-kargs.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
+  # Weekly TRIM: util-linux's fstrim.timer.
+  - bluefin/fstrim.bst
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
   - bluefin/flatpak-apps.bst
@@ -95,8 +97,7 @@ depends:
   - bluefin/udev-groups.bst
   - bluefin/gnome-epub-thumbnailer.bst
   # Papers is preinstalled from Flathub as org.gnome.Papers instead of built
-  # from gnome-build-meta. common.bst grants that Flatpak read access to the
-  # Documentation PDF for the logo menu entry.
+  # from gnome-build-meta.
   # TunaOS wallpaper, fastfetch, accent and default terminal, in place of
   # Bluefin's wallpapers (docs/branding.md).
   - tuna/branding.bst
@@ -202,6 +203,7 @@ depends:
   - tuna/systemd-links-migrate.bst
   - tuna/nvidia-migrate.bst
   - tuna/signing-migrate.bst
+  - tuna/etc-labels-migrate.bst
   - tuna/bluefin-cli-migrate.bst
 
   # Incus — system container and VM manager.

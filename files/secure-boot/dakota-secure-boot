@@ -3,7 +3,8 @@
 #
 #   dakota-secure-boot enroll   Install the shim chain on the ESP, add a
 #                               firmware boot entry, and queue the Dakota key
-#                               for MOK enrollment. Interactive.
+#                               for MOK enrollment. Interactive; --yes skips
+#                               the question, for Settings, which asks itself.
 #   dakota-secure-boot update   Refresh the ESP copies from /usr when they
 #                               differ. No-op until enroll has run. Runs at
 #                               boot from dakota-secure-boot-update.service.
@@ -237,8 +238,8 @@ tpm_suspend() {
             echo "TPM disk unlock for $dev keeps working while you switch"
         else
             rm -f "$tpm_state/$uuid"
-            echo "Warning: could not keep TPM disk unlock working for $dev. Once Secure Boot"
-            echo "is on, unlock it with its passphrase and run 'ujust reseal-tpm-unlock'."
+            # One line on stderr: Settings shows the lines that start with "Warning:".
+            echo "Warning: could not keep TPM disk unlock working for $dev. Once Secure Boot is on, unlock it with its passphrase and set up automatic unlock again (Settings, Disk Encryption, or 'ujust reseal-tpm-unlock')." >&2
         fi
     done 3< <(luks_volumes)
 }
@@ -571,7 +572,10 @@ cmd_check() {
     fi
 }
 
+assume_yes=
+
 confirm() {
+    [ -z "$assume_yes" ] || return 0
     local reply
     read -r -p "$1 [y/N] " reply
     [[ "$reply" =~ ^[Yy]$ ]]
@@ -580,7 +584,7 @@ confirm() {
 cmd_enroll() {
     need_root
     [ -d /sys/firmware/efi ] || die "this system did not boot with UEFI"
-    [ -t 0 ] || die "interactive terminal required"
+    [ -n "$assume_yes" ] || [ -t 0 ] || die "interactive terminal required"
     for f in "$src/shimx64.efi" "$src/mmx64.efi" "$cert" "$sdboot"; do
         [ -f "$f" ] || die "missing $f; this image is not signed for Secure Boot"
     done
@@ -608,7 +612,7 @@ EOF
     fi
     if grep -q 'resume=' /proc/cmdline; then
         echo
-        echo "Warning: this system has hibernation configured (resume=), which lockdown blocks."
+        echo "Warning: this system has hibernation configured (resume=), which lockdown blocks." >&2
     fi
     echo
     confirm "Continue?" || exit 1
@@ -646,7 +650,10 @@ EOF
 }
 
 case "${1:-}" in
-    enroll) cmd_enroll ;;
+    enroll)
+        [ "${2:-}" != --yes ] || assume_yes=1
+        cmd_enroll
+        ;;
     update) cmd_update ;;
     status) cmd_status ;;
     check) cmd_check ;;
