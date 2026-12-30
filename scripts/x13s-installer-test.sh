@@ -27,13 +27,17 @@ credentials() {
     unit=$(printf '%s\n' '[Unit]' "After=$after" "Requires=$after" '[Service]' \
         'Type=oneshot' 'ImportCredential=x13s.script' 'TimeoutStartSec=infinity' \
         'ExecStart=/bin/bash ${CREDENTIALS_DIRECTORY}/x13s.script' \
-        'StandardOutput=tty' 'StandardError=tty' 'TTYPath=/dev/ttyAMA0' | base64 -w0)
+        'StandardOutput=journal' 'StandardError=journal' | base64 -w0)
     dropin=$(printf '%s\n' '[Unit]' 'Wants=x13s-test.service' | base64 -w0)
     printf '%s\n' \
         -smbios "type=11,value=io.systemd.credential.binary:systemd.extra-unit.x13s-test.service=$unit" \
         -smbios "type=11,value=io.systemd.credential.binary:systemd.unit-dropin.multi-user.target=$dropin" \
         -smbios "type=11,value=io.systemd.credential.binary:x13s.script=$(base64 -w0 <"$script")"
 }
+
+# The serial getty hangs up ttyAMA0, which kills any descriptor already open on
+# it. So the guest scripts reopen the port for every line.
+serial='exec > >(while IFS= read -r line; do printf "%s\\n" "$line" >/dev/ttyAMA0; done) 2>&1'
 
 # boot <log> <success-marker> <seconds> <qemu args...>
 boot() {
@@ -67,9 +71,12 @@ boot() {
     fi
 }
 
-cat >"$work/install.sh" <<'GUEST'
+echo "$serial" >"$work/install.sh"
+cat >>"$work/install.sh" <<'GUEST'
 set -euxo pipefail
-trap 'echo X13S_TEST_FAILED; systemctl poweroff' ERR
+trap 'echo X13S_TEST_FAILED; sleep 10; systemctl poweroff' ERR
+# Show that the install is still moving: sectors written to the target disk.
+(set +x; while sleep 300; do echo "installing: $(awk '{print $7}' /sys/block/vda/stat) sectors written"; done) &
 mkfs.ext4 -qF /dev/vdb
 umount /var/tmp || true
 mount /dev/vdb /var/tmp
@@ -82,10 +89,12 @@ jq -n --arg image "$(jq -er .image $media)" --arg target "$(jq -er .targetImgref
     >/tmp/recipe.json
 /usr/local/bin/fisherman /tmp/recipe.json
 echo X13S_INSTALL_OK
+sleep 10
 systemctl poweroff
 GUEST
 
-cat >"$work/booted.sh" <<'GUEST'
+echo "$serial" >"$work/booted.sh"
+cat >>"$work/booted.sh" <<'GUEST'
 set -uxo pipefail
 sleep 60
 bootc status
@@ -97,6 +106,7 @@ else
     systemctl --failed
     echo X13S_TEST_FAILED
 fi
+sleep 10
 systemctl poweroff
 GUEST
 
