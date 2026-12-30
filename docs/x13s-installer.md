@@ -1,8 +1,16 @@
 # ThinkPad X13s installer (experimental)
 
 The [x13s-installer](../.github/workflows/x13s-installer.yml) workflow makes
-`ohio-x13s-installer.iso`, kept as the run artifact `ohio-x13s-installer`.
-It is unsigned and no X13s has booted it yet.
+`ohio-x13s-installer.iso`. It installs it in an arm64 VM and, if that passes,
+publishes it to GHCR. It is unsigned and no X13s has booted it yet.
+
+Download it with [oras](https://oras.land/docs/installation), no sign-in needed
+(about 9 GB):
+
+```sh
+oras pull ghcr.io/tuna-os/ohio-x13s:installer-iso
+sha256sum -c ohio-x13s-installer.iso.sha256
+```
 
 1. In the firmware setup, turn Secure Boot off. If there is a "Linux" boot
    option, turn it on.
