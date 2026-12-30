@@ -12,6 +12,7 @@ import importlib.util
 import io
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1197,6 +1198,90 @@ printf '%s\\n' "$line" >> "{calls}"
         plain_sh = (ROOT / "scripts" / "plain-install-qemu.sh").read_text(encoding="utf-8")
         self.assertIn("GUI_INSTALL", plain_sh)
         self.assertIn("gui-install-guest.py", plain_sh)
+
+
+# Just enough of the account tools to run configure-live.sh's live-home code
+# under a scratch root.
+ACCOUNT_STUBS = r"""
+set -eu
+useradd() {
+    local home="$ROOT/home/${!#}"
+    while (($#)); do
+        [[ $1 != --home-dir ]] || home=$2
+        shift
+    done
+    command mkdir -p "$home"
+    echo "$home" >"$ROOT/passwd-home"
+}
+usermod() {
+    while (($#)); do
+        [[ $1 != --home ]] || echo "$2" >"$ROOT/passwd-home"
+        shift
+    done
+}
+getent() { echo "liveuser:x:1000:1000::$(cat "$ROOT/passwd-home"):/bin/bash"; }
+install() {
+    local args=()
+    while (($#)); do
+        case $1 in
+            -o | -g) shift 2 ;;
+            *) args+=("$1"); shift ;;
+        esac
+    done
+    command install "${args[@]}"
+}
+id() { :; }
+passwd() { :; }
+chown() { :; }
+"""
+
+
+class LiveHomeSurvivesBootTest(unittest.TestCase):
+    """The GUI proof's Welcome stall (issue #523): a keyring prompt and Initial
+    Setup covered the installer, because the live user's stamps and unit masks
+    sat under /home, which home.mount hides at boot."""
+
+    def test_stamps_and_masks_are_visible_after_home_mount(self):
+        mount = (ROOT / "files" / "bindmounts" / "home.mount").read_text(encoding="utf-8")
+        self.assertIn("What=/var/home\n", mount)
+        self.assertIn("Where=/home\n", mount)
+
+        script = (ROOT / "ohio" / "src" / "configure-live.sh").read_text(encoding="utf-8")
+
+        def section(start: str, end: str) -> str:
+            return start + script.split(start, 1)[1].split(end, 1)[0]
+
+        body = section("LIVE_USER=liveuser", "# Access to DRM devices") + section(
+            "# GNOME Initial Setup's per-user", "# \u2500\u2500 No lock screen"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "home").mkdir()
+            (root / "var" / "home").mkdir(parents=True)
+            body = re.sub(r"(?<![\w}])/(var/home|home)\b", lambda m: f"{root}/{m[1]}", body)
+            subprocess.run(
+                ["bash", "-c", f"ROOT={shlex.quote(tmp)}\n{ACCOUNT_STUBS}\n{body}"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            # The booted system: /var/home is bound over /home.
+            passwd_home = Path((root / "passwd-home").read_text(encoding="utf-8").strip())
+            relative = passwd_home.relative_to(root)
+            if relative.parts[0] == "home":
+                relative = Path("var") / relative
+            config = root / relative / ".config"
+            for stamp in (
+                "gnome-initial-setup-done",
+                "gnome-initial-setup-ai-assistant-done",
+                "gnome-initial-setup-online-accounts-done",
+            ):
+                self.assertTrue((config / stamp).is_file(), f"{stamp} is hidden at boot")
+            for unit in ("oo7-daemon.service", "oo7-portal.service"):
+                mask = config / "systemd" / "user" / unit
+                self.assertTrue(mask.is_symlink(), f"{unit} is not masked at boot")
+                self.assertEqual(os.readlink(mask), "/dev/null")
 
 
 if __name__ == "__main__":
