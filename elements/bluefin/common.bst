@@ -126,6 +126,14 @@ config:
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
 
+    # common lets wheel run `bootc upgrade` without a password, and sudoers
+    # accepts any arguments there, including `--apply`, which reboots (#592).
+    # Ohio updates as root from tuna-update.service, so it needs no rule.
+    # Upstream: system_files/shared/etc/sudoers.d/001-bootc in
+    # https://github.com/projectbluefin/common. Drop this once common stops
+    # shipping it. scripts/check_sudoers.py checks the composed image.
+    rm -f "%{install-root}%{sysconfdir}/sudoers.d/001-bootc"
+
     # Automatic updates are tuna/updates.bst's timers, not uupd. Drop common's
     # uupd units and their triggers, and point `ujust update` at the new
     # units. Fail if upstream renames them, so uupd cannot come back unseen.
