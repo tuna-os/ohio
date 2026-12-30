@@ -50,6 +50,8 @@ sources:
 # Logo menu: Documentation opens tunaos.org/docs, and no Ask Bluefin (#605).
 - kind: patch
   path: patches/common/0015-logo-menu-tunaos-docs.patch
+- kind: patch
+  path: patches/common/0015-zshrc-append-brew.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding

@@ -732,6 +732,13 @@ class BazaarDefaultsTests(unittest.TestCase):
         self.assertIn("+application/vnd.flatpak.repo=org.tunaos.ohio.FlatpakRepo.desktop\n", patch)
         self.assertIn("+audio/flac=org.gnome.Decibels.desktop\n", patch)
 
+    def test_zsh_appends_homebrew_to_path(self) -> None:
+        # Brew ahead of /usr/bin replaces system tools (tuna-os/ohio#588).
+        patch = (ROOT / "patches/common/0015-zshrc-append-brew.patch").read_text()
+        self.assertIn("brew shellenv | grep -Ev '\\bPATH=')", patch)
+        self.assertIn("+  path+=(/home/linuxbrew/.linuxbrew/bin", patch)
+        self.assertIn("0015-zshrc-append-brew.patch", (ROOT / "elements/bluefin/common.bst").read_text())
+
     def test_the_hook_answers_every_stage(self) -> None:
         script = ROOT / "files/tuna/bazaar/tuna-hooks.sh"
 
