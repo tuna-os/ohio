@@ -1,0 +1,32 @@
+Upstream-Status: Accepted
+Exit: Drop when elements/gnome-build-meta.bst's ref lists libmediainfo under
+localsearch's runtime depends. The fix is only on master; gnome-51 needs a backport.
+Subject: localsearch: Make libmediainfo a runtime dependency
+
+Backport of
+https://gitlab.gnome.org/GNOME/gnome-build-meta/-/commit/d3baf292261e37c87aa7597aeceaacff06875707
+(https://gitlab.gnome.org/GNOME/gnome-build-meta/-/merge_requests/5076).
+
+MediaInfo is required by the corresponding extract module. Without it,
+LocalSearch indexes no metadata for Ogg, FLAC, WebM and other media.
+
+diff --git a/elements/core-deps/localsearch.bst b/elements/core-deps/localsearch.bst
+index 02f997ad..03a60b14 100644
+--- a/elements/core-deps/localsearch.bst
++++ b/elements/core-deps/localsearch.bst
+@@ -9,7 +9,6 @@ sources:
+ build-depends:
+ - (@): include/gcc-for-recc.yml
+ - buildsystems/meson.bst
+-- core-deps/libmediainfo.bst
+ - core-deps/python-dbusmock.bst
+ - freedesktop-sdk.bst:components/asciidoc.bst
+ - freedesktop-sdk.bst:components/docbook-xsl.bst
+@@ -24,6 +23,7 @@ depends:
+ - core-deps/libcue.bst
+ - core-deps/libgsf.bst
+ - core-deps/libgxps.bst
++- core-deps/libmediainfo.bst
+ - core-deps/libosinfo.bst
+ - core-deps/libzip.bst
+ - core-deps/totem-pl-parser.bst

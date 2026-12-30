@@ -179,6 +179,7 @@ validate:
     python3 -m unittest scripts.test_launcher_icons
     python3 -m unittest scripts.test_show_apps_icon
     python3 -m unittest scripts.test_sudoers
+    python3 -m unittest scripts.test_extract_modules
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
@@ -1154,6 +1155,11 @@ lint:
         bootc container lint
 
     BUILD_IMAGE_NAME="{{image_name}}" BUILD_IMAGE_TAG="{{image_tag}}" just desktop-audit
+
+    echo "==> Checking LocalSearch extractor modules in {{image_name}}:{{image_tag}}..."
+    $SUDO_CMD podman run --rm -i --pull=never \
+        "{{image_name}}:{{image_tag}}" \
+        python3 - --root / < "{{justfile_directory()}}/scripts/check_extract_modules.py"
 
 # ── Desktop entry audit ──────────────────────────────────────────────
 # Assert no unguarded .desktop entry has an unresolved Exec= launch command
