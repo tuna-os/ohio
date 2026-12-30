@@ -44,6 +44,9 @@ sources:
 # pointing at the uninstalled goose-desktop (#462).
 - kind: patch
   path: patches/common/0014-keybindings-drop-goose-desktop.patch
+# Launchers: ChairLift and the help-link handler say Ohio, not Bluefin (#598).
+- kind: patch
+  path: patches/common/0015-desktop-entries-ohio.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
