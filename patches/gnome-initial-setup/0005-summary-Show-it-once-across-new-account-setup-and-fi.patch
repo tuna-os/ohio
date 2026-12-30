@@ -1,0 +1,63 @@
+From c87756509ee2643791d4c45621135f8fa05ef89e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 03:44:16 +0000
+Subject: [PATCH] summary: Show it once across new-account setup and first
+ login (TunaOS)
+
+New-account setup ends on the summary page, and the first login then runs
+existing-user mode for the Online Accounts and AI Assistant pages, which
+ended on the summary page again. The copy worker gives an account made by
+new-account setup gnome-initial-setup-done, so when existing-user mode
+finds it, the summary page writes the stamps and quits as it is shown.
+
+An account made elsewhere, such as by the installer, has no such stamp and
+sees the page once. The page stays in the list, so the page before it keeps
+its Next and Skip buttons.
+
+Upstream-Status: Inappropriate [existing-user mode runs pages only with the TunaOS patches]
+---
+ .../pages/summary/gis-summary-page.c          | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/gnome-initial-setup/pages/summary/gis-summary-page.c b/gnome-initial-setup/pages/summary/gis-summary-page.c
+index c10c623..f6972f8 100644
+--- a/gnome-initial-setup/pages/summary/gis-summary-page.c
++++ b/gnome-initial-setup/pages/summary/gis-summary-page.c
+@@ -196,6 +196,24 @@ done_cb (GtkButton *button, GisSummaryPage *page)
+     }
+ }
+ 
++/* TunaOS: one "All done" page (tuna-os/ohio#533). The copy worker gives an
++ * account made by new-account setup its done stamp, so that person has seen
++ * this page, and their first login ends without showing it again. */
++static gboolean
++finish_if_summary_seen (GisDriver *driver)
++{
++  g_autofree char *stamp = g_build_filename (g_get_user_config_dir (),
++                                             "gnome-initial-setup-done", NULL);
++
++  if (gis_driver_get_mode (driver) != GIS_DRIVER_MODE_EXISTING_USER ||
++      !g_file_test (stamp, G_FILE_TEST_EXISTS))
++    return FALSE;
++
++  gis_ensure_stamp_files (driver);
++  g_application_quit (G_APPLICATION (driver));
++  return TRUE;
++}
++
+ static void
+ save_data_cb (GError *error,
+               gpointer user_data)
+@@ -219,6 +237,9 @@ save_data_cb (GError *error,
+       adw_dialog_present (dialog, GTK_WIDGET (page));
+     }
+ 
++  if (error == NULL && finish_if_summary_seen (page->driver))
++    return;
++
+   gis_driver_get_user_permissions (page->driver,
+                                    &priv->user_account,
+                                    &priv->user_password);
+-- 
+2.56.1
+

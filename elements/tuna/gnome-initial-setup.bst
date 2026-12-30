@@ -26,6 +26,10 @@
 #   (#511). Pending upstream; drop it once a GNOME release says the same
 #   and gnome-build-meta ships it.
 #
+# - 0005 ends first login without the summary page where the account already
+#   has gnome-initial-setup-done, which new-account setup's copy worker gives
+#   it, so "All done" shows once (#533). Carried as long as 0001 and 0002.
+#
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Initial Setup to a new release, rebase the patches
 # onto it. The build tools are freedesktop-sdk's meson stack in place of
