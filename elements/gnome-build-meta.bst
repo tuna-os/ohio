@@ -47,6 +47,9 @@ config:
     # can keep copies out of clipboard history (see the element)
     sdk/gtk.bst: tuna/gtk.bst
 
+    # Ohio: xdg-desktop-portal with the SaveRestore portal (see the element)
+    core-deps/xdg-desktop-portal-base.bst: tuna/xdg-desktop-portal-base.bst
+
     # Ohio: Settings with Tuna Desktop's colour filter rows on the Seeing
     # page (see the element)
     core/gnome-control-center.bst: tuna/gnome-control-center.bst
