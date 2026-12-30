@@ -154,6 +154,7 @@ validate:
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_gui_install scripts.test_initramfs_list scripts.test_gdm_custom_migrate
     python3 -m unittest scripts.test_luks_unlock
     python3 -m unittest scripts.test_blueshell_sources
+    python3 -m unittest scripts.test_oci_labels
     python3 -m unittest scripts.test_signing_migrate
     python3 -m unittest scripts.test_bst_progress
     python3 -m unittest scripts.test_cas_restore_stream
