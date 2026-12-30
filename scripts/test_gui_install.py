@@ -239,6 +239,135 @@ class FakeAtspi:
         return True
 
 
+class HostKeys(io.StringIO):
+    """Stands in for plain-install-qemu.sh: hands each requested key on."""
+
+    def __init__(self, on_key):
+        super().__init__()
+        self._on_key = on_key
+        self._seen = 0
+
+    def write(self, s):
+        n = super().write(s)
+        lines = self.getvalue().splitlines()
+        for line in lines[self._seen:]:
+            if line.startswith("[gui-install] Requesting host sendkey: "):
+                self._on_key(line.split(": ", 1)[1])
+        self._seen = len(lines)
+        return n
+
+
+class BundlePages:
+    """The disk and encryption pages as the pinned installer bundle draws them.
+
+    The disk page is always shown and has no button of its own: the header
+    Next opens the "Confirm Changes" dialog. Encryption is one radio row per
+    choice with Passphrase preselected, so Next is insensitive until another
+    row is checked. No row or radio has AT-SPI actions; only Return on the
+    focused one checks it.
+    """
+
+    CHOICES = ("No encryption", "Passphrase")
+
+    def __init__(self, test, *, disks=("/dev/vda",), checked_disk="/dev/vda",
+                 grab_focus_works=True, focus=None):
+        self.test = test
+        self.disks = disks
+        self.checked_disk = checked_disk
+        self.encryption = "Passphrase"
+        self.grab_focus_works = grab_focus_works
+        self.focus = focus
+        self.page = "disk"
+        self.sendkeys = []
+        self.disk_next = 0
+        self.confirmed = []
+        # Polls that still show the old page after a click.
+        self.dialog_delay = 0
+        self.close_delay = 0
+        self._pending = []
+
+    def _go_after(self, polls, page):
+        self._pending = [polls, page]
+
+    def _row(self, title, key, checked, labels=()):
+        base = ("visible", "showing", "enabled", "sensitive")
+        focused = ("focused",) if self.focus == key else ()
+        if self.grab_focus_works:
+            focus = {"on_focus": lambda: setattr(self, "focus", key)}
+        else:
+            focus = {"focus_error": RuntimeError("atspi_error")}
+        radio = FakeNode(
+            "", FakeAtspi.Role.RADIO_BUTTON,
+            states=base + (("checked",) if checked else ()), **focus,
+        )
+        return FakeNode(
+            title, FakeAtspi.Role.LIST_ITEM, states=base + focused,
+            children=[radio, *(FakeNode(t, FakeAtspi.Role.LABEL) for t in (title, *labels))],
+        )
+
+    def window(self):
+        if self._pending:
+            if self._pending[0] <= 0:
+                self.page = self._pending[1]
+                self._pending = []
+            else:
+                self._pending[0] -= 1
+        if self.page in ("disk", "modal"):
+            rows = [
+                self._row("QEMU HARDDISK", ("disk", d), self.checked_disk == d,
+                          (f"64.0 GB \u00b7 {d}",))
+                for d in self.disks
+            ]
+            nodes = [
+                FakeNode("Install Location", FakeAtspi.Role.LABEL),
+                FakeNode("", FakeAtspi.Role.LIST, children=rows),
+            ]
+            if self.page == "modal":
+                nodes += [
+                    FakeNode("Confirm Changes", FakeAtspi.Role.LABEL),
+                    FakeNode("Cancel", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: None),
+                    FakeNode("Confirm Changes", FakeAtspi.Role.PUSH_BUTTON, on_activate=self._confirm),
+                ]
+            return self.test._window_with_pages(
+                nodes, next_sensitive=self.checked_disk is not None, on_next=self._disk_next
+            )
+        rows = [
+            self._row(c, ("encryption", i), self.encryption == c)
+            for i, c in enumerate(self.CHOICES)
+        ]
+        return self.test._window_with_pages(
+            [
+                FakeNode("Disk Encryption", FakeAtspi.Role.LABEL),
+                FakeNode("", FakeAtspi.Role.LIST, children=rows),
+            ],
+            next_sensitive=self.encryption == "No encryption",
+            on_next=lambda: setattr(self, "page", "user"),
+        )
+
+    def _disk_next(self):
+        self.disk_next += 1
+        self._go_after(self.dialog_delay, "modal")
+
+    def _confirm(self):
+        self.confirmed.append(self.checked_disk)
+        self._go_after(self.close_delay, "encryption")
+
+    def key(self, key):
+        self.sendkeys.append(key)
+        if self.focus is None:
+            if key == "tab":
+                self.focus = ("disk", self.disks[0]) if self.page == "disk" else ("encryption", 0)
+            return
+        page, which = self.focus
+        if key in ("up", "down") and page == "encryption":
+            step = -1 if key == "up" else 1
+            self.focus = (page, max(0, min(which + step, len(self.CHOICES) - 1)))
+        elif key == "ret" and page == "disk":
+            self.checked_disk = which
+        elif key == "ret":
+            self.encryption = self.CHOICES[which]
+
+
 class GuiInstallTests(unittest.TestCase):
     def setUp(self):
         self.drv = load_gui_driver()
@@ -262,10 +391,16 @@ class GuiInstallTests(unittest.TestCase):
         )
 
     def test_drives_full_wizard_from_welcome_to_done_with_btrfs_summary(self):
-        state = {"page": "welcome", "lang_picked": False, "kb_picked": False, "encrypted": True, "user": {}}
+        state = {"page": "welcome", "lang_picked": False, "kb_picked": False, "user": {}}
+        bundle = BundlePages(self)
 
         def make_page():
             p = state["page"]
+            if p == "bundle":
+                if bundle.page == "user":
+                    p = state["page"] = "user"
+                else:
+                    return bundle.window()
             if p == "welcome":
                 row = FakeNode(
                     "Install Installs to your internal disk",
@@ -314,22 +449,9 @@ class GuiInstallTests(unittest.TestCase):
                 skip = FakeNode(
                     "Skip",
                     FakeAtspi.Role.PUSH_BUTTON,
-                    on_activate=lambda: state.__setitem__("page", "encryption"),
+                    on_activate=lambda: state.__setitem__("page", "bundle"),
                 )
-                return self._window_with_pages([skip], next_sensitive=True, on_next=lambda: state.__setitem__("page", "encryption"))
-            if p == "encryption":
-                sw_states = ("visible", "showing", "enabled", "sensitive", "checked") if state["encrypted"] else ("visible", "showing", "enabled", "sensitive")
-                sw = FakeNode(
-                    "Encrypt this disk",
-                    FakeAtspi.Role.SWITCH,
-                    states=sw_states,
-                    on_activate=lambda: state.__setitem__("encrypted", not state["encrypted"]),
-                )
-                return self._window_with_pages(
-                    [FakeNode("Disk Encryption", FakeAtspi.Role.LABEL), sw],
-                    next_sensitive=True,
-                    on_next=lambda: state.__setitem__("page", "user"),
-                )
+                return self._window_with_pages([skip], next_sensitive=True, on_next=lambda: state.__setitem__("page", "bundle"))
             if p == "user":
                 def setter(field):
                     return lambda val: state["user"].__setitem__(field, val)
@@ -374,21 +496,95 @@ class GuiInstallTests(unittest.TestCase):
                 )
             raise AssertionError(p)
 
-        outcome = self.drv.drive_wizard(
-            get_window=make_page,
-            atspi=FakeAtspi,
-            fullname="Ohio Test",
-            username="ohiotest",
-            password="ohiotest",
-            expected_image="ghcr.io/tuna-os/ohio:stable",
-            poll_interval=0.0,
-            timeout=5.0,
-            welcome_settle=0.0,
-        )
+        with contextlib.redirect_stdout(HostKeys(bundle.key)):
+            outcome = self.drv.drive_wizard(
+                get_window=make_page,
+                atspi=FakeAtspi,
+                fullname="Ohio Test",
+                username="ohiotest",
+                password="ohiotest",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.0,
+                timeout=5.0,
+                stall_timeout=1.0,
+                welcome_settle=0.0,
+            )
         self.assertTrue(outcome["finished"])
-        self.assertFalse(state["encrypted"])
+        self.assertEqual(bundle.confirmed, ["/dev/vda"])
+        self.assertEqual(bundle.encryption, "No encryption")
+        self.assertEqual(bundle.sendkeys, ["ret"])
         self.assertEqual(state["user"]["user"], "ohiotest")
         self.assertEqual(state["page"], "done")
+
+    def _drive_bundle_pages(self, bundle, *, welcome_settle=0.0):
+        """Run from the disk page until the user page shows."""
+
+        def get_window():
+            win = bundle.window()
+            if bundle.page != "user":
+                return win
+            return self._window_with_pages(
+                [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+            )
+
+        with contextlib.redirect_stdout(HostKeys(bundle.key)):
+            outcome = self._drive_bundle(get_window, welcome_settle)
+        self.assertTrue(outcome["finished"])
+
+    def _drive_bundle(self, get_window, welcome_settle=0.0):
+        return self.drv.drive_wizard(
+            get_window=get_window,
+            atspi=FakeAtspi,
+            fullname="Test",
+            username="tester",
+            password="tester",
+            expected_image="ghcr.io/tuna-os/ohio:stable",
+            poll_interval=0.01,
+            timeout=15.0,
+            stall_timeout=2.0,
+            welcome_settle=welcome_settle,
+        )
+
+    def test_disk_page_checks_vda_before_next_when_another_disk_is_checked(self):
+        bundle = BundlePages(self, disks=("/dev/sda", "/dev/vda"), checked_disk="/dev/sda")
+        self._drive_bundle_pages(bundle)
+        self.assertEqual(bundle.confirmed, ["/dev/vda"])
+
+    def test_disk_page_never_presses_next_without_vda(self):
+        bundle = BundlePages(self, disks=("/dev/sda",), checked_disk="/dev/sda")
+        with self.assertRaisesRegex(RuntimeError, "stalled.*last stage: disk"):
+            self._drive_bundle(bundle.window)
+        self.assertEqual(bundle.disk_next, 0)
+
+    def test_disk_page_fails_fast_without_an_eligible_disk(self):
+        for title in ("No disks detected", "No eligible disks", "Could not detect disks"):
+            with self.subTest(title=title):
+                win = self._window_with_pages(
+                    [
+                        FakeNode("Install Location", FakeAtspi.Role.LABEL),
+                        FakeNode(title, FakeAtspi.Role.LIST_ITEM),
+                    ],
+                    next_sensitive=False,
+                )
+                with self.assertRaisesRegex(RuntimeError, "no eligible disk"):
+                    self._drive_bundle(lambda: win)
+
+    def test_slow_dialog_gets_one_next_and_one_confirm(self):
+        # A second Next would stack a second dialog, and a second Confirm
+        # would move the carousel past the encryption page.
+        bundle = BundlePages(self)
+        bundle.dialog_delay = bundle.close_delay = 5
+        self._drive_bundle_pages(bundle, welcome_settle=0.3)
+        self.assertEqual(bundle.disk_next, 1)
+        self.assertEqual(bundle.confirmed, ["/dev/vda"])
+
+    def test_encryption_page_walks_up_to_no_encryption_when_grab_focus_fails(self):
+        self.drv.WALK_KEY_INTERVAL = 0.0
+        bundle = BundlePages(self, grab_focus_works=False, focus=("encryption", 1))
+        bundle.page = "encryption"
+        self._drive_bundle_pages(bundle)
+        self.assertEqual(bundle.encryption, "No encryption")
+        self.assertEqual(bundle.sendkeys, ["up", "ret"])
 
     def test_confirm_page_rejects_xfs_fallback(self):
         win = self._window_with_pages(
