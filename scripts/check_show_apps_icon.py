@@ -7,6 +7,10 @@ in the button (tuna-os/tuna-desktop#3727) leaves no such grid, and neither does
 a dock that is hidden, covered or dimmed: look at the screenshot.
 
 Takes a binary PGM, or anything ImageMagick's convert turns into one.
+
+For scripts/show-apps-evidence.sh, --locate SCREENSHOT prints the screen's size
+and the Show Apps button's centre, and --changed BEFORE AFTER X Y the share of
+the button at X,Y that differs between two screenshots, in percent.
 """
 from __future__ import annotations
 
@@ -91,7 +95,60 @@ def check(path: Path) -> str | None:
     return problem
 
 
+def dock_right(width: int, height: int, data: bytes) -> int | None:
+    """Where the dock's padding row ends: a centred run of one dark grey, or None.
+
+    The rounded corners make it about 34px past the last button's centre at 1x.
+    """
+    # The rows of its top and bottom padding, clear of the icons at 1x.
+    for up in (84, 18):
+        row = data[(height - up) * width:(height - up + 1) * width]
+        left = right = width // 2
+        fill = row[right]
+        while left > 0 and abs(row[left - 1] - fill) <= 5:
+            left -= 1
+        while right < width - 1 and abs(row[right + 1] - fill) <= 5:
+            right += 1
+        # Wallpaper runs to the screen's edge or lies off centre.
+        if (fill < 100 and 0 < left and right < width - 1 and right - left >= 100
+                and abs(left + right - (width - 1)) <= 8):
+            return right
+    return None
+
+
+def locate(path: Path) -> tuple[int, int, int, int, str]:
+    """Screen width and height, the Show Apps button's centre, and how it was found."""
+    width, height, data = read_pgm(path)
+    bright = {(x, y) for y in range(max(0, height - BAND), height) for x in range(width)
+              if data[y * width + x] >= BRIGHT}
+    for cx, cy, _ in grids(dots(blobs(bright))):
+        return width, height, round(cx), round(cy), "the 3x3 dot grid"
+    # Show Apps is the last item of the centred dock, 50 rows from the bottom.
+    row = height - 50
+    right = dock_right(width, height, data)
+    if right is not None:
+        return width, height, right - 34, row, "no grid: the end of the dock"
+    return width, height, width // 2 + 100, row, "no grid: a guess from the dock's usual place"
+
+
+def changed(before: Path, after: Path, x: int, y: int) -> int:
+    """Percentage of the button's pixels that differ between two screenshots."""
+    width, height, old = read_pgm(before)
+    new_width, new_height, new = read_pgm(after)
+    if (width, height) != (new_width, new_height):
+        raise ValueError("the screenshots differ in size")
+    box = [j * width + i for j in range(max(0, y - 32), min(height, y + 32))
+           for i in range(max(0, x - 32), min(width, x + 32))]
+    return 100 * sum(abs(old[p] - new[p]) > 8 for p in box) // len(box)
+
+
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--locate":
+        print(*locate(Path(sys.argv[2])))
+        return 0
+    if len(sys.argv) == 6 and sys.argv[1] == "--changed":
+        print(changed(Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])))
+        return 0
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} SCREENSHOT", file=sys.stderr)
         return 2
