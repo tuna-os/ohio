@@ -157,13 +157,13 @@ validate:
     python3 -m unittest scripts.test_bst_progress
     python3 -m unittest scripts.test_cas_restore_stream
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow scripts.test_image_installer_workflow
-    python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
+    python3 -m unittest scripts.test_image_signing scripts.test_ghcr_push scripts.test_patched_sources
     python3 -m unittest scripts.test_nsswitch_sss scripts.test_mdns scripts.test_sssd_build
     python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof scripts.test_strip_own_size
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate scripts.test_flatpak_preinstall scripts.test_flatpak_preinstall_notify
-    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_initial_setup_proof_prepare scripts.test_branding_proof
+    python3 -m unittest scripts.test_spiel_tts_proof scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_initial_setup_proof_prepare scripts.test_branding_proof
     python3 -m unittest scripts.test_mimeapps_migrate
     python3 -m unittest scripts.test_systemd_links_migrate
     python3 -m unittest scripts.test_nvidia_migrate
@@ -175,6 +175,7 @@ validate:
     python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
     python3 -m unittest scripts.test_launcher_icons
+    python3 -m unittest scripts.test_show_apps_icon
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst

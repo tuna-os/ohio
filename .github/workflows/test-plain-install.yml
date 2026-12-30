@@ -30,6 +30,8 @@ on:
       - 'scripts/desktop-fastfetch-proof.sh'
       - 'scripts/valent-proof.sh'
       - 'scripts/fastfetch-ocr-match.sh'
+      - 'scripts/check_show_apps_icon.py'
+      - 'scripts/show-apps-evidence.sh'
       - 'scripts/vte_term.py'
       - 'scripts/spiel-proof.py'
       - 'scripts/orca-spiel-proof.py'
@@ -320,7 +322,8 @@ jobs:
           echo "final_url=https://raw.githubusercontent.com/${REPO}/ci-screenshots/${PATH_IN_REPO}" >> "$GITHUB_OUTPUT"
 
       - name: Upload desktop and branding proof
-        # The bare desktop with its wallpaper, Blueshell running fastfetch,
+        # The bare desktop with its wallpaper, the hovered Show Apps button and
+        # what drew it (scripts/show-apps-evidence.sh), Blueshell running fastfetch,
         # the branding proof's log (scripts/branding-proof.sh) and, after a
         # failed terminal proof, the session's state.
         if: always()
@@ -332,6 +335,8 @@ jobs:
             output/desktop-fastfetch.png
             output/branding-proof.log
             output/desktop-session-state.log
+            output/show-apps-hover.png
+            output/show-apps-evidence.log
           if-no-files-found: warn
           retention-days: 14
 

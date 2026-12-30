@@ -1,9 +1,11 @@
-# Tuna Setup (apps/tuna-setup in hanthor/rune-adwaita): GNOME Initial Setup's
-# first-login pages on Rune. A drop-in points gnome-initial-setup-first-login.service
-# at tuna-initial-setup, which starts the app named by app= in
-# /etc/tuna/initial-setup.conf (TUNA_INITIAL_SETUP overrides it) and starts
-# gnome-initial-setup instead when that says gnome, when tuna-setup is missing,
-# or when it exits before writing gnome-initial-setup-done.
+# Tuna Setup (apps/tuna-setup in hanthor/rune-adwaita): GNOME Initial Setup
+# remade on Rune, for a computer with no account and for a first login.
+# Drop-ins point gnome-initial-setup.service and
+# gnome-initial-setup-first-login.service at tuna-initial-setup, which starts
+# the app named in /etc/tuna/initial-setup.conf (TUNA_INITIAL_SETUP overrides
+# it) and starts gnome-initial-setup instead when that says gnome, when
+# tuna-setup is missing, or when it exits before finishing. The polkit rules,
+# session files and copy worker are GNOME Initial Setup's own.
 #
 # Pinned, not tracked (scripts/update_sources.py): the Rune revision has to be
 # the one rune-adwaita's Cargo.toml names. To move it, set the two refs and run
@@ -15,7 +17,7 @@ sources:
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   track: main
-  ref: 8c9e3d4d2a8676db9f5a3548901e10003ea95bd2
+  ref: 692430c46552f0f3ce54c23a742a5a012a65cbe6
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: .deps/rune
@@ -460,4 +462,5 @@ config:
   - install -Dm0644 apps/tuna-setup/NOTICE.md "%{install-root}%{datadir}/licenses/tuna-setup/NOTICE.md"
   - install -Dm0755 ohio/tuna-initial-setup "%{install-root}%{libexecdir}/tuna-initial-setup"
   - install -Dm0644 ohio/10-tuna-setup.conf "%{install-root}%{indep-libdir}/systemd/user/gnome-initial-setup-first-login.service.d/10-tuna-setup.conf"
+  - install -Dm0644 ohio/10-tuna-setup-new-user.conf "%{install-root}%{indep-libdir}/systemd/user/gnome-initial-setup.service.d/10-tuna-setup.conf"
   - install -Dm0644 ohio/initial-setup.conf "%{install-root}%{sysconfdir}/tuna/initial-setup.conf"

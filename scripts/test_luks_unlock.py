@@ -322,6 +322,63 @@ class PromptWait(TempFiles):
         self.assertEqual((code, events), (2, []))
 
 
+class AnimatedSplash(TempFiles):
+    """Ohio's own theme never stops moving, so no two frames are identical."""
+
+    def run_qemu(self, box):
+        """Animated frames with the name, and the passphrase box if `box`."""
+        entry_w, entry_h = 20, 8
+        entry = self.write("entry.ppm", ppm(entry_w, entry_h, b"\xf4" * (entry_w * entry_h * 3)))
+        mark = self.write("mark.ppm", ppm(MARK_W, MARK_H, mark_pixels()))
+        # ohio.script: the lock and the box are one row, centred on the screen.
+        left = (SCREEN_W - luks.LOCK_WIDTH - entry_w) // 2 + luks.LOCK_WIDTH
+        top = (SCREEN_H - entry_h) // 2
+        serial = self.write("serial.log", "no cryptsetup status line\n")
+        frames, sent, clock = itertools.count(), [], [0.0]
+
+        def screendump(sock, path):
+            screen = screen_pixels(MARK_X, MARK_Y)
+            screen[next(frames) % 300] = 255  # a firefly
+            if box:
+                for y in range(top, top + entry_h):
+                    i = (y * SCREEN_W + left) * 3
+                    screen[i:i + entry_w * 3] = b"\xf4" * (entry_w * 3)
+            pathlib.Path(path).write_bytes(ppm(SCREEN_W, SCREEN_H, screen))
+            return 19.5, str(bytes(screen).__hash__())
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        env = {"OHIO_PLYMOUTH_WATERMARK": mark, "OHIO_PLYMOUTH_ENTRY": entry}
+        code = 0
+        with mock.patch.dict(luks.os.environ, env, clear=True), \
+                mock.patch.object(luks.time, "time", lambda: clock[0]), \
+                mock.patch.object(luks.time, "sleep", sleep), \
+                mock.patch.object(luks, "qemu_screendump", screendump), \
+                mock.patch.object(luks, "qemu_send_passphrase",
+                                  side_effect=lambda *a: sent.append(clock[0])), \
+                mock.patch.object(luks, "run_wait_boot"), \
+                mock.patch("shutil.copy2"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                luks.run_qemu(self.missing, "secret", serial)
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, len(sent)
+
+    def test_the_passphrase_box_is_the_prompt(self):
+        self.assertEqual(self.run_qemu(box=True), (0, 1))
+
+    def test_the_splash_without_the_box_is_not_a_prompt(self):
+        self.assertEqual(self.run_qemu(box=False), (1, 0))
+
+    def test_the_recipe_passes_the_box(self):
+        recipe = (SCRIPT.parents[2] / "iso.justfile").read_text(encoding="utf-8")
+        self.assertIn("files/plymouth/ohio/entry.png", recipe)
+        self.assertIn('OHIO_PLYMOUTH_ENTRY="$ENTRY"', recipe)
+
+
 class InitialSetupBootWait(TempFiles):
     """GNOME Initial Setup's welcome page redraws every 5 s (#489)."""
 

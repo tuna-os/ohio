@@ -14,12 +14,18 @@
 # terminal, the proof types <password> into it. A failure leaves the session's
 # state in desktop-session-state.log beside <out.png>.
 #
-#   desktop-fastfetch-proof.sh <ssh_port> <monitor_socket> <user> <password> <out.png>
+#   desktop-fastfetch-proof.sh <ssh_port> <monitor_socket> <user> <password> \
+#       <out.png> <boot_screenshot>
+#
+# <boot_screenshot> is the frame plain-wait-boot took of the booted desktop:
+# the proof checks the dock's Show Apps icon in it, and only warns. It also
+# saves the hovered icon and the system's details beside <out.png>
+# (scripts/show-apps-evidence.sh).
 #
 # Needs sshpass, socat, imagemagick and tesseract on the host.
 set -euo pipefail
 
-PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT=${5:?}
+PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT=${5:?}; BOOT_SHOT=${6:?}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
       -o ConnectTimeout=5 -o PreferredAuthentications=password)
@@ -30,7 +36,7 @@ trap 'rm -rf "$WORK"' EXIT
 monitor() {
     local prefix=""
     test -w "$MONITOR" || prefix=sudo
-    echo "$1" | $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
+    echo "$1" | timeout 20 $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
 }
 
 # A key press keeps the idle session from turning its display off: QEMU then
@@ -43,12 +49,16 @@ wake() { monitor "sendkey ctrl"; }
 # tesseract reads nothing from that dark dialog as it is (run 51659164810), so
 # look for it on a thresholded, inverted copy. That text is only for finding the
 # prompt: fastfetch is never matched against it.
+keyring_prompt_up() {
+    timeout 60 convert "$1" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
+    timeout 60 tesseract "${WORK}/keyring.png" stdout 2>/dev/null > "${WORK}/keyring.txt" || true
+    grep -qi 'keyring' "${WORK}/keyring.txt" &&
+        grep -qiE 'is locked|Authentication required' "${WORK}/keyring.txt"
+}
+
 KEYRING_TYPED=0
 dismiss_keyring_prompt() {
-    convert "$OUT" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
-    tesseract "${WORK}/keyring.png" stdout 2>/dev/null > "${WORK}/keyring.txt" || true
-    grep -qi 'keyring' "${WORK}/keyring.txt" &&
-        grep -qiE 'is locked|Authentication required' "${WORK}/keyring.txt" || return 0
+    keyring_prompt_up "${1:-$OUT}" || return 0
     if [ "$KEYRING_TYPED" = 0 ]; then
         echo "the locked login keyring's prompt covers the desktop: typing the password"
         local i
@@ -59,6 +69,23 @@ dismiss_keyring_prompt() {
         echo "::warning::the keyring prompt is still there after the password: cancelling it"
         monitor "sendkey esc"
     fi
+}
+
+# The keyring prompt, if it is up, would dim and cover the dock: look again
+# after each dismissal, so that one the password does not unlock is cancelled.
+clear_keyring_prompt() {
+    local attempt
+    for attempt in 1 2 3 4; do
+        rm -f "${WORK}/dock.ppm"
+        wake && monitor "screendump ${WORK}/dock.ppm" || return 1
+        sleep 2
+        [ -r "${WORK}/dock.ppm" ] || timeout 10 sudo chown "$(id -u):$(id -g)" "${WORK}/dock.ppm" || return 1
+        keyring_prompt_up "${WORK}/dock.ppm" || return 0
+        [ "$attempt" = 4 ] || dismiss_keyring_prompt "${WORK}/dock.ppm"
+        # Unlocking takes a moment.
+        sleep 5
+    done
+    echo "::warning::Show Apps evidence: the keyring prompt is still up after $(( attempt - 1 )) attempts to dismiss it"
 }
 
 # After a failed read-back: is the session locked, crashed or only blank?
@@ -92,6 +119,28 @@ sleep 20
 # screenshot; the script fails at the end.
 BRANDING=0
 bash "$HERE/branding-proof.sh" "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" || BRANDING=$?
+# Show Apps in the dock is a 3x3 dot grid (tuna-os/tuna-desktop#3727). Read it
+# from the boot screenshot, taken before this proof: the frames taken here may be
+# dimmed by the keyring prompt. Only a warning, so that it cannot hold back a
+# promotion.
+# In CI QEMU runs under sudo, so the dump may belong to root.
+[ ! -e "$BOOT_SHOT" ] || [ -r "$BOOT_SHOT" ] || sudo chown "$(id -u):$(id -g)" "$BOOT_SHOT"
+SHOW_APPS=$(python3 "$HERE/check_show_apps_icon.py" "$BOOT_SHOT" 2>&1) ||
+    echo "::warning::Show Apps icon: ${SHOW_APPS##*$'\n'}"
+echo "$SHOW_APPS"
+# The hovered icon and what drew it, before any window covers the dock. Only
+# evidence: nothing here changes the proof's result.
+clear_keyring_prompt || echo "::warning::Show Apps evidence: could not look for a keyring prompt"
+timeout 420 bash "${OHIO_SHOW_APPS_EVIDENCE:-$HERE/show-apps-evidence.sh}" \
+    "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" "$BOOT_SHOT" ||
+    echo "::warning::Show Apps evidence: the collection failed or timed out"
+# It may also come up late, or stay: judge the frame that was taken.
+HOVER_SHOT="$(dirname "$OUT")/show-apps-hover.png"
+if [ -e "$HOVER_SHOT" ] && keyring_prompt_up "$HOVER_SHOT"; then
+    covered="the keyring prompt covers the hovered frame: it does not show the dock"
+    echo "::warning::Show Apps evidence: $covered"
+    echo "warning: $covered" >>"$(dirname "$OUT")/show-apps-evidence.log" || true
+fi
 
 APP=org.tunaos.blueshell
 BLUESHELL=0

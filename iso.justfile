@@ -489,8 +489,11 @@ luks-unlock-qemu target:
         WATERMARKS+=("$ppm")
     done
     WATERMARK=$(IFS=:; echo "${WATERMARKS[*]}")
+    # The theme's passphrase box: how the prompt is seen on an animated splash.
+    ENTRY=$(mktemp --suffix=.ppm)
+    convert files/plymouth/ohio/entry.png -background black -alpha remove -alpha off -depth 8 "ppm:$ENTRY"
     echo "Unlocking LUKS on installed QEMU VM..."
-    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" LUKS_PROMPT_WAIT="${LUKS_PROMPT_WAIT:-0}" python3 "{{target}}/src/luks-unlock.py" qemu \
+    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" OHIO_PLYMOUTH_ENTRY="$ENTRY" LUKS_PROMPT_WAIT="${LUKS_PROMPT_WAIT:-0}" python3 "{{target}}/src/luks-unlock.py" qemu \
         "{{luks-qemu-monitor-installed}}" \
         "$PASSPHRASE" \
         "{{luks-qemu-serial-installed}}"
@@ -567,6 +570,11 @@ plain-test-qemu target installer_channel="stable":
         }
         trap '[[ $? == 0 ]] || proof_failed' EXIT
     fi
+    # The desktop proof hovers the dock (scripts/show-apps-evidence.sh): an
+    # absolute pointer, and a QMP socket to move it.
+    if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+        export OHIO_INSTALLED_QEMU_ARGS="${OHIO_INSTALLED_QEMU_ARGS:-} -device qemu-xhci -device usb-tablet -qmp unix:{{plain-qemu-monitor-installed}}.qmp,server,nowait"
+    fi
     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
          luks-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
@@ -577,9 +585,12 @@ plain-test-qemu target installer_channel="stable":
     # DESKTOP_PROOF=1: the install turned on autologin and sshd; prove a
     # terminal on the Tuna desktop runs fastfetch (after projectbluefin/utah).
     if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+        # What iso-sd-boot put on the ISO, for the Show Apps evidence.
+        OHIO_PAYLOAD_REF_FILE="{{output_dir}}/{{target}}-payload-ref" \
         ./scripts/desktop-fastfetch-proof.sh {{installed-ssh-port}} \
             "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
-            "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}"
+            "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}" \
+            "/tmp/plain-screenshot-final.ppm"
     fi
     # INITIAL_SETUP_PROOF=1: the install has no user, so the unit from
     # scripts/initial-setup-proof-prepare.sh prints a serial marker once
