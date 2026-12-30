@@ -120,6 +120,13 @@ plain-test-qemu ohio` omits the user to boot into Initial Setup. Only the
 console arguments are changed after the install, so the installed boot is
 visible on serial.
 
+GNOME Initial Setup pages must fit 1280x800 at the default text size and with
+Large Text (1.25): the window and its header-bar controls are wholly on the
+screen, and page content may scroll inside the window but is never cut off
+without a way to reach it. To check, dispatch `test-plain-install.yml` with
+`initial_setup_proof=true`, which runs `scripts/initial-setup-walk.sh`, and
+look at the screenshots in the `initial-setup-proof` artifact.
+
 The ISO ships `/etc/bootc-installer/recipe.json` with an `imgref`, because
 fisherman's probe reports no image on this dmsquash-live media
 (tuna-os/fisherman#589). Without it the GUI matches no `images.json` entry and
