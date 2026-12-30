@@ -44,6 +44,8 @@ sources:
 # pointing at the uninstalled goose-desktop (#462).
 - kind: patch
   path: patches/common/0014-keybindings-drop-goose-desktop.patch
+- kind: patch
+  path: patches/common/0015-zshrc-append-brew.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding

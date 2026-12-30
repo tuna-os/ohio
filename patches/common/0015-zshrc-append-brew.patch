@@ -1,0 +1,21 @@
+Upstream-Status: Pending
+
+Append Homebrew to PATH in zsh, as profile.d/brew.sh does for bash and fish
+(tuna-os/ohio#588). Exit: drop once common does this itself.
+
+diff --git a/system_files/bluefin/etc/zshrc b/system_files/bluefin/etc/zshrc
+index 79b1cd4..064eb48 100644
+--- a/system_files/bluefin/etc/zshrc
++++ b/system_files/bluefin/etc/zshrc
+@@ -15,7 +15,10 @@
+ 
+ # Brew completions must be linked and on fpath before compinit scans it.
+ if [[ -o interactive ]] && [[ -d /home/linuxbrew/.linuxbrew ]]; then
+-  eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
++  # Append, as /etc/profile.d/brew.sh does, so brew cannot shadow system tools.
++  eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv | grep -Ev '\bPATH=')"
++  typeset -U path
++  path+=(/home/linuxbrew/.linuxbrew/bin /home/linuxbrew/.linuxbrew/sbin)
+   if type brew &>/dev/null; then
+     if [[ -w /home/linuxbrew/.linuxbrew ]]; then
+       if [[ ! -L "$(brew --prefix)/share/zsh/site-functions/_brew" ]]; then
