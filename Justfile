@@ -178,6 +178,7 @@ validate:
     python3 -m unittest scripts.test_bluefin_cli_migrate
     python3 -m unittest scripts.test_launcher_icons
     python3 -m unittest scripts.test_show_apps_icon
+    python3 -m unittest scripts.test_zsh_brew_path
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
