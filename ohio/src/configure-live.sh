@@ -117,7 +117,7 @@ systemctl mask \
     bluefin-swapfile-init.service var-swap-swapfile.swap \
     flatpak-preinstall.service dakota-secure-boot-update.service \
     bluefin-remove-installer.service ublue-booted-image.service \
-    uupd.timer bootc-fetch-apply-updates.timer boot.automount \
+    tuna-update.timer bootc-fetch-apply-updates.timer boot.automount \
     efi.automount systemd-boot-random-seed.service \
     systemd-boot-update.service \
     sleep.target suspend.target hibernate.target hybrid-sleep.target

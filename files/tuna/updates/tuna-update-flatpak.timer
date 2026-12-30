@@ -1,0 +1,8 @@
+[Unit]
+Description=Automatic updates of this user's Flatpaks
+
+[Timer]
+# Not at once on login: the network and the session settle first.
+OnStartupSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=10m
