@@ -238,8 +238,8 @@ tpm_suspend() {
             echo "TPM disk unlock for $dev keeps working while you switch"
         else
             rm -f "$tpm_state/$uuid"
-            echo "Warning: could not keep TPM disk unlock working for $dev. Once Secure Boot"
-            echo "is on, unlock it with its passphrase and run 'ujust reseal-tpm-unlock'."
+            # One line on stderr: Settings shows the lines that start with "Warning:".
+            echo "Warning: could not keep TPM disk unlock working for $dev. Once Secure Boot is on, unlock it with its passphrase and set up automatic unlock again (Settings, Disk Encryption, or 'ujust reseal-tpm-unlock')." >&2
         fi
     done 3< <(luks_volumes)
 }
@@ -612,7 +612,7 @@ EOF
     fi
     if grep -q 'resume=' /proc/cmdline; then
         echo
-        echo "Warning: this system has hibernation configured (resume=), which lockdown blocks."
+        echo "Warning: this system has hibernation configured (resume=), which lockdown blocks." >&2
     fi
     echo
     confirm "Continue?" || exit 1
