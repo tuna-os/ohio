@@ -1330,8 +1330,10 @@ config:
     for patch in .deps/rune-adwaita/patches/rune-*.patch; do
       patch -d .deps/rune -p1 < "$patch"
     done
-    # One program at a time: each is linked with fat LTO (runa/Cargo.toml),
-    # and the two links at once run a build runner out of memory.
+    # runa/Cargo.toml asks for fat LTO in one codegen unit, and linking
+    # even one program that way runs a build runner out of memory. Thin LTO
+    # fits; one program at a time keeps the peak down.
+    export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
     cargo build --offline --frozen --release --bin runa-tuna
     cargo build --offline --frozen --release --bin tuna-settings
 
