@@ -183,6 +183,42 @@ toggle-network-monitoring:
         gum style --foreground 82 "✓ Enabled. Restart Mission Center to see per-process network usage."
     fi
 
+# Turn system virtualisation (libvirt "QEMU/KVM" connection) on or off
+[group('System')]
+toggle-virtualisation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -t 0 ]; then
+        echo "Interactive terminal required" >&2
+        exit 1
+    fi
+    # libvirt's modular daemons, local sockets only (no virtproxyd, TCP or TLS):
+    # https://libvirt.org/daemons.html
+    sockets=()
+    services=()
+    for driver in qemu interface network nodedev nwfilter secret storage; do
+        sockets+=("virt${driver}d.socket" "virt${driver}d-ro.socket" "virt${driver}d-admin.socket")
+        services+=("virt${driver}d.service")
+    done
+    sockets+=(virtlogd.socket virtlogd-admin.socket virtlockd.socket virtlockd-admin.socket)
+    enabled=1
+    for unit in "${sockets[@]}"; do
+        systemctl is-enabled --quiet "$unit" 2>/dev/null || enabled=0
+    done
+    if [ "$enabled" = 1 ]; then
+        echo "System virtualisation is enabled."
+        echo "Shut down system virtual machines before disabling it."
+        gum confirm "Disable it?" || exit 0
+        sudo systemctl disable --now "${sockets[@]}"
+        sudo systemctl stop "${services[@]}"
+        gum style --foreground 245 "Disabled. Virtual machines, disks and networks were not removed."
+    else
+        echo "System virtualisation is disabled."
+        gum confirm "Enable it?" || exit 0
+        sudo systemctl enable --now "${sockets[@]}"
+        gum style --foreground 82 "✓ Enabled. virt-manager's QEMU/KVM connection may ask for an administrator password."
+    fi
+
 # Seal TPM disk unlock to the current boot state, after firmware or Secure Boot changes
 [group('System')]
 reseal-tpm-unlock:
