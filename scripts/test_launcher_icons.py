@@ -77,6 +77,24 @@ class LauncherIconTests(unittest.TestCase):
         self.launcher("org.gnome.Thing", "Icon=thing-symbolic")
         self.assertPasses()
 
+    def test_ohios_own_launchers_need_a_hicolor_icon(self):
+        self.launcher("org.tuna.Shell", "Icon=computer")
+        for prefix in ("org.projectbluefin.dakota", "io.projectbluefin.dakota"):
+            self.launcher(f"{prefix}.Thing", "Icon=network-vpn")
+            self.assertFails(f"{prefix}.Thing.desktop: icon network-vpn is not in hicolor")
+            self.theme_icon("network-vpn")
+            self.assertPasses()
+            (self.root / "usr/share/icons/hicolor/scalable/apps/network-vpn.svg").unlink()
+            (self.root / f"usr/share/applications/{prefix}.Thing.desktop").unlink()
+
+    def test_tailscale_setup_installs_its_icon(self):
+        name = "org.projectbluefin.dakota.TailscaleSetup"
+        entry = (ROOT / f"files/tailscale/{name}.desktop").read_text()
+        self.assertIn(f"\nIcon={name}\n", entry)
+        self.assertTrue((ROOT / f"files/tailscale/{name}.svg").is_file())
+        element = (ROOT / "elements/bluefin/tailscale-setup.bst").read_text()
+        self.assertIn(f"icons/hicolor/scalable/apps/{name}.svg", element)
+
     def test_only_the_desktop_entry_group_counts(self):
         self.launcher("org.tuna.Shell", "Icon=computer", "[Desktop Action a]", "Icon=a-symbolic")
         self.assertPasses()

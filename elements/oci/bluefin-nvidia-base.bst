@@ -112,6 +112,9 @@ config:
       python3 /desktop-check-tool/desktop-check-tool/check_desktop_entries.py --root /layer
 
     - |
+      python3 /desktop-check-tool/desktop-check-tool/check_sudoers.py --root /layer
+
+    - |
       cd "%{install-root}"
       build-oci <<EOF
       mode: oci
