@@ -30,6 +30,7 @@ depends:
   # an unused seatd daemon without a seat group.
   - tuna/seatd-preset.bst
   - tuna/fstrim.bst
+  - tuna/sudoers-modes.bst
   # xprop for at-spi2-core's Xwayland hook, which publishes AT_SPI_BUS (#159).
   - tuna/xprop.bst
   # GNOME Shell's and Mutter's schemas and Settings' shortcut lists, which
