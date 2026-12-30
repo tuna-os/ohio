@@ -37,13 +37,16 @@ sources:
 # the launcher open Ohio's issue form instead (#163).
 - kind: patch
   path: patches/common/0012-report-ohio-issue-form.patch
-# uwelcome: point issues and docs links at Ohio's issue form and docs.tunaos.org (#462).
+# uwelcome: point issues and docs links at Ohio's issue form and tunaos.org/docs (#462).
 - kind: patch
   path: patches/common/0013-uwelcome-ohio-links.patch
 # Keybindings: drop the Ctrl+Alt+BackSpace and Super+Shift+Return shortcuts
 # pointing at the uninstalled goose-desktop (#462).
 - kind: patch
   path: patches/common/0014-keybindings-drop-goose-desktop.patch
+# Logo menu: Documentation opens tunaos.org/docs, and no Ask Bluefin (#605).
+- kind: patch
+  path: patches/common/0015-logo-menu-tunaos-docs.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -114,18 +117,6 @@ config:
     if [ -n "$linuxbrew_refs" ]; then
       printf '%s\n' "$linuxbrew_refs" >&2
       echo "ERROR: /var/home/linuxbrew references above break brew bottle-prefix detection — fix them in projectbluefin/common" >&2
-      exit 1
-    fi
-
-    # Papers is preinstalled as a Flatpak, which cannot see the host's
-    # /usr/share/doc by default. common's logo-menu Documentation entry now
-    # passes the PDF through the document portal (`--file-forwarding ... @@
-    # <pdf> @@`), so Ohio's old --filesystem override is gone. Fail if
-    # upstream drops the forwarding, since the menu entry would then open
-    # nothing.
-    DOC_MENU="system_files/bluefin/etc/dconf/db/distro.d/04-bluefin-custom-command-menu"
-    if [ "$(sed -n '\#flatpak run --file-forwarding org\.gnome\.Papers @@ /usr/share/doc/bluefin/bluefin\.pdf @@#p' "$DOC_MENU" | wc -l)" != 1 ]; then
-      echo "ERROR: common's Documentation menu entry no longer forwards the PDF to Papers; re-fit the access" >&2
       exit 1
     fi
 
