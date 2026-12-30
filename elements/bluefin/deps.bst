@@ -72,6 +72,8 @@ depends:
   - tuna/bluetooth-kargs.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
+  # Weekly TRIM: util-linux's fstrim.timer.
+  - bluefin/fstrim.bst
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
   - bluefin/flatpak-apps.bst
