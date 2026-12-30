@@ -36,6 +36,9 @@ COPIES = {
     "usr/share/libcamera/ipa/softisp/ov5675.yaml": ROOT / "files/x13s/ov5675.yaml",
     "usr/lib/modules-load.d/x13s-camera.conf": ROOT / "files/x13s/x13s-camera.conf",
     "usr/lib/udev/rules.d/70-x13s-camera.rules": ROOT / "files/x13s/70-x13s-camera.rules",
+    "usr/lib/udev/rules.d/72-x13s-video-encoder.rules": ROOT / "files/x13s/72-x13s-video-encoder.rules",
+    "usr/lib/udev/rules.d/90-x13s-nvme-wakeup.rules": ROOT / "files/x13s/90-x13s-nvme-wakeup.rules",
+    "usr/lib/NetworkManager/conf.d/90-x13s-wifi.conf": ROOT / "files/x13s/90-x13s-wifi.conf",
     "usr/libexec/x13s-bt-address": ROOT / "files/x13s/bt-address.py",
     "usr/lib/systemd/system/x13s-bt-address.service": ROOT / "files/x13s/x13s-bt-address.service",
 }

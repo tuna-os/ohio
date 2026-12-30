@@ -77,7 +77,7 @@ mkdir -p "$work/add/usr/lib/modules/$kver"
 cp "$work/full/usr/lib/modules/$kver"/modules.* "$work/add/usr/lib/modules/$kver/"
 
 # The kernel unpacks concatenated archives in order, so later files win.
-cp "$repo"/files/x13s/{ov5675.yaml,x13s-camera.conf,70-x13s-camera.rules,bt-address.py,x13s-bt-address.service} \
+cp "$repo"/files/x13s/{ov5675.yaml,x13s-camera.conf,bt-address.py,x13s-bt-address.service,90-x13s-wifi.conf,*.rules} \
     "$work/context/"
 # systemd ignores a unit in .wants that is not a link. COPY keeps links only inside a directory.
 mkdir "$work/context/wants"
@@ -119,7 +119,8 @@ COPY 10-x13s.toml /usr/lib/bootc/kargs.d/10-x13s.toml
 # Colour matrix for the front camera (from tihonove/x13s-camera-tuning, CC0).
 COPY ov5675.yaml /usr/share/libcamera/ipa/softisp/ov5675.yaml
 COPY x13s-camera.conf /usr/lib/modules-load.d/x13s-camera.conf
-COPY 70-x13s-camera.rules /usr/lib/udev/rules.d/70-x13s-camera.rules
+COPY *.rules /usr/lib/udev/rules.d/
+COPY 90-x13s-wifi.conf /usr/lib/NetworkManager/conf.d/90-x13s-wifi.conf
 # The Bluetooth controller stays hidden until it is given an address.
 COPY bt-address.py /usr/libexec/x13s-bt-address
 COPY x13s-bt-address.service /usr/lib/systemd/system/x13s-bt-address.service
