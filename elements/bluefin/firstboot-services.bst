@@ -25,6 +25,7 @@ config:
   - install -Dm644 "flatpak-preinstall.service.d/condition-check.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/condition-check.conf"
   - install -Dm644 "flatpak-preinstall.service.d/archive-locale.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/archive-locale.conf"
   - install -Dm644 "flatpak-preinstall.service.d/offline-retry.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/offline-retry.conf"
+  - install -Dm644 "flatpak-preinstall.service.d/unused-cleanup.conf" "%{install-root}/usr/lib/systemd/system/flatpak-preinstall.service.d/unused-cleanup.conf"
   - install -Dm644 "flatpak-preinstall/ohio_flatpak_preinstall.py" "%{install-root}/usr/lib/ohio/python/ohio_flatpak_preinstall.py"
   - install -Dm755 "flatpak-preinstall/ohio-flatpak-preinstall" "%{install-root}/usr/libexec/ohio-flatpak-preinstall"
   - install -Dm755 "flatpak-preinstall/ohio-flatpak-preinstall-notify" "%{install-root}/usr/libexec/ohio-flatpak-preinstall-notify"
