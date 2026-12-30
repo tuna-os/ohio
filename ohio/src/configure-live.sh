@@ -245,6 +245,9 @@ LREOF
 # arm64 has no ttyS0: the marker goes to whichever console the kernel chose.
 if [[ "$(uname -m)" == aarch64 ]]; then
     sed -i 's|^TTYPath=.*|TTYPath=/dev/console|' /usr/lib/systemd/system/live-ready.service
+    # This unit waits for a partition labelled "persist", which the ThinkPad
+    # X13s does not have, and holds the live boot until it times out.
+    systemctl mask tqftpserv-populate-readwrite.service
 fi
 systemctl enable live-ready.service
 

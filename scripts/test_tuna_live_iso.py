@@ -114,6 +114,14 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertIn('.imgref = $image', embed)
         self.assertIn('.default_image = $image | .images[0].imgref = $image', embed)
 
+    def test_arm64_live_skips_waits_for_absent_x13s_devices(self):
+        arm_kargs = re.search(r'ARCH_KARGS="( .*)"', text(SRC / "build-iso.sh"))[1].split()
+        self.assertIn("systemd.tpm2_wait=0", arm_kargs)
+        arm_block = re.search(
+            r'if \[\[ "\$\(uname -m\)" == aarch64 \]\]; then\n(.*?)\nfi\n',
+            text(SRC / "configure-live.sh"), re.S)[1]
+        self.assertIn("systemctl mask tqftpserv-populate-readwrite.service", arm_block)
+
     def test_recipe_workaround_documents_upstream_issue_and_removal(self):
         # AGENTS.md ("Standing order: fix it upstream"): while Ohio ships
         # recipe.json as a workaround, configure-live.sh must state what is
