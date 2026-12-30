@@ -2,7 +2,8 @@
 Description=Remove SELinux labels carried into /etc so image updates reach it
 Documentation=https://github.com/tuna-os/ohio/issues/583
 DefaultDependencies=no
-After=local-fs.target systemd-remount-fs.service
+# After the NVIDIA cleanup, so the two never edit /etc at once.
+After=local-fs.target systemd-remount-fs.service ohio-nvidia-migrate.service
 # Early: what it repairs includes PAM, dconf and unit enablement.
 Before=sysinit.target ohio-pam-migrate.service ohio-signing-migrate.service
 Conflicts=shutdown.target

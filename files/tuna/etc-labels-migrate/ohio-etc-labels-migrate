@@ -88,9 +88,13 @@ def describe(path: Path) -> tuple[str, int, int, int, str] | None:
     return None
 
 
+def under_link(image: Path, rel: str) -> bool:
+    return any((image / parent).is_symlink() for parent in Path(rel).parents)
+
+
 def in_image(image: Path, rel: str) -> tuple[str, int, int, int, str] | None:
     """describe() inside a mounted image, never following its symlinks out of it."""
-    if any((image / parent).is_symlink() for parent in Path(rel).parents):
+    if under_link(image, rel):
         return None
     return describe(image / rel)
 
@@ -107,7 +111,9 @@ def plan_repairs(etc: Path, booted: Path, older: list[Path]) -> list[dict[str, s
     """Return {"path", "action"} for the unedited files the merge left stale."""
     plans: list[dict[str, str]] = []
     for rel, path in walk(etc):
-        if PROTECTED.fullmatch(rel):
+        # A directory the image turned into a link still provides what is below
+        # it, so nothing there counts as dropped.
+        if PROTECTED.fullmatch(rel) or under_link(booted, rel):
             continue
         live = describe(path)
         if live is None or live[0] == "dir":
@@ -155,26 +161,51 @@ def put_link(target: Path, to: str) -> None:
     os.replace(temporary, target)
 
 
+def unfinished(backup_base: Path) -> tuple[Path, dict[str, Any]] | None:
+    """The backup of a run that was interrupted, if the latest one is."""
+    try:
+        backup_dir, manifest = load_backup_manifest(backup_base, None, "/etc label")
+    except FileNotFoundError:
+        return None
+    return None if manifest.get("complete", True) else (backup_dir, manifest)
+
+
 def apply(etc: Path, booted: Path | None, older: list[Path], backup_base: Path) -> dict[str, Any]:
     labels = find_labels(etc)
     if not labels:
         return {"labels": 0, "repaired": [], "backup_id": None}
-    plans = plan_repairs(etc, booted, older) if booted and older else []
+    plans = plan_repairs(etc, booted, older) if booted else []
+    plans = [plan for plan in plans if describe(etc / plan["path"]) is not None]
 
-    # Back up everything before the first change.
-    backup_id, backup_dir = new_backup_dir(backup_base)
-    entries = [
-        {"path": plan["path"], "action": plan["action"], **save_entry(etc / plan["path"], backup_dir, index)}
-        for index, plan in enumerate(plans)
-    ]
-    removed_dirs: list[dict[str, Any]] = []
-    gone = {plan["path"] for plan in plans if plan["action"] == "remove"}
-    write_manifest(backup_base, backup_dir, backup_id, entries, labels=labels, removed_dirs=removed_dirs)
+    # Back up everything before the first change. A retry adds to the backup the
+    # interrupted run began, so one rollback still undoes all of it.
+    previous = unfinished(backup_base)
+    if previous:
+        backup_dir, manifest = previous
+        backup_id = manifest["backup_id"]
+    else:
+        backup_id, backup_dir = new_backup_dir(backup_base)
+        manifest = {}
+    entries: list[dict[str, Any]] = manifest.get("files", [])
+    removed_dirs: list[dict[str, Any]] = manifest.get("removed_dirs", [])
+    saved_labels = {**labels, **manifest.get("labels", {})}
+    saved = {entry["path"] for entry in entries}
+    for plan in plans:
+        if plan["path"] not in saved:
+            entry = save_entry(etc / plan["path"], backup_dir, len(entries))
+            entries.append({"path": plan["path"], "action": plan["action"], **entry})
+
+    def record(complete: bool) -> None:
+        write_manifest(backup_base, backup_dir, backup_id, entries,
+                       labels=saved_labels, removed_dirs=removed_dirs, complete=complete)
+
+    gone = {entry["path"] for entry in entries if entry["action"] == "remove"}
+    record(False)
 
     for plan in plans:
         target = etc / plan["path"]
         if plan["action"] == "remove":
-            target.unlink()
+            target.unlink(missing_ok=True)
             continue
         kind, mode, uid, gid, content = describe(booted / plan["path"])  # type: ignore[misc,operator]
         if plan["action"] == "mode":
@@ -188,10 +219,10 @@ def apply(etc: Path, booted: Path | None, older: list[Path], backup_base: Path) 
     parents = {str(parent) for rel in gone for parent in Path(rel).parents if str(parent) != "."}
     for rel in sorted(parents, key=lambda item: item.count("/"), reverse=True):
         directory = etc / rel
-        if booted and in_image(booted, rel) is None and not any(directory.iterdir()):
+        if booted and directory.is_dir() and in_image(booted, rel) is None and not any(directory.iterdir()):
             _, mode, uid, gid, _ = describe(directory)  # type: ignore[misc]
             removed_dirs.append({"path": rel, "mode": mode, "uid": uid, "gid": gid})
-            write_manifest(backup_base, backup_dir, backup_id, entries, labels=labels, removed_dirs=removed_dirs)
+            record(False)
             directory.rmdir()
 
     # Labels last: while any remain, an interrupted run is retried next boot.
@@ -200,6 +231,7 @@ def apply(etc: Path, booted: Path | None, older: list[Path], backup_base: Path) 
         if os.path.lexists(path) and LABEL in os.listxattr(path, follow_symlinks=False):
             remove_label(path)
 
+    record(True)
     clear_rollback_hold(backup_base)
     return {"labels": len(labels), "repaired": plans, "backup_id": backup_id}
 
@@ -255,11 +287,11 @@ def image_etcs(sysroot: Path) -> Iterator[dict[str, Path]]:
                 mount("-t", "erofs", "-o", "ro", str(image), str(metadata))
                 or mount("-t", "erofs", "-o", "ro,loop", str(image), str(metadata))
             ):
-                print(f"{TOOL}: note: cannot mount image {image.name[:12]}", file=sys.stderr)
-                continue
+                raise RuntimeError(f"cannot mount image {image.name[:12]}")
             options = f"ro,metacopy=on,redirect_dir=on,lowerdir={metadata}::{repo / 'objects'}"
-            if mount("-t", "overlay", "overlay", "-o", options, str(tree)):
-                etcs[image.name] = tree / "etc"
+            if not mount("-t", "overlay", "overlay", "-o", options, str(tree)):
+                raise RuntimeError(f"cannot read image {image.name[:12]}")
+            etcs[image.name] = tree / "etc"
         yield etcs
     finally:
         for point in reversed(mounted):
@@ -272,6 +304,15 @@ def image_etcs(sysroot: Path) -> Iterator[dict[str, Path]]:
             work.rmdir()
 
 
+def ostree_etcs(root: Path) -> tuple[Path, list[Path]]:
+    """The ostree backend keeps each deployment's pristine /etc in its usr/etc."""
+    booted = root / "usr/etc"
+    if not booted.is_dir():
+        # Fail before the labels go: without it nothing stale can be told apart.
+        raise RuntimeError(f"no pristine /etc at {booted}")
+    return booted, sorted((root / "sysroot/ostree/deploy").glob("*/deploy/*/usr/etc"))
+
+
 @contextlib.contextmanager
 def pristine(args: argparse.Namespace) -> Iterator[tuple[Path | None, list[Path]]]:
     if args.booted_etc:
@@ -279,7 +320,7 @@ def pristine(args: argparse.Namespace) -> Iterator[tuple[Path | None, list[Path]
         return
     digest = booted_digest(Path("/proc/cmdline").read_text(encoding="utf-8"))
     if digest is None:
-        yield None, []
+        yield ostree_etcs(args.root)
         return
     with image_etcs(args.root / "sysroot") as etcs:
         if digest not in etcs:
@@ -318,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         with pristine(args) as (booted, older):
             if args.command == "check":
-                plans = plan_repairs(etc, booted, older) if booted and older else []
+                plans = plan_repairs(etc, booted, older) if booted else []
                 print(f"{TOOL}: {len(labels)} labelled path(s), {len(plans)} stale file(s).")
                 for plan in plans:
                     print(f"  {plan['action']:8} /etc/{plan['path']}")

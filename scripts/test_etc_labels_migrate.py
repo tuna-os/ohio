@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "files/tuna/etc-labels-migrate/ohio-etc-labels-migrate"
@@ -131,6 +132,41 @@ class EtcLabelsMigrateTests(unittest.TestCase):
         self.assertEqual(result["repaired"], [])
         self.assertEqual(tool.find_labels(self.etc), {})
         self.assertEqual((self.etc / "keys").read_text(), "v1")
+
+    def test_one_rollback_undoes_an_interrupted_run(self):
+        before = snapshot(self.etc)
+        real, calls = tool.remove_label, []
+
+        def fail_midway(path):
+            if len(calls) == 3:
+                raise OSError("power cut")
+            calls.append(path)
+            real(path)
+
+        with mock.patch.object(tool, "remove_label", fail_midway):
+            self.assertEqual(self.run_tool("boot"), 0)
+        self.assertEqual(self.run_tool("boot"), 0)
+        self.assertEqual(tool.find_labels(self.etc), {})
+        self.assertEqual(self.run_tool("rollback"), 0)
+        self.assertEqual(snapshot(self.etc), before)
+
+    def test_mode_repairs_need_no_older_image(self):
+        tool.apply(self.etc, self.new, [], self.backups)
+        self.assertEqual((self.etc / "cert").stat().st_mode & 0o777, 0o644)
+
+    def test_directory_the_image_turned_into_a_link_is_left_alone(self):
+        write(self.old, "moved/x", "x")
+        write(self.etc, "moved/x", "x")
+        (self.new / "moved").symlink_to("elsewhere")
+        self.assertNotIn("moved/x", [p["path"] for p in tool.plan_repairs(self.etc, self.new, [self.old])])
+
+    def test_ostree_backend_uses_usr_etc(self):
+        with self.assertRaises(RuntimeError):
+            tool.ostree_etcs(self.root)
+        write(self.root, "usr/etc/keys", "v2")
+        write(self.root, "sysroot/ostree/deploy/default/deploy/abc.0/usr/etc/keys", "v1")
+        booted, older = tool.ostree_etcs(self.root)
+        self.assertEqual([p["path"] for p in tool.plan_repairs(self.etc, booted, older) if p["action"] == "replace"], ["keys"])
 
     def test_image_symlinks_are_not_followed_to_the_host(self):
         (self.new / "linked").symlink_to(self.etc / "host")
