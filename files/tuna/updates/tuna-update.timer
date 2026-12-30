@@ -1,0 +1,11 @@
+[Unit]
+Description=Automatic updates
+
+[Timer]
+# Persistent: a run missed while off or asleep happens on the next start or wake.
+OnCalendar=*-*-* 00/6:00:00
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

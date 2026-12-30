@@ -1337,7 +1337,7 @@ class GdmFallbackSessionTests(unittest.TestCase):
 
 
 class RunaSessionTests(unittest.TestCase):
-    """Runa is the default session; the GTK shell is a named fallback."""
+    """Runa is the only shell."""
 
     def test_the_default_session_runs_runa(self) -> None:
         runa = (ROOT / "elements/tuna/runa.bst").read_text()
@@ -1348,25 +1348,12 @@ class RunaSessionTests(unittest.TestCase):
         self.assertNotIn("wayland-sessions/runa.desktop", runa)
         self.assertIn("- tuna/runa.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
 
-    def test_gtk_shell_stays_as_a_named_fallback_session(self) -> None:
+    def test_no_gtk_shell_is_built_or_offered(self) -> None:
         element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+        self.assertNotIn("tuna-shell-gtk", element)
+        self.assertNotIn("tuna-gtk", element)
         # Two elements must not install the same file.
         self.assertNotIn('wayland-sessions/tuna.desktop"', element)
-        self.assertNotIn("tuna-gtk", (ROOT / "elements/tuna/runa.bst").read_text())
-        command = re.search(r"  - \|\n(    install -d [^\n]*wayland-sessions.*?\n)(?=  [-#])", element, re.S)
-        self.assertIsNotNone(command)
-        with tempfile.TemporaryDirectory() as directory:
-            temp = Path(directory)
-            source = temp / "share/wayland-sessions/tuna.desktop"
-            source.parent.mkdir(parents=True)
-            source.write_text("[Desktop Entry]\nName=Tuna Desktop\nExec=tuna-session\n")
-            script = (command.group(1)
-                      .replace("%{install-root}", str(temp / "root"))
-                      .replace("%{datadir}", "/usr/share"))
-            subprocess.run(["sh", "-ec", script], cwd=temp, check=True)
-            built = (temp / "root/usr/share/wayland-sessions/tuna-gtk.desktop").read_text()
-        self.assertEqual(
-            built, "[Desktop Entry]\nName=Tuna Desktop (GTK fallback)\nExec=tuna-session\n")
 
 
 class DockFavouritesTests(unittest.TestCase):

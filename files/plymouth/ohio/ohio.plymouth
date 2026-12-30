@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Ohio
+Description=Fireflies over a corn field at night.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/ohio
+ScriptFile=/usr/share/plymouth/themes/ohio/ohio.script

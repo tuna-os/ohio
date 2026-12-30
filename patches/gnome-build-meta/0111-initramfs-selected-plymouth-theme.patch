@@ -1,0 +1,34 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta's initramfs installs the theme plymouthd.defaults names.
+Subject: initramfs: install the selected Plymouth theme
+
+The plymouth module copies bgrt and spinner only. A distributor that replaces
+gnomeos-deps/plymouth-gnome-theme.bst and selects another theme gets an
+initramfs without it, so plymouthd falls back to text mode, at the passphrase
+prompt too. Also install the selected theme and its plugin.
+
+diff --git a/files/gnomeos/generate-initramfs/modules/50-plymouth/module.sh b/files/gnomeos/generate-initramfs/modules/50-plymouth/module.sh
+index 713b393c..b0bcffeb 100644
+--- a/files/gnomeos/generate-initramfs/modules/50-plymouth/module.sh
++++ b/files/gnomeos/generate-initramfs/modules/50-plymouth/module.sh
+@@ -34,6 +34,20 @@ install() {
+ 
+     install_file /usr/share/plymouth/plymouthd.defaults
+     install_file /usr/share/plymouth/themes/bgrt/bgrt.plymouth
++
++    # The theme plymouthd.defaults selects, when a distributor ships its own.
++    local theme
++    theme="$(sed -n 's/^Theme=//p' /usr/share/plymouth/plymouthd.defaults)"
++    case "${theme}" in
++        ''|bgrt|spinner) ;;
++        *)
++            install_files "/usr/share/plymouth/themes/${theme}"/*
++            local plugin
++            plugin="$(sed -n 's/^ModuleName=//p' "/usr/share/plymouth/themes/${theme}/${theme}.plymouth")"
++            [ "${plugin}" = two-step ] || install_file "/usr/lib/${multiarch}/plymouth/${plugin}.so"
++            ;;
++    esac
++
+     install_file /usr/lib/${multiarch}/plymouth/two-step.so
+     install_file /usr/lib/${multiarch}/plymouth/label-pango.so
+     install_file /usr/lib/${multiarch}/plymouth/renderers/drm.so

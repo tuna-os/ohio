@@ -1,8 +1,11 @@
 kind: manual
 
-# plymouthd.defaults selects tunaos.toml's branding.plymouth (bgrt), rendered
-# by scripts/render-branding.sh; this element replaces GNOME OS's theme in the
-# junction, so the initramfs carries the selection and the watermark.
+# plymouthd.defaults selects the theme: tunaos.toml's branding.plymouth, rendered
+# by scripts/render-branding.sh and, until tunaOS says so itself, changed to
+# Ohio's own by branding/patches/plymouth-ohio-theme.patch. This element replaces
+# GNOME OS's theme in the junction, so the initramfs carries the selection and
+# the theme.
+# The spinner watermark keeps Ohio's mark on a system that selects bgrt.
 sources:
   - kind: local
     path: files/plymouth
@@ -24,6 +27,7 @@ config:
     - install -Dm644 -t "%{install-root}%{datadir}/pixmaps" ohio-boot-logo.png
     - install -Dm644 plymouthd.defaults "%{install-root}%{datadir}/plymouth/plymouthd.defaults"
     - install -Dm644 ohio-boot-logo.png "%{install-root}%{datadir}/plymouth/themes/spinner/watermark.png"
+    - install -Dm644 -t "%{install-root}%{datadir}/plymouth/themes/ohio" ohio/*
     - "%{install-extra}"
 
 public:

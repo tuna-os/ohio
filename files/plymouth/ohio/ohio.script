@@ -1,0 +1,273 @@
+# Ohio: fireflies over a corn field at night.
+#
+# Plymouth's script plugin runs this. It also asks for the disk passphrase, so
+# the dialogue below matters more than the fireflies: keep it simple.
+
+Plymouth.SetRefreshRate(30);
+Window.SetBackgroundTopColor(0.01, 0.02, 0.05);
+Window.SetBackgroundBottomColor(0.08, 0.13, 0.24);
+
+background.original = Image("background.png");
+watermark.image = Image("watermark.png");
+entry.image = Image("entry.png");
+lock.image = Image("lock.png");
+bullet.image = Image("bullet.png");
+capslock.image = Image("capslock.png");
+
+background.sprite = Sprite();
+watermark.sprite = Sprite(watermark.image);
+lock.sprite = Sprite(lock.image);
+entry.sprite = Sprite(entry.image);
+capslock.sprite = Sprite(capslock.image);
+prompt.sprite = Sprite();
+answer.sprite = Sprite();
+message.sprite = Sprite();
+
+# As many dots as fit in the box; further characters are typed but not drawn.
+max_bullets = Math.Int((entry.image.GetWidth() - 8) / bullet.image.GetWidth());
+for (i = 0; i < max_bullets; i++)
+  {
+    bullets[i] = Sprite(bullet.image);
+    bullets[i].SetOpacity(0);
+  }
+
+# --------------------------------- Fireflies ---------------------------------
+
+FIREFLIES = 60;
+glows[0] = Image("firefly-1.png");
+glows[1] = Image("firefly-2.png");
+glows[2] = Image("firefly-3.png");
+
+fun between(low, high)
+  {
+    return low + Math.Random() * (high - low);
+  }
+
+for (i = 0; i < FIREFLIES; i++)
+  {
+    # Mostly small, far ones; a few big ones close by.
+    size = 0;
+    if (i >= 26) size = 1;
+    if (i >= 49) size = 2;
+    fly[i].half = glows[size].GetWidth() / 2;
+    fly[i].sprite = Sprite(glows[size]);
+    fly[i].sprite.SetZ(1 + size);
+
+    # A home anywhere on the screen, a wide slow wander round it and a small
+    # quick one, at speeds that never line up, so no path visibly repeats.
+    fly[i].x = between(0.03, 0.97);
+    fly[i].y = between(0.05, 0.93);
+    fly[i].reach_x = between(0.04, 0.18);
+    fly[i].reach_y = between(0.03, 0.12);
+    fly[i].slow_x = between(0.10, 0.45);
+    fly[i].slow_y = between(0.10, 0.45);
+    fly[i].quick_x = between(0.7, 1.9);
+    fly[i].quick_y = between(0.7, 1.9);
+    fly[i].blink = between(0.8, 2.6);
+    fly[i].phase = between(0, 2 * Math.Pi);
+  }
+
+clock = 0;
+
+fun move_fireflies()
+  {
+    global.clock += 1 / 30;
+    t = global.clock;
+    for (i = 0; i < FIREFLIES; i++)
+      {
+        f = global.fly[i];
+        x = (f.x + f.reach_x * Math.Sin(f.slow_x * t + f.phase)) * global.width;
+        y = (f.y + f.reach_y * Math.Cos(f.slow_y * t + f.phase * 2)) * global.height;
+        x += 18 * Math.Sin(f.quick_x * t + f.phase * 3);
+        y += 14 * Math.Sin(f.quick_y * t + f.phase * 5);
+        light = Math.Max(0, Math.Sin(f.blink * t + f.phase));
+        f.sprite.SetX(x - f.half);
+        f.sprite.SetY(y - f.half);
+        f.sprite.SetOpacity(0.3 + 0.7 * light * light);
+      }
+  }
+
+# ---------------------------------- Layout -----------------------------------
+
+status = "normal";
+typed = 0;
+
+fun center(sprite, image, y, z)
+  {
+    sprite.SetPosition(Math.Int((global.width - image.GetWidth()) / 2), Math.Int(y), z);
+  }
+
+fun layout()
+  {
+    global.width = Window.GetWidth();
+    global.height = Window.GetHeight();
+
+    global.background.sprite.SetImage(global.background.original.Scale(global.width, global.height));
+    global.background.sprite.SetPosition(0, 0, -100);
+
+    # Screens of different heights share these coordinates, centred on each
+    # other: keep the name inside the shortest one.
+    shortest = global.height;
+    for (i = 0; Window.GetHeight(i); i++)
+      shortest = Math.Min(shortest, Window.GetHeight(i));
+    y = (global.height - shortest) / 2 + (shortest - global.watermark.image.GetHeight()) * 0.96;
+    center(global.watermark.sprite, global.watermark.image, y, 50);
+
+    row = global.lock.image.GetWidth() + global.entry.image.GetWidth();
+    global.lock.x = Math.Int((global.width - row) / 2);
+    global.entry.x = global.lock.x + global.lock.image.GetWidth();
+    global.entry.y = Math.Int((global.height - global.entry.image.GetHeight()) / 2);
+    global.lock.sprite.SetPosition(global.lock.x, global.entry.y, 100);
+    global.entry.sprite.SetPosition(global.entry.x, global.entry.y, 100);
+    for (i = 0; i < global.max_bullets; i++)
+      global.bullets[i].SetPosition(global.entry.x + 6 + i * global.bullet.image.GetWidth(),
+                                    global.entry.y + (global.entry.image.GetHeight() - global.bullet.image.GetHeight()) / 2,
+                                    101);
+    center(global.capslock.sprite, global.capslock.image, global.entry.y + 92, 100);
+  }
+
+fun show_dialog(visible)
+  {
+    global.lock.sprite.SetOpacity(visible);
+    global.entry.sprite.SetOpacity(visible);
+    for (i = 0; i < global.max_bullets; i++)
+      global.bullets[i].SetOpacity(visible && i < global.typed);
+    global.prompt.sprite.SetOpacity(visible);
+    global.answer.sprite.SetOpacity(visible);
+    if (!visible)
+      global.capslock.sprite.SetOpacity(0);
+  }
+
+# A line of white text, shrunk when it is wider than the screen.
+fun line(text)
+  {
+    image = Image.Text(text, 0.96, 0.97, 0.98, 1, "Cantarell 12");
+    limit = global.width * 0.94;
+    if (image.GetWidth() > limit)
+      image = image.Scale(limit, image.GetHeight() * limit / image.GetWidth());
+    return image;
+  }
+
+fun show_prompt(text)
+  {
+    image = line(text);
+    global.prompt.sprite.SetImage(image);
+    center(global.prompt.sprite, image, global.entry.y + 52, 100);
+  }
+
+fun on_password(text, count)
+  {
+    global.status = "password";
+    global.typed = count;
+    global.answer.sprite.SetImage(Image.Text(" ", 0, 0, 0, 0));
+    show_prompt(text);
+    show_dialog(1);
+  }
+
+fun on_question(text, value)
+  {
+    global.status = "question";
+    global.typed = 0;
+    show_prompt(text);
+    image = Image.Text(value, 0.05, 0.05, 0.05, 1, "Cantarell 12");
+    global.answer.sprite.SetImage(image);
+    global.answer.sprite.SetPosition(global.entry.x + 10,
+                                     global.entry.y + (global.entry.image.GetHeight() - image.GetHeight()) / 2,
+                                     102);
+    show_dialog(1);
+  }
+
+fun on_normal()
+  {
+    global.status = "normal";
+    global.typed = 0;
+    show_dialog(0);
+  }
+
+shown_message = "";
+
+fun on_message(text)
+  {
+    global.shown_message = text;
+    image = line(text);
+    global.message.sprite.SetImage(image);
+    center(global.message.sprite, image, global.height * 0.78, 100);
+    global.message.sprite.SetOpacity(1);
+  }
+
+fun on_hide_message(text)
+  {
+    if (global.shown_message == text)
+      global.message.sprite.SetOpacity(0);
+  }
+
+# Plymouth only hands this script the keyboard it had at the start, and asking
+# for Caps Lock through a keyboard that has since gone crashes plymouthd at the
+# passphrase prompt. So after any change of screens, stop asking.
+screens_changed = 0;
+
+fun on_hotplug()
+  {
+    global.screens_changed = 1;
+    global.capslock.sprite.SetOpacity(0);
+    layout();
+  }
+
+fun on_refresh()
+  {
+    move_fireflies();
+    if (global.status != "normal" && !global.screens_changed)
+      global.capslock.sprite.SetOpacity(Plymouth.GetCapslockState());
+  }
+
+layout();
+show_dialog(0);
+capslock.sprite.SetOpacity(0);
+move_fireflies();
+
+Plymouth.SetRefreshFunction(on_refresh);
+Plymouth.SetDisplayPasswordFunction(on_password);
+Plymouth.SetDisplayQuestionFunction(on_question);
+Plymouth.SetDisplayNormalFunction(on_normal);
+Plymouth.SetDisplayMessageFunction(on_message);
+Plymouth.SetHideMessageFunction(on_hide_message);
+Plymouth.SetDisplayHotplugFunction(on_hotplug);
+
+# ----------------------------- Offline updates -------------------------------
+
+mode = Plymouth.GetMode();
+title_text = "";
+if (mode == "updates") title_text = "Installing Updates...";
+if (mode == "system-upgrade") title_text = "Upgrading System...";
+if (mode == "firmware-upgrade") title_text = "Upgrading Firmware...";
+if (mode == "system-reset") title_text = "Resetting System...";
+
+if (title_text != "")
+  {
+    title.image = Image.Text(title_text, 0.96, 0.97, 0.98, 1, "Cantarell 24");
+    title.sprite = Sprite(title.image);
+    center(title.sprite, title.image, height * 0.36, 100);
+    subtitle.image = line("Do not turn off your computer");
+    subtitle.sprite = Sprite(subtitle.image);
+    center(subtitle.sprite, subtitle.image, height * 0.36 + 52, 100);
+
+    BAR_WIDTH = 320;
+    bar.back = Sprite(Image("bar-back.png").Scale(BAR_WIDTH, 8));
+    bar.back.SetPosition((width - BAR_WIDTH) / 2, height * 0.56, 100);
+    bar.image = Image("bar.png");
+    bar.sprite = Sprite();
+    bar.sprite.SetPosition((width - BAR_WIDTH) / 2, height * 0.56, 101);
+    percent.sprite = Sprite();
+  }
+
+fun on_update(progress)
+  {
+    if (global.title_text == "") return;
+    if (progress > 0)
+      global.bar.sprite.SetImage(global.bar.image.Scale(global.BAR_WIDTH * Math.Min(progress, 100) / 100, 8));
+    image = line(Math.Int(progress) + "%");
+    global.percent.sprite.SetImage(image);
+    center(global.percent.sprite, image, global.height * 0.56 + 18, 100);
+  }
+
+Plymouth.SetSystemUpdateFunction(on_update);

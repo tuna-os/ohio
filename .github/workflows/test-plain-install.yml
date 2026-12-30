@@ -732,6 +732,7 @@ jobs:
           path: |
             output/gui-installer-debug.log
             output/gui-installer-atspi.log
+            output/gui-installer-screen.png
             /tmp/ohio-qemu-plain-live-serial.log
             /tmp/ohio-qemu-plain-installed-serial.log
           if-no-files-found: ignore

@@ -1,0 +1,12 @@
+[Unit]
+Description=Update the system image and system Flatpaks
+Wants=network-online.target
+After=network-online.target
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/libexec/tuna-update unmetered
+ExecStart=/usr/libexec/tuna-update system
+Nice=10
+IOSchedulingClass=idle

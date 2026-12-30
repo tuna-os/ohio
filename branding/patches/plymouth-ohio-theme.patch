@@ -1,0 +1,36 @@
+Select Ohio's own boot splash
+
+tunaos.toml still gives Ohio `bgrt`, the firmware logo with a spinner. Ohio now
+draws its own theme (files/plymouth/ohio).
+
+Upstream-Status: Pending
+Upstream: tuna-os/tunaOS tunaos.toml, [[sibling_images]] ohio branding.plymouth = "ohio"
+# Exit: Delete this patch when branding/tunaos.pin includes that value.
+
+diff --git a/branding.env b/branding.env
+index b0053ad7..afb69172 100644
+--- a/branding.env
++++ b/branding.env
+@@ -14,3 +14,3 @@
+ SIBLING_BASE='GNOME OS'
+-SIBLING_PLYMOUTH=bgrt
++SIBLING_PLYMOUTH=ohio
+ SIBLING_DEFAULT_HOSTNAME=ohio
+diff --git a/rootfs/usr/share/plymouth/plymouthd.defaults b/rootfs/usr/share/plymouth/plymouthd.defaults
+index 58084a81..37f031a0 100644
+--- a/rootfs/usr/share/plymouth/plymouthd.defaults
++++ b/rootfs/usr/share/plymouth/plymouthd.defaults
+@@ -2,3 +2,3 @@
+ [Daemon]
+-Theme=bgrt
++Theme=ohio
+ ShowDelay=0
+diff --git a/rootfs/usr/share/tunaos/sibling-branding.env b/rootfs/usr/share/tunaos/sibling-branding.env
+index b0053ad7..afb69172 100644
+--- a/rootfs/usr/share/tunaos/sibling-branding.env
++++ b/rootfs/usr/share/tunaos/sibling-branding.env
+@@ -14,3 +14,3 @@
+ SIBLING_BASE='GNOME OS'
+-SIBLING_PLYMOUTH=bgrt
++SIBLING_PLYMOUTH=ohio
+ SIBLING_DEFAULT_HOSTNAME=ohio
