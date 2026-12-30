@@ -43,6 +43,21 @@ Ohio keeps Dakota's `build.yml`, `prow.yml`, `pr-autoupdate.yml`,
 repository settings. They need projectbluefin's runners, apps and images. Do
 not enable them.
 
+## Show Apps evidence
+
+To see how the dock's Show Apps icon draws
+([tuna-desktop#3727](https://github.com/tuna-os/tuna-desktop/issues/3727)),
+dispatch `test-plain-install.yml`; set `payload_ref` to
+`ghcr.io/tuna-os/ohio@sha256:...` to photograph an older image. The
+`plain-e2e-desktop-stable` artifact (`-nvidia` appended for that variant) holds
+`show-apps-rest.png`, `show-apps-hover.png`, `show-apps-evidence.log`,
+`desktop-wallpaper.png`, `desktop-fastfetch.png`, `branding-proof.log` and,
+after a failed terminal proof, `desktop-session-state.log`. The CI VM has
+`virtio-vga` without virgl: the compositor's OpenGL is llvmpipe and
+`runa-tuna` maps only lavapipe for Vulkan. A correct icon there says nothing
+about faults in hardware GPU drivers (radv, anv, NVK, NVIDIA) or on real
+displays.
+
 ## Stable release
 
 `just release` dispatches `promote-stable.yml` on `testing` as a dry run;
