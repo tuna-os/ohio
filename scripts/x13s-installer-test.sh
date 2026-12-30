@@ -10,13 +10,15 @@ set -euo pipefail
 iso=$(realpath "${1:?usage: $0 <iso> <log-dir>}")
 logs=$(realpath -m "${2:?usage: $0 <iso> <log-dir>}")
 mkdir -p "$logs"
+firmware=${AAVMF_DIR:-/usr/share/AAVMF}
 work=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
 trap 'sudo rm -rf "$work"' EXIT
 
 qemu-img create -q -f qcow2 "$work/target.qcow2" 48G
 qemu-img create -q -f raw "$work/scratch.img" 24G
 
-accel=(-accel "tcg,thread=multi" -cpu "max,pauth-impdef=on")
+# Not "-cpu max": edk2 2025.11 hangs on it under TCG before it loads anything.
+accel=(-accel "tcg,thread=multi" -cpu neoverse-n1)
 if [ -e /dev/kvm ] && sudo test -w /dev/kvm; then accel=(-accel kvm -cpu host); fi
 
 # credentials <script>: QEMU arguments that run the script once the guest is up.
@@ -37,19 +39,25 @@ credentials() {
 boot() {
     local log=$1 marker=$2 seconds=$3
     shift 3
-    cp /usr/share/AAVMF/AAVMF_VARS.fd "$work/vars.fd"
+    cp "$firmware/AAVMF_VARS.fd" "$work/vars.fd"
     : >"$log"
     sudo timeout "$seconds" qemu-system-aarch64 -machine virt "${accel[@]}" -smp 4 -m 10G \
-        -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
+        -drive if=pflash,format=raw,readonly=on,file=$firmware/AAVMF_CODE.fd \
         -drive "if=pflash,format=raw,file=$work/vars.fd" \
         -device virtio-gpu-pci -display none -nic none -no-reboot \
         -serial "file:$log" "$@" &
-    local pid=$!
+    local pid=$! minutes=0
     while sudo kill -0 "$pid" 2>/dev/null; do
         sleep 60
         echo "--- $(date -u +%T) ${log##*/}"
         sudo tail -n 3 "$log" || true
         if grep -q X13S_TEST_FAILED "$log"; then break; fi
+        minutes=$((minutes + 1))
+        if [ "$minutes" -eq 10 ] && ! grep -aq 'BdsDxe: starting' "$log"; then
+            echo "::error::the firmware started no boot entry in 10 minutes"
+            sudo pkill -f "file:$log" || true
+            break
+        fi
     done
     wait "$pid" || true
     if ! grep -q "$marker" "$log"; then
