@@ -104,8 +104,8 @@ drops to emergency mode meanwhile. systemd gives the root device 90 seconds by
 default, so the image ships `systemd.default_device_timeout_sec=infinity`
 (`elements/tuna/unlock-wait-kargs.bst`, tuna-os/ohio#491). It also applies to
 the booted system, where a missing `/etc/fstab` device without `nofail` waits
-forever. CI does not set the wait yet: the LUKS test installs the published
-`:testing` payload, which lacks the argument until that change is published.
+forever. CI leaves the prompt unanswered for 120 s on every LUKS install test,
+including the promotion gate.
 
 The plain gate takes its recipe from the installer GUI's own code on the
 booted ISO (`scripts/gui-recipe.py` runs the shipped recipe loader and
