@@ -7,6 +7,7 @@ that log their calls. Nothing reaches a registry or GitHub.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -417,6 +418,16 @@ class GateCheckoutTests(unittest.TestCase):
                     self.assertEqual(
                         subprocess.run(["bash", "proof.sh"], cwd=directory).returncode, 0,
                         f"{job} runs testing head's proofs against an older candidate")
+
+
+class LuksPromptWait(unittest.TestCase):
+    """The LUKS gate answers the prompt later than systemd's 90 s default (#491)."""
+
+    def test_the_luks_test_step_waits_past_the_device_timeout(self):
+        step = LUKS_E2E.read_text().split("        id: luks_test\n", 1)[1].split("\n\n", 1)[0]
+        wait = re.search(r"(?m)^          LUKS_PROMPT_WAIT: '(\d+)'$", step)
+        self.assertIsNotNone(wait, "the LUKS test step sets no LUKS_PROMPT_WAIT")
+        self.assertGreater(int(wait.group(1)), 90)
 
 
 def upload_artifact_names(text):
