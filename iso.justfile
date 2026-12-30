@@ -559,6 +559,11 @@ plain-test-qemu target installer_channel="stable":
             fi
             wait_diag
             sudo tail -n 60 "{{plain-qemu-serial-installed}}" >&2 || true
+            # The markers and the whole journal dump, which the tail cuts off.
+            sudo grep -a 'OHIO_INITIAL_SETUP_' "{{plain-qemu-serial-installed}}" >&2 || true
+            sudo grep -a -A20 'OHIO_INITIAL_SETUP_FAIL' "{{plain-qemu-serial-installed}}" >&2 || true
+            sudo sed -n '/OHIO_INITIAL_SETUP_DIAG_BEGIN/,/OHIO_INITIAL_SETUP_DIAG_END/p' \
+                "{{plain-qemu-serial-installed}}" >&2 || true
         }
         trap '[[ $? == 0 ]] || proof_failed' EXIT
     fi

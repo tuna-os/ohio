@@ -19,7 +19,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-6587-g28031df809cc193b0babb11d460848d325e55e70
+  ref: v1.0.0-beta.4-6704-g7f1d758e009d2b6adc35f3721dc6da50cbf6e5ea
 - kind: patch_queue
   path: patches/tuna-desktop
 - kind: cargo2
@@ -2784,6 +2784,10 @@ sources:
     name: tiny-skia-path
     version: 0.12.0
     sha: edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9
+  - kind: registry
+    name: tinyasr
+    version: 0.1.0
+    sha: 535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22
   - kind: registry
     name: tinystr
     version: 0.8.5
