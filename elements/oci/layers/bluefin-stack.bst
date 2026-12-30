@@ -57,6 +57,23 @@ public:
       - rm -fv %{bindir}/gamemoderun %{libdir}/libgamemode.so* %{libdir}/libgamemodeauto.so*
       - rm -rfv %{datadir}/licenses/freedesktop-sdk/gamemode
 
+      # systemd's stock tmpfiles.d assume a writable / and a real /srv. Here /
+      # is read-only composefs and /srv links to var/srv (below), so every boot
+      # logged '"/srv" already exists and is not a directory' and 'fchmod() of /
+      # failed: Read-only file system' (tuna-os/ohio#593). Upstream, not yet
+      # reported:
+      # https://github.com/systemd/systemd/blob/main/tmpfiles.d/home.conf
+      # https://github.com/systemd/systemd/blob/main/tmpfiles.d/root.conf
+      # Remove once the systemd in the freedesktop-sdk junction logs neither
+      # error with its stock files on this layout.
+      - |
+        home_conf=/usr/lib/tmpfiles.d/home.conf
+        root_conf=/usr/lib/tmpfiles.d/root.conf
+        grep -q '^q /srv ' "$home_conf" || { echo "FATAL: no 'q /srv' line in $home_conf" >&2; exit 1; }
+        grep -q '^z / ' "$root_conf" || { echo "FATAL: no 'z /' line in $root_conf" >&2; exit 1; }
+        sed -i 's|^q /srv |q /var/srv |' "$home_conf"
+        sed -i '/^z \/ /d' "$root_conf"
+
       - rm -rfv /boot /run
 
       # Required for bootc to create the image
