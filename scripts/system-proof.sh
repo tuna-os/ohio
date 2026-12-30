@@ -4,6 +4,7 @@
 # found on real hardware (an Intel Meteor Lake laptop) that a VM can still
 # show:
 #
+#   - fstrim.timer, the weekly TRIM, is enabled and waiting;
 #   - LocalSearch: D-Bus activation of org.freedesktop.Tracker3.Miner.Files
 #     answers, rather than timing out after 120 s;
 #   - GeoClue admits Tuna's shell as its location agent;
@@ -512,6 +513,19 @@ else
     else
         ok "seatd.service is not failed"
     fi
+fi
+
+echo "fstrim"
+# elements/bluefin/fstrim.bst.
+if [ ! -e /usr/lib/systemd/system-preset/80-fstrim.preset ]; then
+    if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+        echo "  skipped: the installed payload predates 80-fstrim.preset"
+    else
+        fail "/usr/lib/systemd/system-preset/80-fstrim.preset is not installed"
+    fi
+else
+    state="$(systemctl is-enabled fstrim.timer 2>/dev/null)/$(systemctl is-active fstrim.timer 2>/dev/null)"
+    if [ "$state" = enabled/active ]; then ok "fstrim.timer is enabled and waiting"; else fail "fstrim.timer is $state"; fi
 fi
 
 echo "Tuna extensions"
