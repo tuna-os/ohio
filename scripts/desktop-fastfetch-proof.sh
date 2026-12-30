@@ -18,7 +18,9 @@
 #       <out.png> <boot_screenshot>
 #
 # <boot_screenshot> is the frame plain-wait-boot took of the booted desktop:
-# the proof checks the dock's Show Apps icon in it, and only warns.
+# the proof checks the dock's Show Apps icon in it, and only warns. It also
+# saves the hovered icon and the system's details beside <out.png>
+# (scripts/show-apps-evidence.sh).
 #
 # Needs sshpass, socat, imagemagick and tesseract on the host.
 set -euo pipefail
@@ -34,7 +36,7 @@ trap 'rm -rf "$WORK"' EXIT
 monitor() {
     local prefix=""
     test -w "$MONITOR" || prefix=sudo
-    echo "$1" | $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
+    echo "$1" | timeout 20 $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
 }
 
 # A key press keeps the idle session from turning its display off: QEMU then
@@ -49,8 +51,8 @@ wake() { monitor "sendkey ctrl"; }
 # prompt: fastfetch is never matched against it.
 KEYRING_TYPED=0
 dismiss_keyring_prompt() {
-    convert "$OUT" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
-    tesseract "${WORK}/keyring.png" stdout 2>/dev/null > "${WORK}/keyring.txt" || true
+    timeout 60 convert "${1:-$OUT}" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
+    timeout 60 tesseract "${WORK}/keyring.png" stdout 2>/dev/null > "${WORK}/keyring.txt" || true
     grep -qi 'keyring' "${WORK}/keyring.txt" &&
         grep -qiE 'is locked|Authentication required' "${WORK}/keyring.txt" || return 0
     if [ "$KEYRING_TYPED" = 0 ]; then
@@ -63,6 +65,15 @@ dismiss_keyring_prompt() {
         echo "::warning::the keyring prompt is still there after the password: cancelling it"
         monitor "sendkey esc"
     fi
+}
+
+# The keyring prompt, if it is up, would dim and cover the dock.
+clear_keyring_prompt() {
+    wake && monitor "screendump ${WORK}/dock.ppm" || return 1
+    sleep 2
+    [ -r "${WORK}/dock.ppm" ] || timeout 10 sudo chown "$(id -u):$(id -g)" "${WORK}/dock.ppm" || return 1
+    dismiss_keyring_prompt "${WORK}/dock.ppm"
+    sleep 2
 }
 
 # After a failed read-back: is the session locked, crashed or only blank?
@@ -105,6 +116,12 @@ bash "$HERE/branding-proof.sh" "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(di
 SHOW_APPS=$(python3 "$HERE/check_show_apps_icon.py" "$BOOT_SHOT" 2>&1) ||
     echo "::warning::Show Apps icon: ${SHOW_APPS##*$'\n'}"
 echo "$SHOW_APPS"
+# The hovered icon and what drew it, before any window covers the dock. Only
+# evidence: nothing here changes the proof's result.
+clear_keyring_prompt || echo "::warning::Show Apps evidence: could not look for a keyring prompt"
+timeout 420 bash "${OHIO_SHOW_APPS_EVIDENCE:-$HERE/show-apps-evidence.sh}" \
+    "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" "$BOOT_SHOT" ||
+    echo "::warning::Show Apps evidence: the collection failed or timed out"
 
 APP=org.tunaos.blueshell
 BLUESHELL=0

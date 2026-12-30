@@ -4,6 +4,7 @@ ssh is replaced by a fake sshpass on PATH that runs the guest commands here,
 against stubs for flatpak, systemctl and systemd-run; the QEMU monitor and
 the OCR tools are stubs too, and sleep is instant.
 """
+import json
 import os
 import pathlib
 import shutil
@@ -41,10 +42,25 @@ esac
 exit 0
 ''',
     "systemd-run": 'printf "%s\\n" "$@" >"$FAKE_DIR/launch"\n',
+    # The HMP monitor, and the QMP socket beside it that moves the pointer.
     "socat": r'''
+case "${*: -1}" in *.qmp)
+    [ -z "${FAKE_QMP_FAILS:-}" ] || exit 1
+    sed -n '2s/^/qmp /p' >>"$FAKE_DIR/calls"
+    echo '{"return": {}}'
+    exit 0 ;;
+esac
 read -r verb path
 echo "monitor $verb $path" >>"$FAKE_DIR/calls"
-[ "$verb" != screendump ] || : >"$path"
+[ "$verb" = screendump ] || exit 0
+# The dock highlights Show Apps once the pointer is moved.
+if [ "$(grep -c '^qmp ' "$FAKE_DIR/calls")" -ge 2 ] && [ -e "$FAKE_DIR/hovered.pgm" ]; then
+    cp "$FAKE_DIR/hovered.pgm" "$path"
+elif [ -e "$FAKE_DIR/boot.ppm" ] && [ -r "$FAKE_DIR/boot.ppm" ]; then
+    cp "$FAKE_DIR/boot.ppm" "$path"
+else
+    : >"$path"
+fi
 ''',
     # The copy remembers how it was made, for the tesseract stub.
     "convert": 'for out; do :; done; echo "$*" >"$out"\n',
@@ -67,14 +83,20 @@ if [ -n "${key:-}" ] && ! grep -qx "monitor sendkey $key" "$FAKE_DIR/calls"; the
         printf '%s\n' "Authentication required" "access to the keyring Login, but it" "is locked"
     exit 0
 fi
-[ "$(grep -c "^monitor screendump" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
+[ "$(grep -c "^monitor screendump .*/shot.ppm" "$FAKE_DIR/calls")" -ge "$FAKE_SHOWN_AT" ] || lit=0
 [ "$lit" = 1 ] && echo "Linux 7.1 Ohio OHIO-E2E-FASTFETCH" || echo "Display output is not active."
 ''',
     "identify": 'echo "Geometry: stub image state"\n',
     "loginctl": 'echo "LockedHint=no"\n',
     "coredumpctl": 'echo "no coredumps"\n',
     "sudo": '[ "$1" != -n ] || shift\nexec "$@"\n',
-    "journalctl": 'echo "preinstall journal"\n',
+    "journalctl": 'echo "runa-tuna: preinstall journal"\n',
+    "bootc": r'''
+[ -z "${FAKE_BOOTC_FAILS:-}" ] || exit 1
+echo '{"status": {"booted": {"image": {"image": {"image": "ghcr.io/tuna-os/ohio:testing"}, "imageDigest": "sha256:abc"}}}}'
+''',
+    "skopeo": '''echo '{"Labels": {"org.opencontainers.image.revision": "0123abc"}}'\n''',
+    "gsettings": 'echo "\'Adwaita\'"\n',
     "chown": 'chmod u+r "$2"\n',
     "pgrep": "exit 1\n",
     "sleep": "exit 0\n",
@@ -83,7 +105,8 @@ fi
 
 class DesktopFastfetchProof(unittest.TestCase):
     def run_proof(self, declared="1", ready_after=0, running=APP, branding=0,
-                  display="on", shown_at=1, boot=screenshot(), boot_mode=0o644):
+                  display="on", shown_at=1, boot=screenshot(), boot_mode=0o644,
+                  hovered=None, fake=None):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             bindir = root / "bin"
@@ -93,7 +116,7 @@ class DesktopFastfetchProof(unittest.TestCase):
                 stub.write_text("#!/usr/bin/bash\n" + body)
                 stub.chmod(0o755)
             for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh",
-                         "check_show_apps_icon.py"):
+                         "check_show_apps_icon.py", "show-apps-evidence.sh"):
                 shutil.copy(SCRIPTS / name, root / name)
             # The frame plain-wait-boot left. A PGM, so that the checker reads
             # it without the stubbed convert. The branding proof's own frame has
@@ -101,6 +124,8 @@ class DesktopFastfetchProof(unittest.TestCase):
             if boot is not None:
                 (root / "boot.ppm").write_bytes(boot)
                 (root / "boot.ppm").chmod(boot_mode)
+            if hovered is not None:
+                (root / "hovered.pgm").write_bytes(hovered)
             (root / "desktop.pgm").write_bytes(screenshot(dots=[]))
             (root / "branding-proof.sh").write_text(
                 f'cp "$FAKE_DIR/desktop.pgm" "$5/desktop-wallpaper.png"\n'
@@ -108,13 +133,17 @@ class DesktopFastfetchProof(unittest.TestCase):
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
                        FAKE_DECLARED=declared, FAKE_READY_AFTER=str(ready_after),
-                       FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at))
+                       FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at),
+                       **(fake or {}))
             result = subprocess.run(
                 ["bash", str(root / "desktop-fastfetch-proof.sh"), "22", str(root / "monitor"),
                  "u", "p", str(root / "out.png"), str(root / "boot.ppm")],
                 capture_output=True, text=True, env=env, cwd=d, timeout=60)
             state = root / "desktop-session-state.log"
             self.state = state.read_text() if state.exists() else None
+            evidence = root / "show-apps-evidence.log"
+            self.evidence = evidence.read_text() if evidence.exists() else ""
+            self.hover_shot = (root / "show-apps-hover.png").exists()
             launch, calls = root / "launch", root / "calls"
             self.launch = launch.read_text().splitlines() if launch.exists() else []
             self.calls = calls.read_text().splitlines() if calls.exists() else []
@@ -143,8 +172,9 @@ class DesktopFastfetchProof(unittest.TestCase):
         r = self.run_proof(shown_at=3)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("read back from the desktop (attempt 3)", r.stdout)
-        verbs = [c.split()[1] for c in self.calls if c.startswith("monitor ")]
-        dumps = [i for i, v in enumerate(verbs) if v == "screendump"]
+        hmp = [c for c in self.calls if c.startswith("monitor ")]
+        verbs = [c.split()[1] for c in hmp]
+        dumps = [i for i, c in enumerate(hmp) if c.endswith("/shot.ppm")]
         self.assertEqual(len(dumps), 3)
         self.assertEqual([verbs[i - 1] for i in dumps], ["sendkey"] * 3)
 
@@ -243,6 +273,65 @@ class DesktopFastfetchProof(unittest.TestCase):
         frame = "/tmp/plain-screenshot-final.ppm"
         self.assertIn(f'"{frame}"', call)
         self.assertIn(f'"{frame}"', justfile[justfile.index("\nplain-wait-boot target:"):])
+
+    def moves(self):
+        """Pixel positions the pointer was sent to on the 640x200 screen."""
+        found = []
+        for call in self.calls:
+            if call.startswith("qmp "):
+                command = json.loads(call[4:])
+                self.assertEqual(command["execute"], "input-send-event")
+                x, y = (e["data"]["value"] for e in command["arguments"]["events"])
+                found.append((round(x * 639 / 32767), round(y * 199 / 32767)))
+        return found
+
+    def test_collects_the_hovered_show_apps_button_and_its_evidence(self):
+        # The grid is centred on (412, 162); hovering lights the button up.
+        lit = screenshot(extra=[(x, y) for x in range(380, 445) for y in range(130, 195)
+                                if (x + y) % 2])
+        r = self.run_proof(hovered=lit)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.hover_shot)
+        # On the button beside the dots, then out of the way.
+        self.assertEqual(self.moves()[-2:], [(430, 180), (638, 100)])
+        for text in ("pointer landed on the button: yes", "ghcr.io/tuna-os/ohio:testing",
+                     "sha256:abc", "org.opencontainers.image.revision: 0123abc",
+                     "the image does not expose them", "'Adwaita'", "Mesa", "lavapipe",
+                     "preinstall journal"):
+            self.assertIn(text, self.evidence)
+        # Before any terminal window opens.
+        first_move = next(i for i, c in enumerate(self.calls) if c.startswith("qmp "))
+        self.assertLess(first_move, self.calls.index("flatpak ps --columns=application"))
+
+    def test_an_unchanged_button_is_not_reported_as_hovered(self):
+        r = self.run_proof()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pointer landed on the button: not confirmed", self.evidence)
+
+    def test_without_a_grid_the_pointer_goes_to_the_rightmost_thing_in_the_dock(self):
+        shape = [(x, y) for x in range(388, 436) for y in range(138, 186)]
+        r = self.run_proof(boot=screenshot(dots=[], extra=shape))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.moves()[-2], (433, 168))
+
+    def test_a_failing_collection_warns_without_failing(self):
+        r = self.run_proof(fake={"FAKE_QMP_FAILS": "1", "FAKE_BOOTC_FAILS": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps evidence", r.stdout)
+        self.assertIn("OHIO_TERMINAL_OK", r.stdout)
+        self.assertTrue(self.hover_shot)
+        self.assertIn("'Adwaita'", self.evidence)
+
+    def test_a_missing_collector_warns_without_failing(self):
+        r = self.run_proof(fake={"OHIO_SHOW_APPS_EVIDENCE": "/nonexistent"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps evidence", r.stdout)
+
+    def test_the_desktop_proof_vm_has_the_tablet_and_its_qmp_socket(self):
+        justfile = (SCRIPTS.parent / "iso.justfile").read_text()
+        recipe = justfile[justfile.index("\nplain-test-qemu target"):]
+        self.assertIn("-device usb-tablet -qmp unix:{{plain-qemu-monitor-installed}}.qmp,server,nowait",
+                      recipe[:recipe.index("luks-boot-qemu-installed {{")])
 
     def test_branding_failure_still_fails_at_the_end(self):
         r = self.run_proof(branding=1)

@@ -570,6 +570,11 @@ plain-test-qemu target installer_channel="stable":
         }
         trap '[[ $? == 0 ]] || proof_failed' EXIT
     fi
+    # The desktop proof hovers the dock (scripts/show-apps-evidence.sh): an
+    # absolute pointer, and a QMP socket to move it.
+    if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+        export OHIO_INSTALLED_QEMU_ARGS="${OHIO_INSTALLED_QEMU_ARGS:-} -device qemu-xhci -device usb-tablet -qmp unix:{{plain-qemu-monitor-installed}}.qmp,server,nowait"
+    fi
     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
          luks-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
