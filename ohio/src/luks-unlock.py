@@ -504,13 +504,17 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
     sys.exit(0)
 
 
-def run_wait_live(monitor_sock: str, screenshot_path: str):
+def run_wait_live(monitor_sock: str, screenshot_path: str, serial_log: str = ""):
     """Wait for the live boot screen to become bright and stable.
 
     This ensures that when we capture the live-boot screenshot for CI/PR
     diagnostics, the installer GUI (or at least a fully rendered desktop)
     is actually loaded and visible, rather than just a black screen or
     a transitional boot logo.
+
+    Once serial_log says GNOME Initial Setup is running, bright frames need
+    not be identical: its welcome page changes language every 5 s, so three
+    identical polls never happen there (#489).
     """
     print(f"[luks-unlock] wait-live mode — watching monitor {monitor_sock}...", flush=True)
 
@@ -537,7 +541,8 @@ def run_wait_live(monitor_sock: str, screenshot_path: str):
         # Is the screen bright enough?
         if brightness >= CONTENT_THRESHOLD:
             # Yes! Save the md5 and let's check stability.
-            if md5 == prev_hash:
+            animated = bool(serial_log) and "OHIO_INITIAL_SETUP_OK" in serial_text(serial_log)
+            if prev_hash and (animated or md5 == prev_hash):
                 stable_count += 1
             else:
                 stable_count = 0
@@ -549,7 +554,7 @@ def run_wait_live(monitor_sock: str, screenshot_path: str):
             shutil.copy2(snap, screenshot_path)
 
             if stable_count >= STABLE_POLLS:
-                print(f"[luks-unlock] Live boot GUI stable (brightness={brightness:.2f}, {stable_count} identical polls)", flush=True)
+                print(f"[luks-unlock] Live boot GUI stable (brightness={brightness:.2f}, {stable_count + 1} polls)", flush=True)
                 return
         else:
             # Screen is dark/black (boot splash, blank screen, or screen saver)
@@ -576,7 +581,7 @@ def run_wait_boot(monitor_sock: str, screenshot_path: str, serial_log: str):
             sys.exit(1)
         if state in ("gdm", "sddm", "gnome-initial-setup", "login", "initial-setup-proof"):
             print(f"[luks-unlock] Boot marker {state!r}; requiring a stable GUI...", flush=True)
-            run_wait_live(monitor_sock, screenshot_path)
+            run_wait_live(monitor_sock, screenshot_path, serial_log)
             print("[luks-unlock] Installed system booted successfully", flush=True)
             return
         time.sleep(POLL_INTERVAL)
