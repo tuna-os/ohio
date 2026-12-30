@@ -512,7 +512,8 @@ class GuiInstallTests(unittest.TestCase):
         self.assertTrue(outcome["finished"])
         self.assertEqual(bundle.confirmed, ["/dev/vda"])
         self.assertEqual(bundle.encryption, "No encryption")
-        self.assertEqual(bundle.sendkeys, ["ret"])
+        # The untouched welcome Return (#570), then the encryption row.
+        self.assertEqual(bundle.sendkeys, ["ret", "ret"])
         self.assertEqual(state["user"]["user"], "ohiotest")
         self.assertEqual(state["page"], "done")
 
@@ -752,6 +753,106 @@ class GuiInstallTests(unittest.TestCase):
         )
         return self._window_with_pages([row], next_sensitive=False)
 
+    def _drive_unclicked_return(self, *, advances: bool):
+        """Drive a welcome page that does or does not take the untouched Return.
+
+        The page has a sensitive Next, so anything the driver does to the
+        window before that Return shows up in events.
+        """
+        events = []
+        state = {"page": "welcome"}
+
+        def on_key(key):
+            events.append(f"host {key}")
+            if advances:
+                state["page"] = "language"
+
+        welcome = self._window_with_pages(
+            [
+                FakeNode(
+                    "Install Installs to your internal disk",
+                    FakeAtspi.Role.LIST_ITEM,
+                    states=("visible", "showing", "enabled", "sensitive", "focused"),
+                    on_activate=lambda: events.append("action"),
+                    on_focus=lambda: events.append("grab_focus"),
+                )
+            ],
+            on_next=lambda: events.append("next"),
+        )
+        done = self._window_with_pages(
+            [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+        )
+        language = self._window_with_pages(
+            [FakeNode("Select your language", FakeAtspi.Role.LABEL)], next_sensitive=False
+        )
+        desktop = FakeNode(children=[FakeNode("bootc-installer", children=[welcome])])
+
+        class DesktopAtspi(FakeAtspi):
+            key_events: list = []
+
+            @staticmethod
+            def get_desktop(_index):
+                return desktop
+
+        out = HostKeys(on_key)
+
+        def get_window():
+            if state["page"] == "welcome":
+                return welcome
+            # The language page stays until the result is in, then finish.
+            return done if "welcome unclicked Return:" in out.getvalue() else language
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+            log = Path(tmp) / "atspi.log"
+            kwargs = dict(
+                get_window=get_window,
+                atspi=DesktopAtspi,
+                fullname="Test",
+                username="tester",
+                password="tester",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.01,
+                timeout=10.0,
+                stall_timeout=0.5,
+                welcome_settle=0.05,
+                atspi_log=str(log),
+            )
+            if advances:
+                self.assertTrue(self.drv.drive_wizard(**kwargs)["finished"])
+            else:
+                with self.assertRaisesRegex(RuntimeError, "stalled"):
+                    self.drv.drive_wizard(**kwargs)
+            dump = log.read_text(encoding="utf-8")
+        return events, out.getvalue(), dump
+
+    def _assert_one_result(self, result, out, dump):
+        for text in (out, dump):
+            lines = [l for l in text.splitlines() if "welcome unclicked Return:" in l]
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn(f"welcome unclicked Return: {result}", lines[0])
+            self.assertIn("focused=[list_item]", lines[0])
+
+    def test_unclicked_return_that_advances_is_recorded(self):
+        events, out, dump = self._drive_unclicked_return(advances=True)
+        self.assertEqual(events, ["host ret"])
+        self._assert_one_result("advanced", out, dump)
+
+    def test_unclicked_return_that_does_not_advance_is_recorded_and_report_only(self):
+        events, out, dump = self._drive_unclicked_return(advances=False)
+        self._assert_one_result("did not advance", out, dump)
+        # The existing methods carry on, and their host-sendkey still arrives.
+        self.assertIn("action", events)
+        self.assertIn("grab_focus", events)
+        self.assertGreaterEqual(events.count("host ret"), 2)
+
+    def test_nothing_touches_the_welcome_window_before_the_first_return(self):
+        events, _out, dump = self._drive_unclicked_return(advances=False)
+        self.assertEqual(events[0], "host ret", events)
+        self.assertLess(
+            dump.index("welcome focus before unclicked Return"),
+            dump.index("welcome before action"),
+        )
+
     def test_welcome_falls_back_to_keyboard_when_do_action_has_no_effect(self):
         state = {"page": "welcome", "focused": False}
 
@@ -876,7 +977,9 @@ class GuiInstallTests(unittest.TestCase):
         class HostWatcher(io.StringIO):
             def write(self, s):
                 n = super().write(s)
-                if "[gui-install] Requesting host sendkey: ret" in self.getvalue():
+                # The first request is the untouched one (#570), which this
+                # page ignores; advance on the host-sendkey method's.
+                if self.getvalue().count("[gui-install] Requesting host sendkey: ret") > 1:
                     if "ret" not in state["sendkeys"]:
                         state["sendkeys"].append("ret")
                         state["page"] = "done"
