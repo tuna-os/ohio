@@ -7,7 +7,7 @@ name: Report the Ohio build
 # for the build's branch if there is one.
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] the Ohio build runs only on schedule and dispatch, never on a pull request
     workflows: ["Build Ohio (Multi-Runner)"]
     types: [completed]
 

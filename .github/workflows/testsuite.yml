@@ -43,7 +43,7 @@ name: Testsuite (nightly, advisory)
 # no pull_request trigger, to keep load off the shared CI queue.
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] the Ohio build runs only on schedule and dispatch, never on a pull request
     workflows: ["Build Ohio (Multi-Runner)"]
     types: [completed]
     branches: [testing]
@@ -70,7 +70,7 @@ jobs:
       contents: read
       packages: write  # the testsuite pushes its composed test image and screenshots to GHCR
     # Pinned by full SHA (tuna-os/.github#152); this is projectbluefin/testsuite's v1 tag.
-    uses: projectbluefin/testsuite/.github/workflows/e2e.yml@060e3fa6830822cb2127d3cae97ea82a62bf991a # v1
+    uses: projectbluefin/testsuite/.github/workflows/e2e.yml@060e3fa6830822cb2127d3cae97ea82a62bf991a # v1  # zizmor: ignore[ref-version-mismatch] v1 is a moving tag
     with:
       # Base: the testing image built from 788a9621, which reaches the desktop
       # here. Move to ghcr.io/tuna-os/ohio:stable once a promoted image has #249

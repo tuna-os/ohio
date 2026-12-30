@@ -1,0 +1,24 @@
+# zizmor settings for actions-security.yml. Inline "zizmor: ignore" comments
+# cover Ohio's own workflows; the files below are left unedited on purpose.
+rules:
+  # Dakota's own workflows. Ohio disables them in the repository settings
+  # rather than editing them (see build-ohio.yml), so none of them run here.
+  artipacked:
+    ignore: [build.yml]
+  dangerous-triggers:
+    ignore: [prow.yml, renovate-automerge.yml]
+  excessive-permissions:
+    ignore: [build.yml]
+  # generate-bst-ci-config, which only Dakota's build.yml uses.
+  github-env:
+    ignore: [action.yml]
+  template-injection:
+    ignore: [build.yml]
+  # projectbluefin/actions@v1 is a managed tag: AGENTS.md and the pre-commit
+  # hook no-sha-pins-for-internal-actions keep it unpinned.
+  unpinned-uses:
+    ignore: [build.yml, renovate-automerge.yml]
+  # promote-stable.yml: for a reusable workflow "./" already means the caller's
+  # own commit. actionlint 1.7.12 and scripts/test_gui_install.py expect "./".
+  self-repository:
+    ignore: [build.yml, promote-stable.yml]
