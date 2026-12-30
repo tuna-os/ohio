@@ -18,6 +18,9 @@ sources:
   url: github:hanthor/rune-adwaita.git
   track: main
   ref: 692430c46552f0f3ce54c23a742a5a012a65cbe6
+# Untitled, empty groups need their own keys (patches/rune-adwaita/).
+- kind: patch_queue
+  path: patches/rune-adwaita
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: .deps/rune

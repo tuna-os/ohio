@@ -12,6 +12,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -444,7 +445,7 @@ class Unlock(unittest.TestCase):
         # Not behind a dialog or an expander.
         self.assertNotIn("AdwExpanderRow", page)
 
-    def test_the_security_chip_stays_the_default(self) -> None:
+    def test_the_security_chip_is_the_default_with_secure_boot_on(self) -> None:
         application = (self.INSTALLER / "ui/installer.py").read_text()
         self.assertIn("UNLOCK_CHOICES = ('tpm', 'passphrase')", application)
         self.assertIn("self.unlock = 'tpm'", application)
@@ -518,6 +519,100 @@ class Unlock(unittest.TestCase):
         # The live session's own rootflags are dropped before ours is added.
         self.assertIn("'rootflags='", daemon)
         self.assertIn("kargs.append(UNLOCK_WAITS)", daemon)
+
+
+def load_application():
+    """installer.py with GTK and D-Bus stood in for: none is needed to run
+    what it decides about the rows."""
+    class Template:
+        Child = staticmethod(lambda: None)
+        Callback = staticmethod(lambda: lambda method: method)
+
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        def __call__(self, cls):
+            return cls
+
+    gi = mock.MagicMock()
+    gi.repository.Gtk.Template = Template
+    gi.repository.Adw.Application = object
+    stubs = {"gi": gi, "gi.repository": gi.repository, "dbus": mock.MagicMock(),
+             "dbus.mainloop": mock.MagicMock(), "dbus.mainloop.glib": mock.MagicMock(),
+             "qr": qr, "strength": strength}
+    with mock.patch.dict(sys.modules, stubs), mock.patch("locale.textdomain"):
+        return load("files/live-iso/installer/ui/installer.py")
+
+
+class Row:
+    """What the encryption rows are asked to do."""
+
+    def __init__(self, active: bool = False) -> None:
+        self.active, self.selected, self.subtitle, self.text = active, 0, "", ""
+        self.handlers = {}
+
+    def connect(self, signal, handler):
+        self.handlers[signal] = handler
+
+    def get_active(self):
+        return self.active
+
+    def set_active(self, active):
+        self.active = active
+
+    def get_selected(self):
+        return self.selected
+
+    def set_selected(self, selected):
+        self.selected = selected
+
+    def set_subtitle(self, subtitle):
+        self.subtitle = subtitle
+
+    def get_text(self):
+        return self.text
+
+    def __getattr__(self, name):
+        return lambda *args: None
+
+
+class UnlockWithSecureBootOff(unittest.TestCase):
+    """With Secure Boot off the key in the TPM is bound to nothing."""
+
+    def rows(self, secure_boot: bool, chip: bool = True):
+        application = load_application()
+        page = types.SimpleNamespace(**{name: Row() for name in (
+            "UnlockRow", "PassphraseRow", "ConfirmRow", "StrengthRow", "StrengthBar", "StrengthHint")},
+            EncryptionRow=Row(active=True))
+        app = application.InstallerApp.__new__(application.InstallerApp)
+        app.installer = types.SimpleNamespace(encryption_blocker=lambda: "" if chip else "no chip")
+        app._install_button = Row()
+        app._set_up_encryption(page, secure_boot)
+        return app, page
+
+    def test_with_secure_boot_on_the_security_chip_is_the_default(self) -> None:
+        app, page = self.rows(secure_boot=True)
+        self.assertEqual(app.installer.unlock, "tpm")
+        self.assertEqual(page.UnlockRow.subtitle,
+                         "This computer's security chip unlocks the disk. Nothing to type.")
+
+    def test_with_secure_boot_off_a_passphrase_is_the_default(self) -> None:
+        app, page = self.rows(secure_boot=False)
+        self.assertEqual(app.installer.unlock, "passphrase")
+        self.assertEqual(page.UnlockRow.subtitle, "You type it every time the computer starts.")
+
+    def test_with_secure_boot_off_the_security_chip_can_be_chosen_and_warns(self) -> None:
+        app, page = self.rows(secure_boot=False)
+        # Choosing in the row, as its signal reports it.
+        page.UnlockRow.set_selected(0)
+        page.UnlockRow.handlers["notify::selected"]()
+        self.assertEqual(app.installer.unlock, "tpm")
+        self.assertIn("does not protect a stolen computer", page.UnlockRow.subtitle)
+        self.assertIn("Secure Boot is off", page.UnlockRow.subtitle)
+
+    def test_the_page_is_told_the_secure_boot_state(self) -> None:
+        source = (ROOT / "files/live-iso/installer/ui/installer.py").read_text()
+        self.assertIn("self._set_up_encryption(self._disk_selector, sb_enabled)", source)
 
 
 class Cleanup(unittest.TestCase):

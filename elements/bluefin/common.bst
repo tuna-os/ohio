@@ -37,13 +37,19 @@ sources:
 # the launcher open Ohio's issue form instead (#163).
 - kind: patch
   path: patches/common/0012-report-ohio-issue-form.patch
-# uwelcome: point issues and docs links at Ohio's issue form and docs.tunaos.org (#462).
+# uwelcome: point issues and docs links at Ohio's issue form and tunaos.org/docs (#462).
 - kind: patch
   path: patches/common/0013-uwelcome-ohio-links.patch
 # Keybindings: drop the Ctrl+Alt+BackSpace and Super+Shift+Return shortcuts
 # pointing at the uninstalled goose-desktop (#462).
 - kind: patch
   path: patches/common/0014-keybindings-drop-goose-desktop.patch
+# Launchers: ChairLift and the help-link handler say Ohio, not Bluefin (#598).
+- kind: patch
+  path: patches/common/0015-desktop-entries-ohio.patch
+# Logo menu: Documentation opens tunaos.org/docs, and no Ask Bluefin (#605).
+- kind: patch
+  path: patches/common/0015-logo-menu-tunaos-docs.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -117,23 +123,19 @@ config:
       exit 1
     fi
 
-    # Papers is preinstalled as a Flatpak, which cannot see the host's
-    # /usr/share/doc by default. common's logo-menu Documentation entry now
-    # passes the PDF through the document portal (`--file-forwarding ... @@
-    # <pdf> @@`), so Ohio's old --filesystem override is gone. Fail if
-    # upstream drops the forwarding, since the menu entry would then open
-    # nothing.
-    DOC_MENU="system_files/bluefin/etc/dconf/db/distro.d/04-bluefin-custom-command-menu"
-    if [ "$(sed -n '\#flatpak run --file-forwarding org\.gnome\.Papers @@ /usr/share/doc/bluefin/bluefin\.pdf @@#p' "$DOC_MENU" | wc -l)" != 1 ]; then
-      echo "ERROR: common's Documentation menu entry no longer forwards the PDF to Papers; re-fit the access" >&2
-      exit 1
-    fi
-
     cp -r system_files/bluefin/usr/./ "%{install-root}%{prefix}/"
     cp -r system_files/shared/usr/./ "%{install-root}%{prefix}/"
     cp -r system_files/bluefin/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
+
+    # common lets wheel run `bootc upgrade` without a password, and sudoers
+    # accepts any arguments there, including `--apply`, which reboots (#592).
+    # Ohio updates as root from tuna-update.service, so it needs no rule.
+    # Upstream: system_files/shared/etc/sudoers.d/001-bootc in
+    # https://github.com/projectbluefin/common. Drop this once common stops
+    # shipping it. scripts/check_sudoers.py checks the composed image.
+    rm -f "%{install-root}%{sysconfdir}/sudoers.d/001-bootc"
 
     # Automatic updates are tuna/updates.bst's timers, not uupd. Drop common's
     # uupd units and their triggers, and point `ujust update` at the new
