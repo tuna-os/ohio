@@ -26,6 +26,9 @@ build-depends:
 - gnome-build-meta.bst:sdk/libdex.bst
 
 variables:
+  # Upstream's element is in the "gnome" project, and core-deps/
+  # xdg-desktop-portal.bst allows the overlap only under that licence folder.
+  project_licensedir: "%{datadir}/licenses/gnome"
   meson-local: >-
     -Dtests=disabled
     -Ddocumentation=disabled
