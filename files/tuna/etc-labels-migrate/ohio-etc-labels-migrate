@@ -314,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{TOOL}: no SELinux labels under /etc.")
             return 0
         if args.command == "boot" and load_rollback_hold(backup_base):
-            print(f"{TOOL}: skipping after a rollback; run 'ujust migrate-etc-labels apply' to redo it.")
+            print(f"{TOOL}: skipping after a rollback; run 'sudo /usr/libexec/{TOOL} apply' to redo it.")
             return 0
         with pristine(args) as (booted, older):
             if args.command == "check":
@@ -326,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
             result = apply(etc, booted, older, backup_base)
         print(
             f"{TOOL}: removed {result['labels']} label(s) and repaired {len(result['repaired'])} "
-            f"stale file(s); backup {result['backup_id']} (undo: 'ujust migrate-etc-labels rollback')."
+            f"stale file(s); backup {result['backup_id']} (undo: 'sudo /usr/libexec/{TOOL} rollback')."
         )
         return 0
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
