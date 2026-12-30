@@ -1,0 +1,118 @@
+name: ThinkPad X13s installer (experimental)
+
+# Makes the installer ISO for the ThinkPad X13s from the arm64 image that
+# feat/aarch64-build publishes, then installs it in an arm64 VM with the exact
+# bytes of the ISO. Nothing here is signed, and no VM is an X13s: the laptop's
+# screen, keyboard and USB are only tested on the laptop.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/x13s-installer]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Build the installer ISO
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    env:
+      BASE: ghcr.io/${{ github.repository_owner }}/ohio:aarch64-experimental
+      # Installed systems take their updates from this tag.
+      IMAGE: ghcr.io/${{ github.repository_owner }}/ohio-x13s:installer
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0 # zizmor: ignore[unpinned-tools]
+
+      - name: Install dependencies
+        run: |
+          sudo ln -sf "$(command -v just)" /usr/local/bin/just
+          sudo apt-get update -qq
+          sudo apt-get install -y podman skopeo mtools xorriso squashfs-tools dosfstools jq \
+            kmod cpio zstd systemd-ukify systemd-boot-efi python3-pefile
+
+      - name: Make the X13s image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          sudo ./scripts/x13s-image.sh "$BASE" "$IMAGE"
+          sudo podman push --compression-format=zstd "$IMAGE"
+
+      - name: Build the installer ISO
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$IMAGE" > ohio/payload_ref
+          sudo mkdir -p /var/iso-build
+          sudo "$(command -v just)" TUNA_UPDATE_REF="$IMAGE" output_dir=/var/iso-build iso-sd-boot ohio
+          mkdir -p output
+          sudo mv /var/iso-build/ohio-live.iso output/ohio-x13s-installer.iso
+          sudo cp /var/iso-build/ohio-payload-ref output/
+          sudo chown -R "$USER:$(id -gn)" output
+          (cd output && sha256sum ohio-x13s-installer.iso > ohio-x13s-installer.iso.sha256)
+          ls -lh output
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ohio-x13s-installer
+          path: output/
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  install-test:
+    name: Install the ISO in an arm64 VM
+    needs: installer
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-arm qemu-efi-aarch64 qemu-utils
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ohio-x13s-installer
+          path: output
+
+      - name: Boot from USB, install, boot the installed disk
+        run: scripts/x13s-installer-test.sh output/ohio-x13s-installer.iso logs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ohio-x13s-installer-test-logs
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore

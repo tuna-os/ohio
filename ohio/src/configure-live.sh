@@ -242,6 +242,10 @@ TTYPath=/dev/ttyS0
 [Install]
 WantedBy=multi-user.target
 LREOF
+# arm64 has no ttyS0: the marker goes to whichever console the kernel chose.
+if [[ "$(uname -m)" == aarch64 ]]; then
+    sed -i 's|^TTYPath=.*|TTYPath=/dev/console|' /usr/lib/systemd/system/live-ready.service
+fi
 systemctl enable live-ready.service
 
 # fisherman creates /var/fisherman-tmp

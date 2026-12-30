@@ -45,16 +45,36 @@ COPY --from=ohio-ref /usr/lib/modules /usr/lib/modules
 COPY --from=ohio-ref /usr/share/plymouth/themes /usr/share/plymouth/themes
 COPY --from=ohio-ref /usr/share/plymouth/plymouthd.defaults /usr/share/plymouth/plymouthd.defaults
 
+# On arm64 the only supported machine is the ThinkPad X13s: add what its screen,
+# keyboard and USB need. The audio DSP (qcom_q6v5_pas) is left out on purpose:
+# loading it resets USB, which drops the stick the live system runs from.
+COPY --from=ohio-ref /usr/lib/firmware /ohio-firmware
+
 COPY src/dracut/95ohio-isofile /usr/lib/dracut/modules.d/95ohio-isofile
 COPY src/dracut/96ohio-plymouth /usr/lib/dracut/modules.d/96ohio-plymouth
 
 RUN set -ex; \
     kernel=$(ls /usr/lib/modules | sort -V | tail -1); \
+    set --; \
+    if [ "$(uname -m)" = aarch64 ]; then \
+        mkdir -p /usr/lib/firmware/qcom/sc8280xp/LENOVO/21BX; \
+        for fw in qcom/a660_gmu.bin qcom/a660_sqe.fw qcom/sc8280xp/LENOVO/21BX/qcdxkmsuc8280.mbn; do \
+            found=; \
+            for f in "/ohio-firmware/$fw" "/ohio-firmware/$fw.xz" "/ohio-firmware/$fw.zst"; do \
+                if [ -e "$f" ]; then \
+                    dest="/usr/lib/firmware/${f#/ohio-firmware/}"; \
+                    cp -L "$f" "$dest"; set -- "$@" --install "$dest"; found=1; \
+                fi; \
+            done; \
+            [ -n "$found" ]; \
+        done; \
+        set -- "$@" --add-drivers "nvme phy_qcom_qmp_pcie msm dispcc_sc8280xp gpucc_sc8280xp panel_edp phy_qcom_edp pwm_bl leds_qcom_lpg leds_gpio i2c_qcom_geni i2c_hid_of i2c_hid_of_elan hid_generic hid_multitouch dwc3 dwc3_qcom phy_qcom_qmp_combo phy_qcom_qmp_usb phy_qcom_snps_femto_v2 gpio_sbu_mux pmic_glink pmic_glink_altmode uas"; \
+    fi; \
     echo "Building dmsquash-live initramfs for kernel ${kernel}"; \
     DRACUT_NO_XATTR=1 dracut -v --force --zstd --reproducible --no-hostonly \
         --add "dmsquash-live plymouth ohio-isofile ohio-plymouth" \
         --add-drivers "squashfs overlay loop iso9660 sr_mod cdrom sd_mod usb-storage xhci-pci exfat vfat fat ntfs3 ext4" \
-        /tmp/initramfs.img "${kernel}"; \
+        "$@" /tmp/initramfs.img "${kernel}"; \
     ls -lh /tmp/initramfs.img
 
 # ── Stage 2b: fisherman release ──────────────────────────────────────────────
@@ -66,12 +86,15 @@ RUN set -ex; \
 # `ADD --checksum`: the podman on the CI runners refuses that flag.
 FROM debian:sid@sha256:46e441d513e81eb6c04119061b4abe68a5bae6fa55fd42bf39147e7d2a548bf5 AS fisherman-release
 ARG FISHERMAN_VERSION=0.15.0
-ARG FISHERMAN_SHA256=fc7d8f5d32c5fdf71b1d1bd31a71b3d0bea79a30dd809df5884151e9ec0c24fa
+ARG FISHERMAN_SHA256_AMD64=fc7d8f5d32c5fdf71b1d1bd31a71b3d0bea79a30dd809df5884151e9ec0c24fa
+ARG FISHERMAN_SHA256_ARM64=cf1619017259ea880dec9ea959464e2721989221e20f2628f7db9d6707ce3bd9
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates && \
+    arch=$(dpkg --print-architecture) && \
+    case "$arch" in amd64) sha=${FISHERMAN_SHA256_AMD64} ;; arm64) sha=${FISHERMAN_SHA256_ARM64} ;; *) exit 1 ;; esac && \
     curl --fail --location --retry 5 --retry-all-errors -o /fisherman.tar.gz \
-        "https://github.com/tuna-os/fisherman/releases/download/v${FISHERMAN_VERSION}/fisherman_${FISHERMAN_VERSION}_linux_amd64.tar.gz" && \
-    echo "${FISHERMAN_SHA256}  /fisherman.tar.gz" | sha256sum -c - && \
+        "https://github.com/tuna-os/fisherman/releases/download/v${FISHERMAN_VERSION}/fisherman_${FISHERMAN_VERSION}_linux_${arch}.tar.gz" && \
+    echo "${sha}  /fisherman.tar.gz" | sha256sum -c - && \
     rm -rf /var/lib/apt/lists/*
 
 # ── Stage 2c: installer Flatpak ──────────────────────────────────────────────
@@ -87,13 +110,17 @@ RUN apt-get update && \
 FROM debian:sid@sha256:46e441d513e81eb6c04119061b4abe68a5bae6fa55fd42bf39147e7d2a548bf5 AS installer-flatpak
 ARG INSTALLER_OCI_REPO=ghcr.io/tuna-os/bootc-installer
 ARG INSTALLER_OCI_DIGEST=sha256:bab1ff5922b31021e2c363d63680b3da4f1e2b921bc16fc1193fddea16f7f45c
+# The gnome-aarch64 bundle.
+ARG INSTALLER_OCI_DIGEST_ARM64=sha256:570bc75148fde32dada8fac48b532e2341f7feaa92a111d6bc226e7ddf61e9c8
 COPY src/installer-app-id /installer-app-id
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates flatpak ostree skopeo && \
     rm -rf /var/lib/apt/lists/* && \
     app_id=$(tr -d '[:space:]' < /installer-app-id) && \
-    ref="app/${app_id}/x86_64/master" && \
+    arch=$(uname -m) && \
+    if [ "$arch" = aarch64 ]; then INSTALLER_OCI_DIGEST=${INSTALLER_OCI_DIGEST_ARM64}; fi && \
+    ref="app/${app_id}/${arch}/master" && \
     skopeo copy --retry-times 5 "docker://${INSTALLER_OCI_REPO}@${INSTALLER_OCI_DIGEST}" "oci:/installer-oci:${ref}" && \
     grep -q "\"${INSTALLER_OCI_DIGEST}\"" /installer-oci/index.json && \
     ostree init --repo=/installer-repo --mode=archive-z2 && \
