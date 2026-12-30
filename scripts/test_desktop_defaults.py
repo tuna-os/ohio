@@ -365,18 +365,17 @@ class OfficeSuitePreinstallTests(unittest.TestCase):
         deps = (ROOT / "elements/bluefin/deps.bst").read_text()
         self.assertIn("  - tuna/office-suite.bst\n", deps)
 
-    def test_thumbnailer_entry_reaches_suite_convert_in_the_letters_flatpak(self) -> None:
-        # Flatpak does not export thumbnailers/, so the entry is host-side
-        # and its Exec goes through the preinstalled Letters app, whose
-        # package exposes suite-convert in /app/bin.
+    def test_thumbnailer_runs_the_host_converter(self) -> None:
+        # GnomeDesktop's thumbnailer sandbox cannot run a Flatpak (#601).
         entry = self.parse(self.SOURCE / "org.tunaos.suite.thumbnailer")[
             "Thumbnailer Entry"
         ]
-        self.assertEqual(entry["TryExec"], "flatpak")
-        self.assertEqual(
-            entry["Exec"],
-            "flatpak run --command=suite-convert org.tunaos.letters "
-            "--to png --size %s --page 1 %i %o",
+        self.assertEqual(entry["TryExec"], "suite-convert")
+        self.assertEqual(entry["Exec"], "suite-convert --to png --size %s --page 1 %i %o")
+        converter = (ROOT / "elements/tuna/suite-convert.bst").read_text()
+        self.assertIn('"%{install-root}%{bindir}/suite-convert"', converter)
+        self.assertIn(
+            "- tuna/suite-convert.bst\n", (ROOT / "elements/tuna/office-suite.bst").read_text()
         )
         self.assertEqual(
             set(entry["MimeType"].rstrip(";").split(";")),
