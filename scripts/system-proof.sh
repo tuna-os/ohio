@@ -563,6 +563,22 @@ else:
     fi
 fi
 
+echo "Scroll mode"
+# A window that draws its own size after its first configure must be told its
+# column size again, not shown squeezed into the column (tuna-desktop#3698).
+layout=$(gsettings get org.tuna.shell.wm layout-mode)
+gsettings set org.tuna.shell.wm layout-mode scrolling
+sleep 2
+display=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
+WAYLAND_DISPLAY=${display:-wayland-0} GDK_BACKEND=wayland WAYLAND_DEBUG=1 \
+    timeout 30 gjs /var/tmp/strip-own-size.js >/dev/null 2>/var/tmp/strip-own-size.log
+if result=$(python3 -I /var/tmp/strip_own_size.py /var/tmp/strip-own-size.log); then
+    ok "scroll mode: $result"
+else
+    fail "scroll mode: $result"
+fi
+gsettings set org.tuna.shell.wm layout-mode "$layout"
+
 echo "Cloud drive backends"
 # Google Drive is absent on purpose: gvfs is built with -Dgoogle=false because libgdata needs libsoup 2.
 for backend in onedrive; do
@@ -655,22 +671,6 @@ if [ "$shell" = runa-tuna ]; then
         *) known "runa-tuna --version starts a second shell" ;;
     esac
 fi
-
-echo "Scroll mode"
-# A window that draws its own size after its first configure must be told its
-# column size again, not shown squeezed into the column (tuna-desktop#3698).
-layout=$(gsettings get org.tuna.shell.wm layout-mode)
-gsettings set org.tuna.shell.wm layout-mode scrolling
-sleep 2
-display=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
-WAYLAND_DISPLAY=${display:-wayland-0} GDK_BACKEND=wayland WAYLAND_DEBUG=1 \
-    timeout 30 gjs /var/tmp/strip-own-size.js >/dev/null 2>/var/tmp/strip-own-size.log
-if result=$(python3 -I /var/tmp/strip_own_size.py /var/tmp/strip-own-size.log); then
-    ok "scroll mode: $result"
-else
-    fail "scroll mode: $result"
-fi
-gsettings set org.tuna.shell.wm layout-mode "$layout"
 
 echo "System targets"
 # elements/tuna/tuna-desktop.bst now carries the GDM session-registration fix
