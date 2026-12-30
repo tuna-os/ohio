@@ -191,28 +191,74 @@ class LargeTextUnit(unittest.TestCase):
         self.assertLessEqual(sum(map(int, slept.read_text().split())), int(host[1]) // 2)
 
 
+    def test_diagnostics_run_apart_from_the_marker(self):
+        name = "ohio-initial-setup-diagnostics.service"
+        self.assertTrue((self.etc / "systemd/system/multi-user.target.wants" / name).is_symlink())
+        unit = (self.etc / "systemd/system" / name).read_text()
+        self.assertIn("After=gdm.service", unit)
+        # A oneshot would hold multi-user.target while it sleeps.
+        self.assertIn("Type=simple", unit)
+        proof = (self.etc / "ohio-e2e/initial-setup-proof.sh").read_text()
+        self.assertNotIn("diagnostics", proof)
+
+    def test_diagnostics_dump_is_bounded_and_reaches_serial(self):
+        serial = self.record / "ttyS0"
+        script = (self.etc / "ohio-e2e/initial-setup-diagnostics.sh").read_text()
+        script = script.replace("/dev/ttyS0", str(serial))
+        stubs = """
+        sleep() { echo "$1" > "$RECORD/slept"; }
+        systemctl() { echo "broken.service loaded failed"; }
+        coredumpctl() { echo "coredump of tuna-compositor"; }
+        ps() { case "$*" in *uid=*) echo 977 ;; *) echo "42 gnome-initial-setup /usr/libexec/x" ;; esac; }
+        pgrep() { echo 42; }
+        journalctl() {
+            case "$*" in
+                *gdm.service*) echo "gdm says hello" ;;
+                *_UID=977*) echo "session says hello" ;;
+                *) for i in $(seq 1 5000); do echo "gnome-session line $i"; done ;;
+            esac
+        }
+        """
+        subprocess.run(["bash", "-c", stubs + script], env=self.env, check=True, timeout=60)
+        dump = serial.read_text()
+        self.assertTrue(dump.startswith("OHIO_INITIAL_SETUP_DIAG_BEGIN\n"))
+        self.assertTrue(dump.endswith("OHIO_INITIAL_SETUP_DIAG_END\n"))
+        for text in ("broken.service", "coredump of tuna-compositor", "gdm says hello",
+                     "session says hello", "gnome-session line 5000", "42 gnome-initial-setup"):
+            self.assertIn(text, dump)
+        self.assertLess(len(dump.splitlines()), 800)
+        self.assertTrue(60 <= int((self.record / "slept").read_text()) <= 90)
+
+
 class FailedProof(unittest.TestCase):
     """plain-test-qemu with the VM steps stubbed: what a failed proof prints."""
 
     def harness(self, proof):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        fake = pathlib.Path(tmp.name)
+        self.fake = fake = pathlib.Path(tmp.name)
         just = shutil.which("just")
         stubs = {
             "sudo": 'exec "$@"\n',
-            # Every sub-recipe succeeds but the wait for the installed boot.
+            # Every sub-recipe succeeds but the wait for the installed boot,
+            # which leaves a serial log and a last screendump behind.
             "just": '[[ " $* " == *" plain-wait-boot "* ]] || exit 0\n'
-                    'seq -f "serial line %g" 1 500 > "$FAKE/serial.log"\nexit 1\n',
+                    'seq -f "serial line %g" 1 500 > "$FAKE/serial.log"\n'
+                    'echo "black frame" > "$FAKE/snap.ppm"\nexit 1\n',
+            # The guest's journal dump arrives while the host waits.
+            "sleep": 'echo OHIO_INITIAL_SETUP_DIAG_END >> "$FAKE/serial.log"\n',
+            "convert": 'cat > "${!#}"\n',
         }
         for name, body in stubs.items():
             (fake / name).write_text("#!/usr/bin/bash\n" + body)
             (fake / name).chmod(0o755)
+        (fake / "snap.ppm").write_text("live environment frame\n")
         env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", FAKE=str(fake),
-                   INITIAL_SETUP_PROOF=proof)
+                   INITIAL_SETUP_PROOF=proof, INITIAL_SETUP_PROOF_OUT=str(fake / "out"))
         return subprocess.run(
             [just, "--justfile", str(ROOT / "iso.justfile"), "--working-directory", str(ROOT),
-             f"plain-qemu-serial-installed={fake / 'serial.log'}", "plain-test-qemu", "ohio"],
+             f"plain-qemu-serial-installed={fake / 'serial.log'}",
+             f"initial-setup-snap={fake / 'snap.ppm'}", "plain-test-qemu", "ohio"],
             env=env, capture_output=True, text=True, check=False, timeout=60)
 
     @unittest.skipUnless(shutil.which("just"), "just is not installed")
@@ -223,10 +269,24 @@ class FailedProof(unittest.TestCase):
         self.assertNotIn("serial line 1\n", result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which("just"), "just is not installed")
+    def test_waits_for_the_journal_dump(self):
+        result = self.harness("1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("OHIO_INITIAL_SETUP_DIAG_END", (self.fake / "serial.log").read_text())
+
+    @unittest.skipUnless(shutil.which("just"), "just is not installed")
+    def test_saves_the_last_screendump(self):
+        result = self.harness("1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.fake / "out/last-screendump.png").read_text(), "black frame\n")
+
+    @unittest.skipUnless(shutil.which("just"), "just is not installed")
     def test_other_runs_print_no_tail(self):
         result = self.harness("0")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("serial line", result.stdout + result.stderr)
+        self.assertFalse((self.fake / "out").exists())
+        self.assertNotIn("DIAG_END", (self.fake / "serial.log").read_text())
 
 
 class Wiring(unittest.TestCase):

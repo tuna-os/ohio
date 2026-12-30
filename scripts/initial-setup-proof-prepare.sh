@@ -10,7 +10,9 @@
 # /dev/ttyS0, or OHIO_INITIAL_SETUP_FAIL with a short process list on timeout.
 # Before OK it prints OHIO_INITIAL_SETUP_TEXT_SCALE, the text-scaling-factor
 # that process reads. A second unit turns on Large Text (1.25) before GDM, only
-# on a boot whose SMBIOS serial is ohio-large-text.
+# on a boot whose SMBIOS serial is ohio-large-text. A third unit dumps a bounded
+# part of the journal to /dev/ttyS0 between OHIO_INITIAL_SETUP_DIAG_BEGIN and
+# _END, so that a proof that ends on a black screen says why.
 # Only the E2E harness calls this; an installed system never gets it.
 set -euo pipefail
 
@@ -65,6 +67,49 @@ WantedBy=multi-user.target
 UNIT
     ln -sf /etc/systemd/system/ohio-initial-setup-proof.service \
         "$etc/systemd/system/multi-user.target.wants/ohio-initial-setup-proof.service"
+    cat > "$etc/ohio-e2e/initial-setup-diagnostics.sh" <<'DIAG'
+#!/usr/bin/bash
+# Long enough for Initial Setup to have drawn its window, or given up trying.
+sleep 75
+jc() { journalctl -b --no-pager -o short-monotonic "$@" 2>&1; }
+{
+    echo OHIO_INITIAL_SETUP_DIAG_BEGIN
+    echo "== failed units"
+    systemctl --failed --no-legend --no-pager 2>&1 | head -n 20
+    echo "== coredumps"
+    coredumpctl list --no-pager 2>&1 | tail -n 20
+    echo "== processes"
+    # shellcheck disable=SC2009 # pgrep has no user or state column
+    ps -eo pid,user,stat,args --sort=pid | grep -E 'gdm|gnome|tuna' | grep -v grep | head -n 40
+    echo "== gdm.service"
+    jc -u gdm.service | tail -n 100
+    # GDM may run Initial Setup as a dynamic user: take its uid from the process.
+    if pid=$(pgrep -o -f '/gnome-initial-setup( |$)'); then
+        uid=$(ps -o uid= -p "$pid" | tr -d ' ')
+        echo "== session of uid $uid"
+        jc "_UID=$uid" | tail -n 250
+    fi
+    # Also finds a session whose processes are already gone.
+    echo "== session, by name"
+    jc | grep -Ei 'gdm|gnome-initial|gnome-session|tuna|coredump|segfault' | tail -n 250
+    echo OHIO_INITIAL_SETUP_DIAG_END
+} | cut -c1-300 > /dev/ttyS0
+DIAG
+    chmod 0755 "$etc/ohio-e2e/initial-setup-diagnostics.sh"
+    cat > "$etc/systemd/system/ohio-initial-setup-diagnostics.service" <<'UNIT'
+[Unit]
+Description=Ohio E2E: journal dump for the Initial Setup proof
+After=gdm.service
+
+[Service]
+Type=simple
+ExecStart=/etc/ohio-e2e/initial-setup-diagnostics.sh
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf /etc/systemd/system/ohio-initial-setup-diagnostics.service \
+        "$etc/systemd/system/multi-user.target.wants/ohio-initial-setup-diagnostics.service"
     cat > "$etc/ohio-e2e/large-text.sh" <<'LARGE'
 #!/usr/bin/bash
 set -euo pipefail
