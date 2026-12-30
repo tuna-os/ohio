@@ -265,8 +265,11 @@ def read_ppm(path: str):
     return (width, height, pixels) if len(pixels) == width * height * 3 else None
 
 
-def watermark_shown(screen_path: str, watermark_path: str) -> bool:
-    """True when the screendump shows the watermark where two-step draws it."""
+def watermark_shown(screen_path: str, watermark_path: str, place=None) -> bool:
+    """True when the screendump shows the watermark where two-step draws it.
+
+    `place(sw, sh, mw, mh)` looks for another image at another position.
+    """
     screen, mark = read_ppm(screen_path), read_ppm(watermark_path)
     if not screen or not mark:
         return False
@@ -280,7 +283,7 @@ def watermark_shown(screen_path: str, watermark_path: str) -> bool:
             if sum(mpx[(y * mw + x) * 3:(y * mw + x) * 3 + 3]) > 120]
     if not logo:
         return False
-    x0, y0 = round(0.5 * (sw - mw)), round(0.96 * (sh - mh))
+    x0, y0 = place(sw, sh, mw, mh) if place else (round(0.5 * (sw - mw)), round(0.96 * (sh - mh)))
     for dy in range(-WATERMARK_SEARCH, WATERMARK_SEARCH + 1):
         for dx in range(-WATERMARK_SEARCH, WATERMARK_SEARCH + 1):
             ox, oy = x0 + dx, y0 + dy
@@ -300,6 +303,19 @@ def watermark_shown(screen_path: str, watermark_path: str) -> bool:
 def any_watermark_shown(screen_path: str, watermarks: str) -> bool:
     """watermark_shown for any reference in an os.pathsep-separated list."""
     return any(watermark_shown(screen_path, mark) for mark in watermarks.split(os.pathsep) if mark)
+
+
+LOCK_WIDTH = 44  # files/plymouth/ohio/lock.png
+
+
+def entry_box_shown(screen_path: str, entry_path: str) -> bool:
+    """True when the screendump shows the `ohio` theme's passphrase box.
+
+    ohio.script draws it only while asking, after the lock, the two centred
+    as one row. A plain light screen matches too, so check the watermark as well.
+    """
+    return watermark_shown(screen_path, entry_path, lambda sw, sh, mw, mh: (
+        (sw - LOCK_WIDTH - mw) // 2 + LOCK_WIDTH, (sh - mh) // 2))
 
 
 def serial_text(serial_log: str) -> str:
@@ -420,13 +436,15 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
         # the prompt to serial.  Input still comes from tty0, so sendkey works.
         # Graphical splash: Plymouth ignores the serial console
         # (plymouth.ignore-serial-consoles), so the prompt is not on serial.
-        # systemd still logs the cryptsetup unit there; once it has started
-        # and the watermark is on screen, Plymouth is asking.
+        # The `ohio` theme's fireflies never stop, so no two frames match:
+        # its passphrase box on screen says it is asking. Failing that, the
+        # watermark once systemd has logged the cryptsetup unit.
         watermark = os.environ.get("OHIO_PLYMOUTH_WATERMARK", "")
-        if (watermark and "Starting systemd-cryptsetup@" in serial_text(serial_log)
-                and qemu_screendump(monitor_sock, snap)[0] >= 0
-                and any_watermark_shown(snap, watermark)):
-            print("[luks-unlock] Plymouth splash with the passphrase unit running", flush=True)
+        if (watermark and qemu_screendump(monitor_sock, snap)[0] >= 0
+                and any_watermark_shown(snap, watermark)
+                and (entry_box_shown(snap, os.environ.get("OHIO_PLYMOUTH_ENTRY", ""))
+                     or "Starting systemd-cryptsetup@" in serial_text(serial_log))):
+            print("[luks-unlock] Plymouth splash asking for the passphrase", flush=True)
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for the prompt to draw...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
             qemu_screendump(monitor_sock, "/tmp/luks-screenshot-plymouth.ppm")
