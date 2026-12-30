@@ -128,6 +128,30 @@ class SystemProof(unittest.TestCase):
         self.assertIn("FIXED: runa-tuna --version",
                       self.known("echo 'runa-tuna 0.1.0'"))
 
+    def indicator(self, binary, mode):
+        section = proof_section('echo "Automatic updates"', 'echo "System targets"')
+        with tempfile.TemporaryDirectory() as tmp:
+            runa = Path(tmp) / "runa"
+            runa.write_bytes(binary)
+            return self.run_section(
+                f"OHIO_SYSTEM_PROOF={mode}\n"
+                + section.replace("/usr/bin/runa-tuna", str(runa)),
+                systemctl="exit 0", notify_send="exit 1", runa_tuna="exit 0")
+
+    def test_a_shell_without_the_update_indicator_fix_fails(self):
+        out = self.indicator(b"\0bootc status\0", "required")
+        self.assertIn("FAIL: the update indicator never shows", out)
+
+    def test_a_shell_reading_the_published_status_passes(self):
+        out = self.indicator(b"\0/run/tuna-update/bootc-status.json\0", "required")
+        self.assertIn("ok: the update indicator reads", out)
+        self.assertNotIn("FAIL: the update indicator", out)
+
+    def test_an_older_payload_is_skipped_when_the_proof_is_optional(self):
+        out = self.indicator(b"\0bootc status\0", "optional")
+        self.assertIn("skipped: the installed payload predates the update indicator fix", out)
+        self.assertNotIn("FAIL: the update indicator", out)
+
 
 if __name__ == "__main__":
     unittest.main()
