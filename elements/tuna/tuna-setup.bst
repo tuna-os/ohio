@@ -17,7 +17,7 @@ sources:
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   track: main
-  ref: 28a75459ccc2caa116d298cf810ac724761a6162
+  ref: 692430c46552f0f3ce54c23a742a5a012a65cbe6
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: .deps/rune
