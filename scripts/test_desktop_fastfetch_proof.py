@@ -25,6 +25,8 @@ while [ $# -gt 0 ]; do case "$1" in *@127.0.0.1) shift; break ;; *) shift ;; esa
 case "$*" in
     "test -e /usr/share/flatpak/preinstall.d/org.tunaos.blueshell.preinstall")
         [ "$FAKE_DECLARED" = 1 ]; exit ;;
+    "test -e /usr/share/wayland-sessions/runa.desktop") [ -n "${FAKE_RUNA:-}" ]; exit ;;
+    "cat /proc/sys/kernel/random/boot_id") grep -c '^reboot$' "$FAKE_DIR/calls"; exit 0 ;;
     "bash -s") [ -z "${FAKE_GUEST_FAILS:-}" ] || { echo "Connection reset by peer" >&2; exit 255; } ;;
 esac
 exec bash -c "$*"
@@ -40,7 +42,22 @@ case "$1" in
 esac
 ''',
     "systemctl": r'''
-[ "$*" = "--user show-environment" ] && printf '%s\n' WAYLAND_DISPLAY=tuna-nested-1 XDG_CURRENT_DESKTOP=Tuna:GNOME
+# The running session holds a shutdown inhibitor: only a reboot that ignores
+# it happens (password-login-proof.sh).
+case "$*" in reboot*)
+    [ "$*" = "reboot --check-inhibitors=no" ] && [ -z "${FAKE_REBOOT_REFUSED:-}" ] ||
+        { echo "Operation inhibited" >&2; exit 1; }
+    echo reboot >>"$FAKE_DIR/calls" ;;
+esac
+[ "$*" = "--user show-environment" ] || exit 0
+# After the reboot back, SSH answers before GDM has logged the user in: the
+# session exports its socket from poll number FAKE_SESSION_AFTER on.
+if [ -n "${FAKE_SESSION_AFTER:-}" ] && [ "$(grep -c '^reboot$' "$FAKE_DIR/calls")" -ge 2 ]; then
+    echo >>"$FAKE_DIR/polls"
+    [ "$(wc -l <"$FAKE_DIR/polls")" -ge "$FAKE_SESSION_AFTER" ] || exit 0
+    echo "session up" >>"$FAKE_DIR/calls"
+fi
+printf '%s\n' WAYLAND_DISPLAY=tuna-nested-1 XDG_CURRENT_DESKTOP=Tuna:GNOME
 exit 0
 ''',
     "systemd-run": 'printf "%s\\n" "$@" >"$FAKE_DIR/launch"\n',
@@ -48,7 +65,7 @@ exit 0
     "socat": r'''
 case "${*: -1}" in *.qmp)
     [ -z "${FAKE_QMP_FAILS:-}" ] || exit 1
-    sed -n '2s/^/qmp /p' >>"$FAKE_DIR/calls"
+    sed -n '2,$s/^/qmp /p' >>"$FAKE_DIR/calls"
     echo '{"return": {}}'
     exit 0 ;;
 esac
@@ -56,7 +73,7 @@ read -r verb path
 echo "monitor $verb $path" >>"$FAKE_DIR/calls"
 [ "$verb" = screendump ] || exit 0
 # The dock highlights Show Apps once the pointer is moved.
-if [ "$(grep -c '^qmp ' "$FAKE_DIR/calls")" -ge 2 ] && [ -e "$FAKE_DIR/hovered.pgm" ]; then
+if [ "$(grep -c '^qmp .*"abs"' "$FAKE_DIR/calls")" -ge 2 ] && [ -e "$FAKE_DIR/hovered.pgm" ]; then
     cp "$FAKE_DIR/hovered.pgm" "$path"
 elif [ -e "$FAKE_DIR/boot.ppm" ] && [ -r "$FAKE_DIR/boot.ppm" ]; then
     cp "$FAKE_DIR/boot.ppm" "$path"
@@ -82,7 +99,19 @@ case "$FAKE_DISPLAY" in
     dead-keyring) key=never ;;
     # Comes up only once the pointer moves, after the proof looked for it.
     late-keyring) ! grep -q '^qmp ' "$FAKE_DIR/calls" || key=ret ;;
+    # No key closes it: only a click (run 52770073595's last frame).
+    click-keyring) grep -q '^qmp .*"btn"' "$FAKE_DIR/calls" || key=never ;;
+    # Locked again by the reboot back: up until an Escape after it.
+    reboot-keyring)
+        [ "$(grep -c '^reboot$' "$FAKE_DIR/calls")" -lt 2 ] ||
+            awk '/^reboot$/ { n++ } n >= 2' "$FAKE_DIR/calls" | grep -qx "monitor sendkey esc" || key=never ;;
 esac
+# Where the words are, for the click on Cancel.
+if [ "${*: -1}" = tsv ]; then
+    printf '1\t1\t0\t0\t0\t0\t0\t0\t640\t200\t-1\t\n'
+    printf '5\t1\t1\t1\t1\t1\t200\t150\t60\t20\t96\tCancel\n'
+    exit 0
+fi
 if [ -n "${key:-}" ] && ! grep -qx "monitor sendkey $key" "$FAKE_DIR/calls"; then
     grep -qs -- -threshold "$1" &&
         printf '%s\n' "Authentication required" "access to the keyring Login, but it" "is locked"
@@ -111,9 +140,19 @@ echo '{"Labels": {"org.opencontainers.image.revision": "0123abc"}}'
 ''',
     # A directory it may not read, or that is not there, fails a find that found things.
     "find": 'echo /usr/lib/libgallium-25.so; exit 1\n',
+    "sha256sum": 'echo "0000  $1"\n',
     "gsettings": 'echo "\'Adwaita\'"\n',
     "chown": 'chmod u+r "$2"\n',
-    "pgrep": "exit 1\n",
+    "pgrep": r'''
+[ "${*: -1}" = "${FAKE_SHELL:-}" ] || exit 1
+echo "4242 ${*: -1}"
+''',
+    "busctl": r'''
+case "$*" in
+    *get-property*) echo 's "tuna"' ;;
+    *SetSession*) echo "session ${*: -1}" >>"$FAKE_DIR/calls" ;;
+esac
+''',
     "sleep": "exit 0\n",
 }
 
@@ -162,6 +201,7 @@ class DesktopFastfetchProof(unittest.TestCase):
             evidence = root / "show-apps-evidence.log"
             self.evidence = evidence.read_text() if evidence.exists() else ""
             self.hover_shot = (root / "show-apps-hover.png").exists()
+            self.rest_shot = (root / "show-apps-rest.png").exists()
             launch, calls = root / "launch", root / "calls"
             self.launch = launch.read_text().splitlines() if launch.exists() else []
             self.calls = calls.read_text().splitlines() if calls.exists() else []
@@ -224,8 +264,8 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.typed(), ["p", "ret", "esc"])
         # Both before the hovered frame, or the prompt would cover the dock in it.
-        first_move = next(i for i, c in enumerate(self.calls) if c.startswith("qmp "))
-        self.assertLess(self.calls.index("monitor sendkey esc"), first_move)
+        hovered = next(i for i, c in enumerate(self.calls) if c.endswith("/hover.ppm"))
+        self.assertLess(self.calls.index("monitor sendkey esc"), hovered)
         self.assertNotIn("covers the hovered frame", self.evidence)
 
     def test_a_keyring_prompt_that_stays_up_is_named_in_the_evidence(self):
@@ -238,6 +278,84 @@ class DesktopFastfetchProof(unittest.TestCase):
         r = self.run_proof(display="late-keyring")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("warning: the keyring prompt covers the hovered frame", self.evidence)
+
+    def test_clicks_cancel_on_a_prompt_that_no_key_closes(self):
+        r = self.run_proof(display="click-keyring")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("covers the hovered frame", self.evidence)
+        self.assertIn("keyring prompts dismissed before the Show Apps frames: 2", self.evidence)
+        # The middle of the word Cancel.
+        self.assertIn((230, 160), self.moves())
+        buttons = [json.loads(c[4:])["arguments"]["events"][0]["data"]["down"]
+                   for c in self.calls if c.startswith("qmp ") and '"btn"' in c]
+        self.assertEqual(buttons, [True, False])
+
+    def test_the_dismissals_are_bounded(self):
+        r = self.run_proof(display="dead-keyring")
+        self.assertIn("the keyring prompt is still up after 9 attempts", r.stdout)
+
+    def test_a_runa_opt_in_image_is_photographed_in_the_runa_session(self):
+        r = self.run_proof(fake={"FAKE_RUNA": "1", "FAKE_SHELL": "runa-tuna"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OHIO_TERMINAL_OK", r.stdout)
+        # After the proof's verdict: into Runa, frames, back to what it was.
+        steps = [c for c in self.calls
+                 if c == "reboot" or c.startswith("session ") or c.startswith("flatpak ps")
+                 or (c.startswith("qmp ") and '"abs"' in c)]
+        steps = ["move" if c.startswith("qmp ") else c for c in steps]
+        self.assertEqual(steps[:3], ["flatpak ps --columns=application", "session runa", "reboot"])
+        self.assertEqual(steps[-2:], ["session tuna", "reboot"])
+        self.assertIn("move", steps[3:-2])
+        self.assertTrue(self.hover_shot)
+        self.assertTrue(self.rest_shot)
+        self.assertIn("shell: 4242 runa-tuna", self.evidence)
+        self.assertIn("== Photographed session", self.evidence)
+        self.assertIn("Runa session frame: OHIO_SHOW_APPS_OK", self.evidence)
+        self.assertNotIn("runa-tuna is NOT running", self.evidence)
+
+    def test_the_runa_session_does_not_change_a_failed_proof(self):
+        r = self.run_proof(display="off", fake={"FAKE_RUNA": "1"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("session runa", self.calls)
+        self.assertEqual(self.calls.count("reboot"), 2)
+        self.assertIn("::warning::Show Apps evidence: runa-tuna is not running", r.stdout)
+        self.assertIn("runa-tuna is NOT running", self.evidence)
+
+    def test_waits_for_the_default_session_after_the_reboot_back(self):
+        r = self.run_proof(fake={"FAKE_RUNA": "1", "FAKE_SESSION_AFTER": "5"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # The speech proof runs next and does not wait for a Wayland socket.
+        self.assertIn("session up", self.calls)
+        self.assertNotIn("default session did not come up", r.stdout)
+
+    def test_a_default_session_that_never_comes_back_is_reported(self):
+        r = self.run_proof(fake={"FAKE_RUNA": "1", "FAKE_SESSION_AFTER": "1000"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps evidence: the default session did not come up", r.stdout)
+
+    def test_dismisses_the_keyring_prompt_of_the_reboot_back(self):
+        r = self.run_proof(display="reboot-keyring", fake={"FAKE_RUNA": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        last = len(self.calls) - 1 - self.calls[::-1].index("reboot")
+        self.assertIn("monitor sendkey esc", self.calls[last:])
+
+    def test_a_refused_reboot_is_named_in_the_evidence(self):
+        r = self.run_proof(fake={"FAKE_RUNA": "1", "FAKE_REBOOT_REFUSED": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for session in ("Runa", "default"):
+            warning = (f"could not log in to the {session} session: "
+                       "no new boot within 5 minutes; the reboot said: Operation inhibited")
+            self.assertIn(f"::warning::Show Apps evidence: {warning}", r.stdout)
+            self.assertIn(f"warning: {warning}", self.evidence)
+
+    def test_an_image_without_the_runa_session_is_not_rebooted(self):
+        r = self.run_proof(fake={"FAKE_SHELL": "tuna-shell-gtk"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("reboot", self.calls)
+        self.assertFalse([c for c in self.calls if c.startswith("session ")])
+        self.assertIn("shell: 4242 tuna-shell-gtk", self.evidence)
+        # Not running is a fact about that image, not a failed collection.
+        self.assertNotIn("could not collect", r.stdout)
 
     def test_failure_leaves_the_session_state_beside_the_screenshot(self):
         r = self.run_proof(display="off")
@@ -313,6 +431,8 @@ class DesktopFastfetchProof(unittest.TestCase):
         for call in self.calls:
             if call.startswith("qmp "):
                 command = json.loads(call[4:])
+                if command["arguments"]["events"][0]["type"] != "abs":
+                    continue
                 self.assertEqual(command["execute"], "input-send-event")
                 x, y = (e["data"]["value"] for e in command["arguments"]["events"])
                 found.append((round(x * 639 / 32767), round(y * 199 / 32767)))

@@ -5,8 +5,10 @@
 #   show-apps-evidence.sh <ssh_port> <monitor_socket> <user> <password> \
 #       <out_dir> <boot_screenshot>
 #
+#   show-apps-rest.png      the screen with the pointer away from the dock
 #   show-apps-hover.png     the screen with the pointer over Show Apps
-#   show-apps-evidence.log  image, renderer, Mesa, icon theme and Runa's log
+#   show-apps-evidence.log  session, shell, image, renderer, Mesa, icon theme
+#                           and Runa's log
 #
 # OHIO_PAYLOAD_REF_FILE names the file in which iso-sd-boot recorded the
 # published image it put on the ISO; its revision is looked up from the host.
@@ -65,7 +67,11 @@ hover() {
     # The frame to compare with, with the pointer away from the dock.
     move $((WIDTH - 2)) $((HEIGHT / 2)) || warn "could not move the pointer (no QMP socket or tablet?)"
     sleep 2
-    screendump "${WORK}/rest.ppm" || warn "no screendump at rest"
+    if screendump "${WORK}/rest.ppm"; then
+        timeout 60 convert "${WORK}/rest.ppm" "$OUT_DIR/show-apps-rest.png" || warn "could not convert the rest frame"
+    else
+        warn "no screendump at rest"
+    fi
     # Two moves, so that the button sees the pointer arrive.
     { move $((target_x - 4)) $((target_y - 4)) && move "$target_x" "$target_y"; } ||
         warn "could not move the pointer onto the button"
@@ -137,6 +143,18 @@ files() {
     [ -n "$found" ] && echo "$found" || { echo "(failed: find $*)"; failed=1; }
 }
 
+section "Photographed session"
+for s in $(timeout 20 loginctl list-sessions --no-legend </dev/null | awk '{print $1}'); do
+    run loginctl show-session "$s" -p Name -p Type -p Class -p State -p Desktop
+done
+timeout 20 systemctl --user show-environment </dev/null 2>&1 |
+    grep -E '^(DESKTOP_SESSION|XDG_SESSION_DESKTOP|XDG_CURRENT_DESKTOP|TUNA_SHELL_BIN)='
+for name in runa-tuna tuna-shell-gtk; do
+    found=$(timeout 20 pgrep -a -x "$name" </dev/null) && echo "shell: $found"
+done
+timeout 20 pgrep -x runa-tuna </dev/null >/dev/null ||
+    echo "runa-tuna is NOT running: the frames do not show Runa"
+
 section "Booted image"
 timeout 90 python3 - <<'PY' 2>&1 || { echo "(failed: image metadata)"; failed=1; }
 import json
@@ -166,7 +184,6 @@ if [ -n "$pid" ]; then
     tr '\0' '\n' <"/proc/$pid/environ" | grep -E '^(WGPU|VK_|LIBGL|MESA|GSK|RUNE|RUNA)'
 else
     echo "(runa-tuna is not running: lavapipe unknown)"
-    failed=1
 fi
 files -path '*/vulkan/icd.d/*.json'
 
@@ -185,4 +202,5 @@ timeout 40 sudo -n journalctl -b --no-pager -o short-monotonic </dev/null 2>&1 |
     grep -iE 'runa|rune|mesa|lavapipe|llvmpipe|vulkan|wgpu|adapter|renderer' | tail -n 300
 exit "$failed"
 GUEST
+! grep -q '^runa-tuna is NOT running' "$LOG" || warn "runa-tuna is not running: the frames do not show Runa"
 echo "Show Apps evidence: $LOG"
