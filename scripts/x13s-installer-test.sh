@@ -14,7 +14,7 @@ firmware=${AAVMF_DIR:-/usr/share/AAVMF}
 work=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
 trap 'sudo rm -rf "$work"' EXIT
 
-qemu-img create -q -f qcow2 "$work/target.qcow2" 48G
+qemu-img create -q -f qcow2 "$work/target.qcow2" 64G
 qemu-img create -q -f raw "$work/scratch.img" 24G
 
 # Not "-cpu max": edk2 2025.11 hangs on it under TCG before it loads anything.
@@ -46,7 +46,7 @@ boot() {
     cp "$firmware/AAVMF_VARS.fd" "$work/vars.fd"
     : >"$log"
     sudo timeout "$seconds" qemu-system-aarch64 -machine virt "${accel[@]}" -smp 4 -m 10G \
-        -drive if=pflash,format=raw,readonly=on,file=$firmware/AAVMF_CODE.fd \
+        -drive if=pflash,format=raw,readonly=on,file="$firmware"/AAVMF_CODE.fd \
         -drive "if=pflash,format=raw,file=$work/vars.fd" \
         -device virtio-gpu-pci -display none -nic none -no-reboot \
         -serial "file:$log" "$@" &
