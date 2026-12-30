@@ -92,6 +92,12 @@ sleep 20
 # screenshot; the script fails at the end.
 BRANDING=0
 bash "$HERE/branding-proof.sh" "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" || BRANDING=$?
+# The dock on that bare desktop: Show Apps is a 3x3 dot grid
+# (tuna-os/tuna-desktop#3727). Only a warning, so that it cannot hold back a
+# promotion before it has passed on real screenshots.
+SHOW_APPS=$(python3 "$HERE/check_show_apps_icon.py" "$(dirname "$OUT")/desktop-wallpaper.png" 2>&1) ||
+    echo "::warning::Show Apps icon: ${SHOW_APPS##*$'\n'}"
+echo "$SHOW_APPS"
 
 APP=org.tunaos.blueshell
 BLUESHELL=0

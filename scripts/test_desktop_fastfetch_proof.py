@@ -89,7 +89,8 @@ class DesktopFastfetchProof(unittest.TestCase):
                 stub = bindir / name
                 stub.write_text("#!/usr/bin/bash\n" + body)
                 stub.chmod(0o755)
-            for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh"):
+            for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh",
+                         "check_show_apps_icon.py"):
                 shutil.copy(SCRIPTS / name, root / name)
             (root / "branding-proof.sh").write_text(
                 f'echo "  FAIL: stub check" >"$5/branding-proof.log"\nexit {branding}\n')
@@ -198,6 +199,12 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertIn("::warning::the installed payload has no Blueshell", r.stdout)
         self.assertIn("/var/tmp/vte_term.py", self.launch)
         self.assertFalse([c for c in self.calls if c.startswith("flatpak info")])
+
+    def test_a_wrong_show_apps_icon_warns_without_failing(self):
+        # The stubbed screenshot holds no dot grid.
+        r = self.run_proof()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps icon", r.stdout)
 
     def test_branding_failure_still_fails_at_the_end(self):
         r = self.run_proof(branding=1)
