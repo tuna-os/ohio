@@ -1,0 +1,1 @@
+Image updates reach `/etc` again on systems moved to Ohio from an SELinux distribution. A boot service removes the leftover labels and brings unedited stale files up to date; `ujust migrate-etc-labels rollback` undoes it.

@@ -1,0 +1,19 @@
+[Unit]
+Description=Remove SELinux labels carried into /etc so image updates reach it
+Documentation=https://github.com/tuna-os/ohio/issues/583
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service
+# Early: what it repairs includes PAM, dconf and unit enablement.
+Before=sysinit.target ohio-pam-migrate.service ohio-signing-migrate.service
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionSecurity=!selinux
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+PrivateMounts=yes
+ExecStart=/usr/libexec/ohio-etc-labels-migrate boot
+
+[Install]
+WantedBy=sysinit.target

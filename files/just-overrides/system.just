@@ -244,6 +244,22 @@ check-pam:
     fi
     /usr/libexec/ohio-pam-migrate check
 
+# Remove SELinux labels left in /etc so image updates reach it, or undo that
+[group('System')]
+migrate-etc-labels action="check":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ACTION={{ quote(action) }}
+    case "$ACTION" in
+        check|apply|rollback) ;;
+        *) echo "action must be check, apply, or rollback" >&2; exit 2 ;;
+    esac
+    if [ ! -x /usr/libexec/ohio-etc-labels-migrate ]; then
+        echo "ohio-etc-labels-migrate is not installed on this image." >&2
+        exit 1
+    fi
+    sudo unshare -m /usr/libexec/ohio-etc-labels-migrate "$ACTION"
+
 # Review, apply, or roll back PAM stale session module migrations
 [group('System')]
 migrate-pam action="apply":

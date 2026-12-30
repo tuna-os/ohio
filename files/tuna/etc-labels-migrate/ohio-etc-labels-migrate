@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Let image updates reach /etc again on a system that came from SELinux.
+
+A system moved to Ohio from an SELinux distribution keeps security.selinux on
+its /etc files. Ohio's image has no labels, and bootc's /etc merge counts an
+xattr difference as a local edit, so every labelled file is kept forever and
+image updates to it never arrive (tuna-os/ohio#583).
+
+This tool removes those labels. It also repairs the files that already went
+stale: a file that differs from the booted image but is exactly (content, mode
+and owner) what an earlier image still on disk shipped was never edited, so it
+gets the booted image's version, or is removed if the booted image dropped it.
+Anything else is left alone. Accounts, machine identity, disks, sudo rules,
+network connections and SSH keys are never touched. Every change is backed up
+first and ``rollback`` restores it, labels included.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from typing import Any, Iterator
+
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent.parent / "migrate-common")):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_etc_migrate import (  # noqa: E402
+    atomic_write_bytes,
+    clear_rollback_hold,
+    load_backup_manifest,
+    load_rollback_hold,
+    new_backup_dir,
+    write_manifest,
+    write_rollback_hold,
+)
+
+TOOL = "ohio-etc-labels-migrate"
+LABEL = "security.selinux"
+DEFAULT_BACKUP_REL = "var/lib/ohio/etc-label-backups"
+
+# Never rewritten or removed, whatever an older image shipped.
+PROTECTED = re.compile(
+    r"(passwd|shadow|group|gshadow|subuid|subgid)-?"
+    r"|fstab|crypttab|machine-id|hostname|localtime|sudoers(\.d/.*)?"
+    r"|ssh/ssh_host_.*|NetworkManager/system-connections(/.*)?"
+)
+
+
+def set_label(path: Path, value: bytes) -> None:
+    os.setxattr(path, LABEL, value, follow_symlinks=False)
+
+
+def remove_label(path: Path) -> None:
+    os.removexattr(path, LABEL, follow_symlinks=False)
+
+
+def walk(etc: Path) -> Iterator[tuple[str, Path]]:
+    """Yield (relative path, path) for everything below etc, parents first."""
+    for directory, dirs, files in os.walk(etc):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            path = Path(directory) / name
+            yield str(path.relative_to(etc)), path
+
+
+def describe(path: Path) -> tuple[str, int, int, int, str] | None:
+    """(kind, mode, uid, gid, content) for a file, link or directory, else None."""
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    mode = stat.S_IMODE(info.st_mode)
+    if stat.S_ISLNK(info.st_mode):
+        return ("link", 0, info.st_uid, info.st_gid, os.readlink(path))
+    if stat.S_ISREG(info.st_mode):
+        return ("file", mode, info.st_uid, info.st_gid, path.read_bytes().hex())
+    if stat.S_ISDIR(info.st_mode):
+        return ("dir", mode, info.st_uid, info.st_gid, "")
+    return None
+
+
+def in_image(image: Path, rel: str) -> tuple[str, int, int, int, str] | None:
+    """describe() inside a mounted image, never following its symlinks out of it."""
+    if any((image / parent).is_symlink() for parent in Path(rel).parents):
+        return None
+    return describe(image / rel)
+
+
+def find_labels(etc: Path) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    for rel, path in [(".", etc), *walk(etc)]:
+        if LABEL in os.listxattr(path, follow_symlinks=False):
+            labels[rel] = os.getxattr(path, LABEL, follow_symlinks=False).hex()
+    return labels
+
+
+def plan_repairs(etc: Path, booted: Path, older: list[Path]) -> list[dict[str, str]]:
+    """Return {"path", "action"} for the unedited files the merge left stale."""
+    plans: list[dict[str, str]] = []
+    for rel, path in walk(etc):
+        if PROTECTED.fullmatch(rel):
+            continue
+        live = describe(path)
+        if live is None or live[0] == "dir":
+            continue
+        new = in_image(booted, rel)
+        if live == new:
+            continue
+        # Content and owner match the booted image and the only difference is
+        # the owner-write bit, carried over from the previous system.
+        if new and live[0] == new[0] == "file" and live[2:] == new[2:] and live[1] | 0o200 == new[1]:
+            plans.append({"path": rel, "action": "mode"})
+            continue
+        if not any(in_image(image, rel) == live for image in older):
+            continue
+        if new is None:
+            plans.append({"path": rel, "action": "remove"})
+        elif new[0] != "dir":
+            plans.append({"path": rel, "action": "replace"})
+    return plans
+
+
+def save_entry(path: Path, backup_dir: Path, index: int) -> dict[str, Any]:
+    kind, mode, uid, gid, content = describe(path)  # type: ignore[misc]
+    entry: dict[str, Any] = {"kind": kind, "mode": mode, "uid": uid, "gid": gid}
+    if kind == "link":
+        entry["target"] = content
+    elif kind == "file":
+        entry["backup_rel"] = str(index)
+        atomic_write_bytes(backup_dir / str(index), bytes.fromhex(content), 0o600)
+    return entry
+
+
+def put_file(target: Path, data: bytes, mode: int, uid: int, gid: int) -> None:
+    if target.is_symlink():
+        target.unlink()
+    atomic_write_bytes(target, data, mode)
+    os.chown(target, uid, gid)
+    os.chmod(target, mode)
+
+
+def put_link(target: Path, to: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}")
+    os.symlink(to, temporary)
+    os.replace(temporary, target)
+
+
+def apply(etc: Path, booted: Path | None, older: list[Path], backup_base: Path) -> dict[str, Any]:
+    labels = find_labels(etc)
+    if not labels:
+        return {"labels": 0, "repaired": [], "backup_id": None}
+    plans = plan_repairs(etc, booted, older) if booted and older else []
+
+    # Back up everything before the first change.
+    backup_id, backup_dir = new_backup_dir(backup_base)
+    entries = [
+        {"path": plan["path"], "action": plan["action"], **save_entry(etc / plan["path"], backup_dir, index)}
+        for index, plan in enumerate(plans)
+    ]
+    removed_dirs: list[dict[str, Any]] = []
+    gone = {plan["path"] for plan in plans if plan["action"] == "remove"}
+    write_manifest(backup_base, backup_dir, backup_id, entries, labels=labels, removed_dirs=removed_dirs)
+
+    for plan in plans:
+        target = etc / plan["path"]
+        if plan["action"] == "remove":
+            target.unlink()
+            continue
+        kind, mode, uid, gid, content = describe(booted / plan["path"])  # type: ignore[misc,operator]
+        if plan["action"] == "mode":
+            os.chmod(target, mode)
+        elif kind == "link":
+            put_link(target, content)
+        else:
+            put_file(target, bytes.fromhex(content), mode, uid, gid)
+
+    # Directories the image dropped, once emptied above. Deepest first.
+    parents = {str(parent) for rel in gone for parent in Path(rel).parents if str(parent) != "."}
+    for rel in sorted(parents, key=lambda item: item.count("/"), reverse=True):
+        directory = etc / rel
+        if booted and in_image(booted, rel) is None and not any(directory.iterdir()):
+            _, mode, uid, gid, _ = describe(directory)  # type: ignore[misc]
+            removed_dirs.append({"path": rel, "mode": mode, "uid": uid, "gid": gid})
+            write_manifest(backup_base, backup_dir, backup_id, entries, labels=labels, removed_dirs=removed_dirs)
+            directory.rmdir()
+
+    # Labels last: while any remain, an interrupted run is retried next boot.
+    for rel in labels:
+        path = etc / rel
+        if os.path.lexists(path) and LABEL in os.listxattr(path, follow_symlinks=False):
+            remove_label(path)
+
+    clear_rollback_hold(backup_base)
+    return {"labels": len(labels), "repaired": plans, "backup_id": backup_id}
+
+
+def rollback(etc: Path, backup_base: Path, backup_id: str | None) -> dict[str, Any]:
+    backup_dir, manifest = load_backup_manifest(backup_base, backup_id, "/etc label")
+    for item in reversed(manifest.get("removed_dirs", [])):
+        directory = etc / item["path"]
+        directory.mkdir(exist_ok=True)
+        os.chown(directory, item["uid"], item["gid"])
+        os.chmod(directory, item["mode"])
+    for item in manifest["files"]:
+        target = etc / item["path"]
+        if item["kind"] == "link":
+            put_link(target, item["target"])
+        else:
+            data = (backup_dir / item["backup_rel"]).read_bytes()
+            put_file(target, data, item["mode"], item["uid"], item["gid"])
+    for rel, value in manifest["labels"].items():
+        path = etc / rel
+        if os.path.lexists(path):
+            set_label(path, bytes.fromhex(value))
+    write_rollback_hold(backup_base, manifest["backup_id"])
+    return {"backup_id": manifest["backup_id"], "restored": [item["path"] for item in manifest["files"]]}
+
+
+def booted_digest(cmdline: str) -> str | None:
+    match = re.search(r"(?:^|\s)composefs(?:\.digest)?=(?:\??[\w-]+:)?\??([0-9a-f]{64,128})", cmdline)
+    return match.group(1) if match else None
+
+
+@contextlib.contextmanager
+def image_etcs(sysroot: Path) -> Iterator[dict[str, Path]]:
+    """Mount every composefs image on disk read-only; yield {digest: its /etc}."""
+    repo = sysroot / "composefs"
+    work = Path(tempfile.mkdtemp(prefix="ohio-etc-images-", dir="/run"))
+    mounted: list[Path] = []
+
+    def mount(*args: str) -> bool:
+        if subprocess.run(["mount", *args], capture_output=True).returncode != 0:
+            return False
+        mounted.append(Path(args[-1]))
+        return True
+
+    try:
+        etcs: dict[str, Path] = {}
+        for image in sorted((repo / "images").iterdir()) if (repo / "images").is_dir() else []:
+            metadata = work / f"{len(etcs)}-{image.name[:12]}.erofs"
+            tree = metadata.with_suffix(".tree")
+            metadata.mkdir()
+            tree.mkdir()
+            if not (
+                mount("-t", "erofs", "-o", "ro", str(image), str(metadata))
+                or mount("-t", "erofs", "-o", "ro,loop", str(image), str(metadata))
+            ):
+                print(f"{TOOL}: note: cannot mount image {image.name[:12]}", file=sys.stderr)
+                continue
+            options = f"ro,metacopy=on,redirect_dir=on,lowerdir={metadata}::{repo / 'objects'}"
+            if mount("-t", "overlay", "overlay", "-o", options, str(tree)):
+                etcs[image.name] = tree / "etc"
+        yield etcs
+    finally:
+        for point in reversed(mounted):
+            subprocess.run(["umount", "-l", str(point)], capture_output=True)
+        # Only empty mount points remain; never recurse into a failed unmount.
+        for point in work.iterdir():
+            with contextlib.suppress(OSError):
+                point.rmdir()
+        with contextlib.suppress(OSError):
+            work.rmdir()
+
+
+@contextlib.contextmanager
+def pristine(args: argparse.Namespace) -> Iterator[tuple[Path | None, list[Path]]]:
+    if args.booted_etc:
+        yield args.booted_etc, args.older_etc or []
+        return
+    digest = booted_digest(Path("/proc/cmdline").read_text(encoding="utf-8"))
+    if digest is None:
+        yield None, []
+        return
+    with image_etcs(args.root / "sysroot") as etcs:
+        if digest not in etcs:
+            # Fail before the labels go, so the next boot tries the repair again.
+            raise RuntimeError(f"cannot read the booted image {digest[:12]}")
+        yield etcs[digest], [path for name, path in etcs.items() if name != digest]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("check", "apply", "boot", "rollback"))
+    parser.add_argument("--root", type=Path, default=Path("/"))
+    parser.add_argument("--backup-dir", type=Path)
+    parser.add_argument("--backup", help="backup id to roll back (default: latest)")
+    parser.add_argument("--booted-etc", type=Path, help="pristine /etc of the booted image (tests)")
+    parser.add_argument("--older-etc", type=Path, action="append", help="pristine /etc of an older image (tests)")
+    args = parser.parse_args(argv)
+    etc = args.root / "etc"
+    backup_base = args.backup_dir or args.root / DEFAULT_BACKUP_REL
+
+    try:
+        if args.command == "rollback":
+            result = rollback(etc, backup_base, args.backup)
+            print(f"{TOOL}: restored {len(result['restored'])} file(s) and the labels from {result['backup_id']}")
+            return 0
+        # With SELinux active the labels are in use.
+        if (args.root / "sys/fs/selinux/enforce").exists():
+            print(f"{TOOL}: SELinux is active; nothing to do.")
+            return 0
+        labels = find_labels(etc)
+        if not labels:
+            print(f"{TOOL}: no SELinux labels under /etc.")
+            return 0
+        if args.command == "boot" and load_rollback_hold(backup_base):
+            print(f"{TOOL}: skipping after a rollback; run 'ujust migrate-etc-labels apply' to redo it.")
+            return 0
+        with pristine(args) as (booted, older):
+            if args.command == "check":
+                plans = plan_repairs(etc, booted, older) if booted and older else []
+                print(f"{TOOL}: {len(labels)} labelled path(s), {len(plans)} stale file(s).")
+                for plan in plans:
+                    print(f"  {plan['action']:8} /etc/{plan['path']}")
+                return 1
+            result = apply(etc, booted, older, backup_base)
+        print(
+            f"{TOOL}: removed {result['labels']} label(s) and repaired {len(result['repaired'])} "
+            f"stale file(s); backup {result['backup_id']} (undo: 'ujust migrate-etc-labels rollback')."
+        )
+        return 0
+    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+        if args.command == "boot":
+            # Never block boot: the next boot retries while labels remain.
+            print(f"{TOOL}: WARNING: {exc}", file=sys.stderr)
+            return 0
+        print(f"{TOOL}: ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
