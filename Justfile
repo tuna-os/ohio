@@ -155,6 +155,7 @@ validate:
     python3 -m unittest scripts.test_luks_unlock
     python3 -m unittest scripts.test_blueshell_sources
     python3 -m unittest scripts.test_oci_labels
+    python3 -m unittest scripts.test_signing_migrate
     python3 -m unittest scripts.test_bst_progress
     python3 -m unittest scripts.test_cas_restore_stream
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow scripts.test_image_installer_workflow
