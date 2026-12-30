@@ -322,6 +322,49 @@ class PromptWait(TempFiles):
         self.assertEqual((code, events), (2, []))
 
 
+class InitialSetupBootWait(TempFiles):
+    """GNOME Initial Setup's welcome page redraws every 5 s (#489)."""
+
+    def wait(self, serial, frame):
+        """run_wait_boot on a fake clock; frame(seconds) is (brightness, hash)."""
+        log = self.write("serial.log", serial.encode())
+        now = [0.0]
+
+        def screendump(sock, path):
+            now[0] += 0.5
+            return frame(now[0])
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with mock.patch.object(luks, "qemu_screendump", screendump), \
+                mock.patch.object(luks.time, "time", lambda: now[0]), \
+                mock.patch.object(luks.time, "sleep", sleep), \
+                mock.patch("shutil.copy2"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            luks.run_wait_boot("monitor.sock", "shot.ppm", log)
+        return now[0]
+
+    @staticmethod
+    def welcome(seconds):
+        return 200.0, f"language-{int(seconds // 5)}"
+
+    def test_a_cycling_welcome_page_is_a_booted_system(self):
+        self.assertLess(self.wait("OHIO_INITIAL_SETUP_OK\n", self.welcome), 30)
+
+    def test_initial_setup_still_has_to_stay_bright(self):
+        def flashing(seconds):
+            return (200.0, "frame") if seconds % 8 < 4 else (0.13, "off")
+
+        with self.assertRaises(SystemExit):
+            self.wait("OHIO_INITIAL_SETUP_OK\n", flashing)
+
+    def test_other_boots_still_need_identical_frames(self):
+        with self.assertRaises(SystemExit):
+            self.wait("Started gdm.service\n", self.welcome)
+
+
 class Main(unittest.TestCase):
     # mode: (function it calls, number of arguments)
     MODES = {
