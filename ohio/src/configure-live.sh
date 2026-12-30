@@ -46,10 +46,14 @@ INSTALLER_APP_ID=$(tr -d '[:space:]' < "${SCRIPT_DIR}/installer-app-id")
 LIVE_USER=liveuser
 
 # ── Live user ─────────────────────────────────────────────────────────────────
-# /home is a symlink into /var on bootc images; create its target first.
-mkdir -p "$(readlink -m /home)"
-useradd --create-home --uid 1000 --user-group \
+# Ohio's home.mount binds /var/home over /home at boot, which hides anything the
+# build writes under /home; pam_mkhomedir then makes an empty home at login, and
+# the stamps and unit masks below are gone (#523). So make the home under
+# /var/home and record the /home path the booted system sees.
+mkdir -p /var/home
+useradd --create-home --home-dir "/var/home/${LIVE_USER}" --uid 1000 --user-group \
     --comment "Live User" "$LIVE_USER" || true
+usermod --home "/home/${LIVE_USER}" "$LIVE_USER"
 id "$LIVE_USER"
 passwd --delete "$LIVE_USER"
 
@@ -146,7 +150,7 @@ chmod 0600 "/var/lib/AccountsService/users/${LIVE_USER}"
 
 # GNOME Initial Setup's per-user first-login run (including Ohio's AI
 # Assistant and Online Accounts pages) is not wanted in the live session.
-LIVE_HOME=$(getent passwd "$LIVE_USER" | cut -d: -f6)
+LIVE_HOME="/var/home/${LIVE_USER}"
 install -d -o "$LIVE_USER" -g "$LIVE_USER" "${LIVE_HOME}/.config"
 for stamp in gnome-initial-setup-done \
              gnome-initial-setup-ai-assistant-done \
