@@ -36,6 +36,8 @@ config:
   - install -Dm0644 56-ohio-adwaita-fonts.conf "%{install-root}%{datadir}/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf"
   - mkdir -p "%{install-root}%{sysconfdir}/fonts/conf.d"
   - ln -s ../../../usr/share/fontconfig/conf.avail/56-ohio-adwaita-fonts.conf "%{install-root}%{sysconfdir}/fonts/conf.d/56-ohio-adwaita-fonts.conf"
+  - install -Dm0644 66-ohio-noto-cjk.conf "%{install-root}%{datadir}/fontconfig/conf.avail/66-ohio-noto-cjk.conf"
+  - ln -s ../../../usr/share/fontconfig/conf.avail/66-ohio-noto-cjk.conf "%{install-root}%{sysconfdir}/fonts/conf.d/66-ohio-noto-cjk.conf"
   - install -Dm0644 uresourced.conf "%{install-root}%{datadir}/ohio/uresourced.conf"
 
 public:
