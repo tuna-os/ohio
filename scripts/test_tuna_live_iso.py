@@ -7,6 +7,7 @@ Ohio port depends on. They read files only: no image, VM or network.
 
 from __future__ import annotations
 
+import configparser
 import importlib.util
 import json
 import re
@@ -151,6 +152,21 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertIn("tuna-session.target.wants/ohio-live-installer.service", body)
         self.assertIn("AutomaticLogin=${LIVE_USER}", body)
         self.assertIn("FallbackSession=tuna", body)
+
+    def test_live_session_starts_on_the_desktop_not_the_overview(self):
+        # Issue #523: in the startup overview the Search entry holds keyboard
+        # focus and the installer is only a preview, so Return never reaches
+        # it. The compositor skips the overview when the dock is on and
+        # disable-overview-on-startup is set.
+        body = text(SRC / "configure-live.sh")
+        keyfile = re.search(r"99-ohio-live << 'DCONFEOF'\n(.*?)\nDCONFEOF\n", body, re.S)
+        live = configparser.ConfigParser()
+        live.read_string(keyfile.group(1))
+        image = configparser.ConfigParser()
+        image.read(ROOT / "files/dconf/09-tuna-dock", encoding="utf-8")
+        dock = "org/gnome/shell/extensions/dash-to-dock"
+        self.assertEqual(image[dock]["enabled"], "true")
+        self.assertEqual(live.get(dock, "disable-overview-on-startup", fallback=None), "true")
 
     def test_live_user_skips_initial_setup_and_keyring_prompts(self):
         # Issue #472: liveuser has no password and must not get GNOME Initial
