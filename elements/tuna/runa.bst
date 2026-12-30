@@ -1330,7 +1330,10 @@ config:
     for patch in .deps/rune-adwaita/patches/rune-*.patch; do
       patch -d .deps/rune -p1 < "$patch"
     done
-    cargo build --offline --frozen --release
+    # One program at a time: each is linked with fat LTO (runa/Cargo.toml),
+    # and the two links at once run a build runner out of memory.
+    cargo build --offline --frozen --release --bin runa-tuna
+    cargo build --offline --frozen --release --bin tuna-settings
 
   install-commands:
   - |
