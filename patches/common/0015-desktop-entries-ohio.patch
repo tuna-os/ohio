@@ -1,0 +1,47 @@
+Upstream-Status: Pending
+
+projectbluefin/common's launchers name Bluefin on every image: ChairLift's
+Comment and Keywords, and the help-link handler's Name (tuna-os/ohio#598).
+Upstream fix: projectbluefin/common should word these entries for any image
+or take the name from os-release; not yet submitted.
+Exit: drop when common ships launchers that do not name Bluefin on Ohio.
+
+diff --git a/system_files/bluefin/usr/share/applications/bluefin-help.desktop b/system_files/bluefin/usr/share/applications/bluefin-help.desktop
+index 647d539..5772743 100644
+--- a/system_files/bluefin/usr/share/applications/bluefin-help.desktop
++++ b/system_files/bluefin/usr/share/applications/bluefin-help.desktop
+@@ -1,9 +1,9 @@
+ [Desktop Entry]
+-Name=Bluefin Help
++Name=Ohio Help
+ Comment=Open GNOME help pages in the browser
+ Exec=xdg-open https://help.gnome.org/
+ Icon=help-browser
+ Terminal=false
+ Type=Application
+ MimeType=x-scheme-handler/help;x-scheme-handler/ghelp;
+ NoDisplay=true
+diff --git a/system_files/shared/usr/share/applications/io.projectbluefin.chairlift.desktop b/system_files/shared/usr/share/applications/io.projectbluefin.chairlift.desktop
+index c50edc8..778fdf9 100644
+--- a/system_files/shared/usr/share/applications/io.projectbluefin.chairlift.desktop
++++ b/system_files/shared/usr/share/applications/io.projectbluefin.chairlift.desktop
+@@ -6,17 +6,17 @@
+ # Homebrew's chairlift cask installs this entry and its icons under the
+ # *installing* user's ~/.local/share. Homebrew uses one shared prefix on
+ # Bluefin, so every user after the first sees the cask as already installed
+ # and never receives those artifacts. Shipping them from the image is what
+ # makes ChairLift appear for all users; see
+ # docs/skills/brew-lifecycle/references/service-mechanics.md.
+ Name=Control Center
+ GenericName=System Management
+-Comment=Update, configure, and maintain your Bluefin system
++Comment=Update, configure, and maintain your Ohio system
+ Exec=/home/linuxbrew/.linuxbrew/bin/chairlift-wrapper
+ Icon=io.projectbluefin.chairlift
+ Terminal=false
+ Type=Application
+ Categories=Settings;GTK;
+-Keywords=Settings;Control Panel;System Settings;Preferences;Configuration;Control Center;Update;Upgrade;Flatpak;Homebrew;Driver;Developer;Bluefin;ChairLift;
++Keywords=Settings;Control Panel;System Settings;Preferences;Configuration;Control Center;Update;Upgrade;Flatpak;Homebrew;Driver;Developer;Ohio;ChairLift;
+ StartupNotify=true
+ NoDisplay=false
