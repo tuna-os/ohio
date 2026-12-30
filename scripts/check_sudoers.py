@@ -6,10 +6,10 @@ import re
 import sys
 from pathlib import Path
 
-PASSWORDLESS = re.compile(r"\bNOPASSWD\b|!\s*authenticate\b")
+NO_PROMPT = re.compile(r"\bNOPASSWD\b|!\s*authenticate\b")
 
 
-def passwordless_rules(root):
+def no_prompt_rules(root):
     etc = Path(root) / "etc"
     for path in [etc / "sudoers", *sorted((etc / "sudoers.d").glob("*"))]:
         if not path.is_file():
@@ -19,14 +19,14 @@ def passwordless_rules(root):
             # "#1000 ALL=..." is a rule for a uid, not a comment.
             if line.startswith("#") and not re.match(r"#\d", line):
                 continue
-            if PASSWORDLESS.search(line):
+            if NO_PROMPT.search(line):
                 yield f"{path.relative_to(root)}: {line}"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True)
-    rules = list(passwordless_rules(parser.parse_args().root))
+    rules = list(no_prompt_rules(parser.parse_args().root))
     for rule in rules:
         print(f"FATAL: passwordless sudo rule in {rule}", file=sys.stderr)
     return 1 if rules else 0
