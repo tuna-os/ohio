@@ -35,6 +35,7 @@
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
 #   - ipp-usb, its unit and its udev rule are installed;
+#   - systemd-tmpfiles logs no error for the /srv link or the read-only /;
 #   - gvfs ships the OneDrive backend (.mount file and its daemon);
 #   - automatic updates run from tuna-update's timers, and uupd's is off;
 #   - the shell's update indicator reads the image status tuna-update
@@ -105,6 +106,21 @@ fails=0
 ok() { echo "  ok: $*"; }
 fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
 journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }
+
+echo "Boot tmpfiles"
+# bluefin-stack.bst overrides the stock home.conf and root.conf (#593).
+if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ] && grep -q '^q /srv ' /usr/lib/tmpfiles.d/home.conf; then
+    echo "  skipped: the installed payload predates the tmpfiles.d override"
+elif ! log=$(journal -t systemd-tmpfiles); then
+    fail "could not read systemd-tmpfiles' journal"
+else
+    errors=$(printf '%s\n' "$log" | grep -E 'already exists and is not a directory|fchmod\(\) of / failed|Duplicate line for path "/var/srv"')
+    if [ -z "$errors" ]; then
+        ok "systemd-tmpfiles logged no error for /srv or /"
+    else
+        fail "systemd-tmpfiles errors this boot: $(printf '%s' "$errors" | tr '\n' ' ')"
+    fi
+fi
 
 echo "LocalSearch"
 start=$(date +%s)

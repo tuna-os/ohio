@@ -163,6 +163,7 @@ validate:
     python3 -m unittest scripts.test_nsswitch_sss scripts.test_mdns scripts.test_sssd_build scripts.test_ipp_usb scripts.test_fstrim
     python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof scripts.test_strip_own_size
     python3 -m unittest scripts.test_pam_migrate
+    python3 -m unittest scripts.test_etc_labels_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate scripts.test_flatpak_preinstall scripts.test_flatpak_preinstall_notify
     python3 -m unittest scripts.test_spiel_tts_proof scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_initial_setup_proof_prepare scripts.test_branding_proof
@@ -177,6 +178,7 @@ validate:
     python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
     python3 -m unittest scripts.test_launcher_icons
+    python3 -m unittest scripts.test_boot_tmpfiles
     python3 -m unittest scripts.test_show_apps_icon
     python3 -m unittest scripts.test_sudoers
     just bst show --deps all oci/bluefin.bst
