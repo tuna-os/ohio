@@ -116,6 +116,21 @@ class BrandingSourceTests(unittest.TestCase):
         keybindings = (ROOT / "files/dconf/06-dakota-keybindings").read_text()
         self.assertEqual(keybindings.count("command='/usr/bin/xdg-terminal-exec'"), 2)
 
+    def test_common_launchers_do_not_say_bluefin(self):
+        name = "0015-desktop-entries-ohio.patch"
+        self.assertIn(f"path: patches/common/{name}\n", element("bluefin/common.bst"))
+        patch = (ROOT / "patches/common" / name).read_text()
+        # The patched side (context and added lines) of each launcher's hunks.
+        for launcher, keys in (("shared/usr/share/applications/io.projectbluefin.chairlift.desktop",
+                                ("Name", "Comment", "Keywords")),
+                               ("bluefin/usr/share/applications/bluefin-help.desktop",
+                                ("Name", "Comment"))):
+            body = patch.split(f"+++ b/system_files/{launcher}\n")[1].split("\ndiff --git ")[0]
+            entries = dict(line[1:].split("=", 1) for line in body.splitlines()
+                           if line.startswith((" ", "+")) and "=" in line)
+            for key in keys:
+                self.assertNotIn("Bluefin", entries[key], f"{launcher}: {key}")
+
     def test_blueshell_is_a_preinstalled_flatpak_not_built_into_the_image(self):
         install = element("tuna/blueshell.bst")
         self.assertIn("  path: files/tuna/blueshell\n", install)
