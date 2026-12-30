@@ -3,7 +3,8 @@
 
 The bottom of the screen must hold a grid of nine bright dots, and the icon box
 around it exactly those nine blobs, covering less than 25% of it. A wrong shape
-in the button (tuna-os/tuna-desktop#3727) leaves no such grid.
+in the button (tuna-os/tuna-desktop#3727) leaves no such grid, and neither does
+a dock that is hidden, covered or dimmed: look at the screenshot.
 
 Takes a binary PGM, or anything ImageMagick's convert turns into one.
 """
@@ -77,7 +78,8 @@ def check(path: Path) -> str | None:
     width, height, data = read_pgm(path)
     bright = {(x, y) for y in range(max(0, height - BAND), height) for x in range(width)
               if data[y * width + x] >= BRIGHT}
-    problem = "no 3x3 dot grid in the dock"
+    problem = ("no 3x3 dot grid found at the bottom of the screen "
+               "(the dock may be hidden, covered or dimmed, or its icon wrong)")
     for cx, cy, pitch in grids(dots(blobs(bright))):
         # The dots are 4 apart in the icon's 16 units.
         half = 2 * pitch

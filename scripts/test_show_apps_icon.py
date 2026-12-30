@@ -10,7 +10,8 @@ from scripts import check_show_apps_icon as check
 WIDTH, HEIGHT = 640, 200
 # The Adwaita view-app-grid-symbolic icon at 48px: 6px dots, 12px apart.
 DOTS = [(400 + 12 * x, 150 + 12 * y) for y in range(3) for x in range(3)]
-NO_GRID = "no 3x3 dot grid in the dock"
+NO_GRID = ("no 3x3 dot grid found at the bottom of the screen "
+           "(the dock may be hidden, covered or dimmed, or its icon wrong)")
 
 
 def screenshot(dots=DOTS, extra=(), background=40):
@@ -46,14 +47,23 @@ class ShowAppsIcon(unittest.TestCase):
                 self.assertIsNone(self.run_check(screenshot(background=grey)))
 
     @unittest.skipUnless(shutil.which("convert"), "needs ImageMagick")
-    def test_a_png_screenshot_is_converted(self):
-        png = subprocess.run(["convert", "pgm:-", "png:-"], input=screenshot(background=32),
-                             check=True, capture_output=True).stdout
-        self.assertIsNone(self.run_check(png))
+    def test_a_ppm_or_png_screenshot_is_converted(self):
+        # A screendump is a PPM; the published copies are PNGs.
+        for kind in ("ppm", "png"):
+            with self.subTest(kind=kind):
+                image = subprocess.run(["convert", "pgm:-", f"{kind}:-"], input=screenshot(background=32),
+                                       check=True, capture_output=True).stdout
+                self.assertIsNone(self.run_check(image))
 
     def test_a_truncated_screenshot_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not an 8-bit PGM"):
             self.run_check(screenshot()[:-1])
+
+    def test_a_dimmed_dock_is_reported_as_no_grid(self):
+        # As under a modal prompt: the dots fall below BRIGHT.
+        header, pixels = screenshot().split(b"255\n", 1)
+        dimmed = header + b"255\n" + bytes(int(p * 0.7) for p in pixels)
+        self.assertEqual(self.run_check(dimmed), NO_GRID)
 
     def test_a_white_quarter_circle_fails(self):
         shape = [(x, y) for x in range(388, 436) for y in range(138, 186)
