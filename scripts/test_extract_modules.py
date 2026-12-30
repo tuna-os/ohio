@@ -62,17 +62,11 @@ class WiringTests(unittest.TestCase):
         lint = justfile.split("\nlint:\n", 1)[1].split("\n# ──", 1)[0]
         self.assertIn("check_extract_modules.py", lint)
 
-    def test_junction_makes_libmediainfo_a_runtime_dependency(self):
-        patches = [
-            p.read_text()
-            for p in (ROOT / "patches/gnome-build-meta").glob("*.patch")
-        ]
-        added = "+- core-deps/libmediainfo.bst\n"
-        self.assertTrue(
-            any(
-                "a/elements/core-deps/localsearch.bst" in p and added in p
-                for p in patches
-            )
+    def test_image_depends_on_libmediainfo_at_runtime(self):
+        element = (ROOT / "elements/tuna/session-integration.bst").read_text()
+        depends = element.split("\ndepends:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn(
+            "- gnome-build-meta.bst:core-deps/libmediainfo.bst", depends
         )
 
 
