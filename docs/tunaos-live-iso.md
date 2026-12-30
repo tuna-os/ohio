@@ -113,10 +113,12 @@ processor inside the Flatpak) and runs the fisherman bundled with it. It stops
 before the disk is touched if the recipe misses the image or the storage
 settings of `images.json`. It does not click through the wizard. The LUKS gate
 runs the ISO's `/usr/local/bin/fisherman` with a hand-written recipe. Both
-create the user `ohiotest`: Ohio cannot yet run GNOME Initial Setup on Tuna
-(tuna-desktop#1431), so without a user GDM would not show the Tuna greeter the
-boot check waits for. Only the console arguments are changed after the
-install, so the installed boot is visible on serial.
+create the user `ohiotest`: without a user GDM starts GNOME Initial Setup instead
+of the Tuna greeter the
+boot check waits for. `INITIAL_SETUP_PROOF=1 just
+plain-test-qemu ohio` omits the user to boot into Initial Setup. Only the
+console arguments are changed after the install, so the installed boot is
+visible on serial.
 
 The ISO ships `/etc/bootc-installer/recipe.json` with an `imgref`, because
 fisherman's probe reports no image on this dmsquash-live media
