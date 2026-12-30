@@ -1395,6 +1395,17 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn(in_view, shown)
         self.assertNotIn(off_view, shown)
 
+    def test_gui_install_proof_job_token_is_read_only(self):
+        # It only checks out, builds, pulls from GHCR and uploads artifacts, so
+        # it must not inherit the workflow's write scopes (issue #569). The
+        # pulls need no packages scope: the plain caller grants none.
+        e2e_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
+        proof = e2e_yml.split("\n  gui-install-proof:\n", 1)[1]
+        proof = re.split(r"\n  [a-z0-9-]+:\n", proof)[0]
+        block = re.search(r"\n    permissions:\n((?:      .*\n)+)", proof)
+        self.assertIsNotNone(block, "gui-install-proof has no permissions block of its own")
+        self.assertEqual(block.group(1).split("\n")[:-1], ["      contents: read"])
+
     def test_gui_install_proof_gates_stable_promotion(self):
         plain_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
         header, jobs = plain_yml.split("\njobs:\n", 1)
