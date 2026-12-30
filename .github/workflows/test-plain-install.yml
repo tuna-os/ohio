@@ -60,6 +60,10 @@ on:
         description: 'Candidate OCI ref, pinned by digest'
         type: string
         default: ''
+      gui_install_proof:
+        description: 'Also run the GUI install proof (promotion requires it)'
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       payload_ref:
@@ -71,7 +75,7 @@ on:
         type: boolean
         default: false
       gui_install_proof:
-        description: 'Also run the advisory GUI install proof (drives the installer over AT-SPI)'
+        description: 'Also run the GUI install proof (drives the installer over AT-SPI)'
         type: boolean
         default: false
       tuna_setup_proof:
@@ -654,10 +658,9 @@ jobs:
           retention-days: 14
 
   gui-install-proof:
-    # Dispatch-only and outside promote-stable.yml until it passes once (a
-    # workflow_call never runs it), while reporting real pass/fail conclusions
-    # when dispatched.
-    if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof
+    # Runs on a dispatch with the input and when a caller passes it.
+    # promote-stable.yml does on its plain gate, so a failure blocks :stable.
+    if: inputs.gui_install_proof
     name: GUI install proof
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -665,6 +668,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Empty outside a promotion: the event's default commit.
+          ref: ${{ inputs.candidate_sha }}
 
       - name: Select candidate payload
         if: inputs.payload_ref != ''

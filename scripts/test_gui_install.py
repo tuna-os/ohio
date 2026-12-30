@@ -1199,7 +1199,7 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn(in_view, shown)
         self.assertNotIn(off_view, shown)
 
-    def test_gui_install_is_a_dispatch_only_proof(self):
+    def test_gui_install_proof_gates_stable_promotion(self):
         plain_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
         header, jobs = plain_yml.split("\njobs:\n", 1)
         blocks = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", "\n" + jobs)
@@ -1228,10 +1228,13 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn("GUI_INSTALL=1", proof)
         self.assertIn("name: GUI install proof", proof)
         self.assertIn(
-            "if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof",
-            proof,
+            "\n    if: inputs.gui_install_proof\n",
+            proof_non_comment,
         )
         self.assertNotIn("continue-on-error", proof_non_comment)
+        # A promotion tests the candidate commit, as plain-e2e does.
+        checkout = proof.split("- name: Checkout", 1)[1].split("- name:", 1)[0]
+        self.assertIn("ref: ${{ inputs.candidate_sha }}", checkout)
         self.assertIn("name: gui-install-proof-stable", proof)
         self.assertIn("output/gui-installer-debug.log", proof)
         self.assertIn("output/gui-installer-atspi.log", proof)
@@ -1245,7 +1248,13 @@ printf '%s\\n' "$line" >> "{calls}"
                 readable,
                 rf"(?m)^ +sudo chmod a\+r {re.escape(path)} 2>/dev/null \|\| true$",
             )
-        self.assertIn("gui_install_proof:", header)
+        # Both a dispatch and a caller can ask for it; off unless asked.
+        for trigger, following in (("workflow_call", "workflow_dispatch"), ("workflow_dispatch", "schedule")):
+            block = header.split(f"\n  {trigger}:\n", 1)[1].split(f"\n  {following}:\n", 1)[0]
+            self.assertRegex(
+                block,
+                r"\n      gui_install_proof:\n(?:        .*\n)*?        type: boolean\n        default: false",
+            )
 
         # The required gate still calls fisherman directly.
         self.assertNotIn("GUI_INSTALL", by_name["plain-e2e"])
@@ -1254,8 +1263,12 @@ printf '%s\\n' "$line" >> "{calls}"
         promote_yml = (WORKFLOWS / "promote-stable.yml").read_text(encoding="utf-8")
         self.assertIn("uses: ./.github/workflows/test-plain-install.yml", promote_yml)
         self.assertIn("needs: [candidate, iso, iso-nvidia, plain, plain-nvidia, luks, luks-nvidia]", promote_yml)
-        self.assertNotIn("gui-install-proof", promote_yml)
-        self.assertNotIn("gui_install_proof", promote_yml)
+        promote_jobs = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", promote_yml.split("\njobs:\n", 1)[1])
+        gates = {b.strip().split(":", 1)[0]: b for b in promote_jobs if b.strip()}
+        # The amd64 plain gate alone asks for the proof, and a failure blocks.
+        self.assertIn("gui_install_proof: true", gates["plain"])
+        self.assertEqual(promote_yml.count("gui_install_proof"), 1)
+        self.assertNotIn("continue-on-error", gates["plain"])
 
         plain_sh = (ROOT / "scripts" / "plain-install-qemu.sh").read_text(encoding="utf-8")
         self.assertIn("GUI_INSTALL", plain_sh)

@@ -133,10 +133,10 @@ look at the screenshots in the `initial-setup-proof` artifact.
 The ISO ships `/etc/bootc-installer/recipe.json` with an `imgref`, because
 fisherman's probe reports no image on this dmsquash-live media
 (tuna-os/fisherman#589). Without it the GUI matches no `images.json` entry and
-drops composefs, btrfs and systemd-boot. A dispatch-only, advisory GUI install
-proof (`gui_install_proof` in `test-plain-install.yml`, `GUI_INSTALL=1` for
-`just plain-test-qemu`) drives the installer over AT-SPI. `promote-stable.yml`
-does not depend on it.
+drops composefs, btrfs and systemd-boot. The GUI install proof
+(`gui_install_proof` in `test-plain-install.yml`, `GUI_INSTALL=1` for
+`just plain-test-qemu`) drives the installer over AT-SPI. It runs on dispatch,
+and `promote-stable.yml` requires it on the `ohio` plain install gate.
 
 ## Not ported (yet)
 
