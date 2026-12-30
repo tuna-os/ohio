@@ -25,6 +25,7 @@ public:
   bst:
     overlap-whitelist:
     - /etc/nsswitch.conf
+    - /usr/share/factory/etc/nsswitch.conf
 
 build-depends:
 - core/sandbox-tools.bst
@@ -66,3 +67,6 @@ config:
       cat "%{install-root}%{sysconfdir}/nsswitch.conf" >&2
       exit 1
     }
+    # tmpfiles.d copies the factory file when /etc has none (a switch or a
+    # reset), so it has to be the same one (tuna-os/ohio#594).
+    install -Dm644 "%{install-root}%{sysconfdir}/nsswitch.conf" "%{install-root}$src"
