@@ -163,7 +163,7 @@ validate:
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate scripts.test_flatpak_preinstall scripts.test_flatpak_preinstall_notify
-    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_branding_proof
+    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_initial_setup_proof_prepare scripts.test_branding_proof
     python3 -m unittest scripts.test_mimeapps_migrate
     python3 -m unittest scripts.test_systemd_links_migrate
     python3 -m unittest scripts.test_nvidia_migrate

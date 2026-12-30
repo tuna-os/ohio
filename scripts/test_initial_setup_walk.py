@@ -283,7 +283,7 @@ class LargeTextUnit(unittest.TestCase):
 class FailedProof(unittest.TestCase):
     """plain-test-qemu with the VM steps stubbed: what a failed proof prints."""
 
-    def harness(self, proof):
+    def harness(self, proof, serial=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.fake = fake = pathlib.Path(tmp.name)
@@ -294,6 +294,7 @@ class FailedProof(unittest.TestCase):
             # which leaves a serial log and a last screendump behind.
             "just": '[[ " $* " == *" plain-wait-boot "* ]] || exit 0\n'
                     'seq -f "serial line %g" 1 500 > "$FAKE/serial.log"\n'
+                    'cat "$FAKE/extra.log" >> "$FAKE/serial.log"\n'
                     'echo "black frame" > "$FAKE/snap.ppm"\nexit 1\n',
             # The guest's journal dump arrives while the host waits.
             "sleep": 'echo OHIO_INITIAL_SETUP_DIAG_END >> "$FAKE/serial.log"\n',
@@ -303,6 +304,7 @@ class FailedProof(unittest.TestCase):
             (fake / name).write_text("#!/usr/bin/bash\n" + body)
             (fake / name).chmod(0o755)
         (fake / "snap.ppm").write_text("live environment frame\n")
+        (fake / "extra.log").write_text("".join(f"{line}\n" for line in serial))
         env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", FAKE=str(fake),
                    INITIAL_SETUP_PROOF=proof, INITIAL_SETUP_PROOF_OUT=str(fake / "out"))
         return subprocess.run(
@@ -329,6 +331,14 @@ class FailedProof(unittest.TestCase):
         result = self.harness("1")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.fake / "out/last-screendump.png").read_text(), "black frame\n")
+
+    @unittest.skipUnless(shutil.which("just"), "just is not installed")
+    def test_prints_the_markers_and_the_whole_journal_dump(self):
+        dump = ["OHIO_INITIAL_SETUP_DIAG_BEGIN", *(f"journal {i}" for i in range(200))]
+        result = self.harness("1", serial=["OHIO_INITIAL_SETUP_OK", *dump])
+        output = result.stdout + result.stderr
+        self.assertIn("OHIO_INITIAL_SETUP_OK\n", output)
+        self.assertIn("journal 0\n", output)
 
     @unittest.skipUnless(shutil.which("just"), "just is not installed")
     def test_other_runs_print_no_tail(self):

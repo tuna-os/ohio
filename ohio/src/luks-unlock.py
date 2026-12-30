@@ -534,6 +534,12 @@ def run_wait_live(monitor_sock: str, screenshot_path: str):
             time.sleep(POLL_INTERVAL)
             continue
 
+        # Preserve the latest captured frame (even dark frames below
+        # CONTENT_THRESHOLD) for timeout diagnostics. A failed capture must
+        # not pass the gate.
+        import shutil
+        shutil.copy2(snap, screenshot_path)
+
         # Is the screen bright enough?
         if brightness >= CONTENT_THRESHOLD:
             # Yes! Save the md5 and let's check stability.
@@ -542,11 +548,6 @@ def run_wait_live(monitor_sock: str, screenshot_path: str):
             else:
                 stable_count = 0
             prev_hash = md5
-
-            # Preserve the latest bright frame for diagnostics, even if
-            # stability times out. A failed capture must not pass the gate.
-            import shutil
-            shutil.copy2(snap, screenshot_path)
 
             if stable_count >= STABLE_POLLS:
                 print(f"[luks-unlock] Live boot GUI stable (brightness={brightness:.2f}, {stable_count} identical polls)", flush=True)
