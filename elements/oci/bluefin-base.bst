@@ -120,12 +120,12 @@ config:
         config:
           Labels:
             'com.github.containers.toolbox': 'true'
-            'org.opencontainers.image.title': 'Bluefin'
+            'org.opencontainers.image.title': 'Ohio'
             'org.opencontainers.image.description': 'A custom GNOME-based desktop image'
-            'org.opencontainers.image.vendor': 'Project Bluefin'
+            'org.opencontainers.image.vendor': 'TunaOS'
             'org.opencontainers.image.licenses': 'Apache-2.0'
-            'org.opencontainers.image.url': 'https://projectbluefin.io'
-            'org.opencontainers.image.source': 'https://github.com/projectbluefin/dakota'
+            'org.opencontainers.image.url': 'https://tunaos.org'
+            'org.opencontainers.image.source': 'https://github.com/tuna-os/ohio'
             'containers.bootc': '1'
         index-annotations:
           'org.opencontainers.image.ref.name': 'ghcr.io/projectbluefin/%{image-repo}:latest'
