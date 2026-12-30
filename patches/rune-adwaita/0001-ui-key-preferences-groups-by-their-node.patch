@@ -1,0 +1,86 @@
+Subject: [PATCH] ui: key preferences groups by their node
+
+A group built from a .ui file was keyed "group-" plus its title or its
+first row's key, so two untitled, empty groups side by side shared the
+key and Rune warned about a duplicate sibling key at Tuna Setup's first
+login. Key the boxed lists and Adw.PreferencesGroups that ui.rs builds
+by their UI node, which is unique.
+
+Upstream-Status: Pending
+Upstream: https://github.com/hanthor/rune-adwaita (no pull request yet)
+Exit: Drop when elements/tuna/tuna-setup.bst pins a rune-adwaita commit with this fix.
+---
+diff --git a/crates/rune-adwaita/src/page.rs b/crates/rune-adwaita/src/page.rs
+index 6cdc4f5..8fd596f 100644
+--- a/crates/rune-adwaita/src/page.rs
++++ b/crates/rune-adwaita/src/page.rs
+@@ -437,16 +437,23 @@ pub(crate) fn banner<A: App>(b: &Build<'_, A>, message: String, button: Option<B
+     }
+ }
+ 
++impl<A: App> PreferencesGroup<A> {
++    /// Builds the group under a key the caller knows to be unique among its siblings.
++    pub(crate) fn build_keyed(self, key: String, b: &mut Build<'_, A>) -> El {
++        let outer = std::mem::replace(&mut b.corners, [CARD_RADIUS; 4]);
++        let group = self.build(key, b);
++        b.corners = outer;
++        group
++    }
++}
++
+ impl<A: App> Widget<A> for PreferencesGroup<A> {
+     fn build(self: Box<Self>, b: &mut Build<'_, A>) -> El {
+-        let outer = std::mem::replace(&mut b.corners, [CARD_RADIUS; 4]);
+         let first = || self.rows.first().map(|r| r.info().key);
+         let key = format!(
+             "group-{}",
+             self.title.clone().or_else(first).unwrap_or_default()
+         );
+-        let group = (*self).build(key, b);
+-        b.corners = outer;
+-        group
++        (*self).build_keyed(key, b)
+     }
+ }
+diff --git a/crates/rune-adwaita/src/ui.rs b/crates/rune-adwaita/src/ui.rs
+index 56edd30..7e925c6 100644
+--- a/crates/rune-adwaita/src/ui.rs
++++ b/crates/rune-adwaita/src/ui.rs
+@@ -1700,7 +1700,7 @@ impl Painting {
+             "AdwCarousel" => self.carousel(n, b),
+             "AdwCarouselIndicatorDots" | "AdwCarouselIndicatorLines" => el(),
+             "GtkListBox" => self.list_box(n, b),
+-            "AdwPreferencesGroup" => Box::new(self.group_of_rows(n, b)).build(b),
++            "AdwPreferencesGroup" => self.group_of_rows(n, b).build_keyed(self.key(n), b),
+             "AdwPreferencesPage" => self.preferences_page(n, b),
+             "AdwPreferencesDialog" | "AdwPreferencesWindow" => self.preferences_dialog(n, b),
+             "AdwStatusPage" => {
+@@ -2768,7 +2768,7 @@ impl Painting {
+         let carded = self.has_style(n, "boxed-list") || self.has_style(n, "boxed-list-separate");
+         if carded {
+             let group = PreferencesGroup::new().rows(rows.into_iter().map(|r| self.row(r)));
+-            return Box::new(group).build(b);
++            return group.build_keyed(self.key(n), b);
+         }
+         let sidebar = self.has_style(n, "navigation-sidebar");
+         let e = if sidebar { col().py(6.0) } else { col() };
+@@ -3516,6 +3516,19 @@ mod tests {
+         crate::testing::Tester::new(Panel { ui, heard }, (400.0, 600.0))
+     }
+ 
++    #[test]
++    fn untitled_empty_groups_side_by_side_have_their_own_keys() {
++        let mut t = panel(
++            r#"Box {
++              ListBox { styles ["boxed-list"] }
++              ListBox { styles ["boxed-list"] }
++              Adw.PreferencesGroup {}
++              Adw.PreferencesGroup {}
++            }"#,
++        );
++        assert_eq!(t.runtime().duplicate_keys().len(), 0);
++    }
++
+     #[test]
+     fn entry_rows_tell_of_typing_enter_and_leaving() {
+         let mut t = panel(
