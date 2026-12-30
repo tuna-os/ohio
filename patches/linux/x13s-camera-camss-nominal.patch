@@ -1,0 +1,43 @@
+From 2a904c581aaecb930383bfe169ffe6d34a01b4ae Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 18:55:27 +0000
+Subject: [PATCH 2/2] arm64: dts: qcom: sc8280xp: Require nominal level for
+ CAMSS
+
+The camss node requires no performance level for its power domains, so
+the camera does not raise MMCX. On a ThinkPad X13s running 7.3.11 or
+next-20261229, the first capture after boot then hard resets the machine
+and nothing is logged.
+
+Require the nominal level. Capture then works. With SVS L1 instead, the
+pipeline fails to power up with -5.
+
+The problem was found, and this patch written, with an AI assistant
+(OpenCode with Claude Sonnet 5.6).
+
+Fixes: 5994dd60753e ("arm64: dts: qcom: sc8280xp: camss: Add CAMSS block definition")
+Cc: stable@vger.kernel.org # v6.9+
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp.dtsi | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp.dtsi b/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
+index 6b5d4a065c5f..83f0cf0c9052 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
++++ b/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
+@@ -4583,6 +4583,11 @@ camss: camss@ac5a000 {
+ 					     "ife2",
+ 					     "ife3",
+ 					     "top";
++			required-opps = <&rpmhpd_opp_nom>,
++					<&rpmhpd_opp_nom>,
++					<&rpmhpd_opp_nom>,
++					<&rpmhpd_opp_nom>,
++					<&rpmhpd_opp_nom>;
+ 
+ 			clocks = <&camcc CAMCC_CAMNOC_AXI_CLK>,
+ 				 <&camcc CAMCC_CPAS_AHB_CLK>,
+-- 
+2.56.0
+

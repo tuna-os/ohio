@@ -1,0 +1,54 @@
+From 7217828a667e434d03d4ec8c4dd143498c5b91ee Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 18:55:27 +0000
+Subject: [PATCH] clk: qcom: camcc-sc8280xp: Park camnoc_axi_clk_src when
+ disabled
+
+camcc_camnoc_axi_clk_src uses clk_rcg2_ops, so it keeps its source
+selected while it is disabled. Since commit e7b59e1d06fb ("media: qcom:
+camss: Add support for VFE 690") the VFE code also scales "camnoc_axi"
+on SC8280XP, which moves the RCG from XO to a PLL.
+
+On a ThinkPad X13s running 7.3.11 the camera then works only once per
+boot. CFG_RCGR (0xc174) reads 0x207, a PLL0 output, after the camera is
+closed, and every later attempt to open it fails:
+
+  titan_top_gdsc status stuck at 'off'
+  qcom-camss ac5a000.camss: Failed to power up pipeline: -110
+
+Use clk_rcg2_shared_ops to park the RCG on XO when it is disabled. The
+register then reads 0 and the camera can be opened repeatedly.
+
+Since commit b3c9799138d8 ("media: qcom: camss: share VFE clock sources
+by the highest rate") the VFE lowers the clock before powering off, which
+hides the problem in current mainline. v7.4 and older do not have that
+commit.
+
+The problem was found by bisection, and this patch was written, with an
+AI assistant (OpenCode with Claude Sonnet 5.6).
+
+Fixes: ff93872a9c61 ("clk: qcom: camcc-sc8280xp: Add sc8280xp CAMCC")
+Fixes: e7b59e1d06fb ("media: qcom: camss: Add support for VFE 690")
+Cc: stable@vger.kernel.org # v6.18+
+---
+ drivers/clk/qcom/camcc-sc8280xp.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/camcc-sc8280xp.c b/drivers/clk/qcom/camcc-sc8280xp.c
+index e260b2983e4d..f3aa7a6b13ed 100644
+--- a/drivers/clk/qcom/camcc-sc8280xp.c
++++ b/drivers/clk/qcom/camcc-sc8280xp.c
+@@ -664,7 +664,7 @@ static struct clk_rcg2 camcc_camnoc_axi_clk_src = {
+ 		.name = "camcc_camnoc_axi_clk_src",
+ 		.parent_data = camcc_parent_data_2,
+ 		.num_parents = ARRAY_SIZE(camcc_parent_data_2),
+-		.ops = &clk_rcg2_ops,
++		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+ 
+
+base-commit: 7fb701e686ca2395cb196a473617499557d0e56c
+-- 
+2.56.1
+
