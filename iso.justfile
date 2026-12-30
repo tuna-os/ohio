@@ -489,8 +489,11 @@ luks-unlock-qemu target:
         WATERMARKS+=("$ppm")
     done
     WATERMARK=$(IFS=:; echo "${WATERMARKS[*]}")
+    # The theme's passphrase box: how the prompt is seen on an animated splash.
+    ENTRY=$(mktemp --suffix=.ppm)
+    convert files/plymouth/ohio/entry.png -background black -alpha remove -alpha off -depth 8 "ppm:$ENTRY"
     echo "Unlocking LUKS on installed QEMU VM..."
-    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" LUKS_PROMPT_WAIT="${LUKS_PROMPT_WAIT:-0}" python3 "{{target}}/src/luks-unlock.py" qemu \
+    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" OHIO_PLYMOUTH_ENTRY="$ENTRY" LUKS_PROMPT_WAIT="${LUKS_PROMPT_WAIT:-0}" python3 "{{target}}/src/luks-unlock.py" qemu \
         "{{luks-qemu-monitor-installed}}" \
         "$PASSPHRASE" \
         "{{luks-qemu-serial-installed}}"

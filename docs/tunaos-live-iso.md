@@ -47,6 +47,9 @@ The live session:
 - `liveuser` (uid 1000), GDM autologin into the Tuna session
   (`FallbackSession=tuna`, AccountsService `Session=tuna`), initial setup off,
   no lock, blanking or sleep (`/etc/dconf/db/distro.d/99-ohio-live`).
+- It starts on the desktop, not the startup overview, so the autostarted
+  installer has keyboard focus (same keyfile; installed systems keep the
+  overview).
 - Dakota's live masks (updaters, first-boot jobs, ESP writers, swap file).
 - The installer is `org.bootcinstaller.Installer`, the GNOME frontend from
   tuna-os/installer, in the ISO only. It is built into the ISO from the
