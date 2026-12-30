@@ -183,6 +183,68 @@ toggle-network-monitoring:
         gum style --foreground 82 "✓ Enabled. Restart Mission Center to see per-process network usage."
     fi
 
+# Turn system virtualisation (libvirt "QEMU/KVM" connection) on or off
+[group('System')]
+toggle-virtualisation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -t 0 ]; then
+        echo "Interactive terminal required" >&2
+        exit 1
+    fi
+    # libvirt's modular daemons, local sockets only (no virtproxyd, TCP or TLS):
+    # https://libvirt.org/daemons.html
+    sockets=()
+    services=()
+    for driver in qemu interface network nodedev nwfilter secret storage; do
+        sockets+=("virt${driver}d.socket" "virt${driver}d-ro.socket" "virt${driver}d-admin.socket")
+        services+=("virt${driver}d.service")
+    done
+    sockets+=(virtlogd.socket virtlogd-admin.socket virtlockd.socket virtlockd-admin.socket)
+    services+=(virtlogd.service virtlockd.service)
+    # Never enabled here, but a hand-made setup may have enabled them: the
+    # monolithic libvirtd (it conflicts with the modular daemons) and the proxy.
+    monolithic=(libvirtd.service)
+    proxy=(virtproxyd.service)
+    for suffix in "" -ro -admin -tcp -tls; do
+        monolithic+=("libvirtd${suffix}.socket")
+        proxy+=("virtproxyd${suffix}.socket")
+    done
+    any_enabled() {
+        local unit
+        for unit in "$@"; do
+            if systemctl is-enabled --quiet "$unit" 2>/dev/null; then return 0; fi
+        done
+        return 1
+    }
+    all_sockets=1
+    for unit in "${sockets[@]}"; do
+        any_enabled "$unit" || all_sockets=0
+    done
+    if [ "$all_sockets" = 1 ]; then
+        echo "System virtualisation is enabled."
+        echo "Shut down system virtual machines before disabling it."
+        gum confirm "Disable it?" || exit 0
+        # Services too: an enabled one starts its sockets again at the next boot.
+        sudo systemctl disable --now "${sockets[@]}" "${services[@]}" "${monolithic[@]}" "${proxy[@]}"
+        gum style --foreground 245 "Disabled. Virtual machines, disks and networks were not removed."
+        exit 0
+    fi
+    if any_enabled "${monolithic[@]}"; then
+        echo "The monolithic libvirtd is enabled. It conflicts with the modular daemons."
+        echo "Shut down system virtual machines before replacing it."
+        gum confirm "Replace it with the modular daemons?" || exit 0
+        sudo systemctl disable --now "${monolithic[@]}"
+    elif any_enabled "${sockets[@]}" "${services[@]}" "${proxy[@]}"; then
+        echo "System virtualisation is only partly enabled."
+        gum confirm "Enable the rest?" || exit 0
+    else
+        echo "System virtualisation is disabled."
+        gum confirm "Enable it?" || exit 0
+    fi
+    sudo systemctl enable --now "${sockets[@]}"
+    gum style --foreground 82 "✓ Enabled. virt-manager's QEMU/KVM connection may ask for an administrator password."
+
 # Seal TPM disk unlock to the current boot state, after firmware or Secure Boot changes
 [group('System')]
 reseal-tpm-unlock:
