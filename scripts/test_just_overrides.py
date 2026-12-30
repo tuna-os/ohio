@@ -33,6 +33,13 @@ def _iter_variable_refs(node: object):
 
 
 class JustOverridesTests(unittest.TestCase):
+    def test_no_recipe_acts_on_the_dakota_repository(self) -> None:
+        # ujust confirm/verify comment on issues, so the wrong repo posts on
+        # another project (tuna-os/ohio#595).
+        for path in JUSTFILES:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(), r"projectbluefin/dakota(?!#)")
+
     def test_all_justfiles_parse(self) -> None:
         self.assertTrue(JUSTFILES, "No .just files found in files/just-overrides")
         for path in JUSTFILES:
