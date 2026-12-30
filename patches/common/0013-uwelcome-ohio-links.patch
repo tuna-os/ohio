@@ -1,0 +1,21 @@
+Upstream-Status: Inappropriate [Ohio specific]
+
+uwelcome's system config points its "issues" and "docs" links at
+projectbluefin.io. Point them at Ohio's issue form and docs.tunaos.org
+instead (matching ChairLift's Help links in 0011-chairlift-tuna-config.patch,
+tuna-os/ohio#462).
+Exit: never; Ohio-only.
+
+--- a/system_files/shared/etc/uwelcome/config.toml
++++ b/system_files/shared/etc/uwelcome/config.toml
+@@ -30,8 +30,8 @@ desc = "cmd_report"
+ 
+ [[links]]
+ name = "issues"
+-url = "https://issues.projectbluefin.io/"
++url = "https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"
+ 
+ [[links]]
+ name = "docs"
+-url = "https://docs.projectbluefin.io/"
++url = "https://docs.tunaos.org/"

@@ -98,12 +98,35 @@ just plain-test-qemu ohio
 just luks-test-qemu ohio         # passphrase: testpassphrase
 ```
 
-The recipes run the fisherman shipped on the ISO with a recipe that creates
-the user `ohiotest`: without a user GDM starts GNOME Initial Setup instead
-of the Tuna greeter the boot check waits for. `INITIAL_SETUP_PROOF=1 just
+`LUKS_PROMPT_WAIT=120 just luks-test-qemu ohio` leaves the installed system's
+passphrase prompt unanswered for that many seconds first, and fails if the boot
+drops to emergency mode meanwhile. systemd gives the root device 90 seconds by
+default, so the image ships `systemd.default_device_timeout_sec=infinity`
+(`elements/tuna/unlock-wait-kargs.bst`, tuna-os/ohio#491). It also applies to
+the booted system, where a missing `/etc/fstab` device without `nofail` waits
+forever. CI does not set the wait yet: the LUKS test installs the published
+`:testing` payload, which lacks the argument until that change is published.
+
+The plain gate takes its recipe from the installer GUI's own code on the
+booted ISO (`scripts/gui-recipe.py` runs the shipped recipe loader and
+processor inside the Flatpak) and runs the fisherman bundled with it. It stops
+before the disk is touched if the recipe misses the image or the storage
+settings of `images.json`. It does not click through the wizard. The LUKS gate
+runs the ISO's `/usr/local/bin/fisherman` with a hand-written recipe. Both
+create the user `ohiotest`: without a user GDM starts GNOME Initial Setup instead
+of the Tuna greeter the
+boot check waits for. `INITIAL_SETUP_PROOF=1 just
 plain-test-qemu ohio` omits the user to boot into Initial Setup. Only the
 console arguments are changed after the install, so the installed boot is
 visible on serial.
+
+The ISO ships `/etc/bootc-installer/recipe.json` with an `imgref`, because
+fisherman's probe reports no image on this dmsquash-live media
+(tuna-os/fisherman#589). Without it the GUI matches no `images.json` entry and
+drops composefs, btrfs and systemd-boot. A dispatch-only, advisory GUI install
+proof (`gui_install_proof` in `test-plain-install.yml`, `GUI_INSTALL=1` for
+`just plain-test-qemu`) drives the installer over AT-SPI. `promote-stable.yml`
+does not depend on it.
 
 ## Not ported (yet)
 

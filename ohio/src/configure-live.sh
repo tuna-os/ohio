@@ -117,7 +117,7 @@ systemctl mask \
     bluefin-swapfile-init.service var-swap-swapfile.swap \
     flatpak-preinstall.service dakota-secure-boot-update.service \
     bluefin-remove-installer.service ublue-booted-image.service \
-    uupd.timer bootc-fetch-apply-updates.timer boot.automount \
+    tuna-update.timer bootc-fetch-apply-updates.timer boot.automount \
     efi.automount systemd-boot-random-seed.service \
     systemd-boot-update.service \
     sleep.target suspend.target hibernate.target hybrid-sleep.target
@@ -144,11 +144,26 @@ SystemAccount=false
 ASEOF
 chmod 0600 "/var/lib/AccountsService/users/${LIVE_USER}"
 
-# GNOME Initial Setup's per-user first-login run is not wanted in the live
-# session.
+# GNOME Initial Setup's per-user first-login run (including Ohio's AI
+# Assistant and Online Accounts pages) is not wanted in the live session.
 LIVE_HOME=$(getent passwd "$LIVE_USER" | cut -d: -f6)
 install -d -o "$LIVE_USER" -g "$LIVE_USER" "${LIVE_HOME}/.config"
-install -o "$LIVE_USER" -g "$LIVE_USER" -m 0644 /dev/null "${LIVE_HOME}/.config/gnome-initial-setup-done"
+for stamp in gnome-initial-setup-done \
+             gnome-initial-setup-ai-assistant-done \
+             gnome-initial-setup-online-accounts-done; do
+    install -o "$LIVE_USER" -g "$LIVE_USER" -m 0644 /dev/null "${LIVE_HOME}/.config/${stamp}"
+    printf 'yes\n' > "${LIVE_HOME}/.config/${stamp}"
+done
+
+# The live user has no password, so no Secret Service or keyring daemon may run
+# and prompt to unlock a keyring (matching elements/iso/installer.bst).
+install -d -o "$LIVE_USER" -g "$LIVE_USER" \
+    "${LIVE_HOME}/.config/systemd" "${LIVE_HOME}/.config/systemd/user"
+for unit in oo7-daemon.service oo7-portal.service gnome-keyring-daemon.service \
+            gnome-keyring-daemon.socket dbus-org.freedesktop.secrets.service; do
+    ln -sf /dev/null "${LIVE_HOME}/.config/systemd/user/${unit}"
+    chown -h "${LIVE_USER}:${LIVE_USER}" "${LIVE_HOME}/.config/systemd/user/${unit}"
+done
 
 # ── No lock screen, blanking or sleep in the live session ────────────────────
 # Ohio reads the `distro` system database (elements/bluefin/common.bst writes
@@ -233,12 +248,27 @@ systemctl enable live-ready.service
 mkdir -p /var/fisherman-tmp
 
 # ── Installer configuration ───────────────────────────────────────────────────
-# The frontend reads these from /run/host/etc inside its sandbox. recipe.json
-# is not shipped: the GNOME frontend's recipe is its own ("steps"), bundled in
-# the Flatpak; fisherman's install source is media-input.json.
+# The frontend reads these from /run/host/etc inside its sandbox.
+# embed-oci-payload.sh rewrites imgref/default_image to the channel ref, and
+# media-input.json names fisherman's offline payload.
+#
+# Workaround (tuna-os/fisherman#589): shipping /etc/bootc-installer/recipe.json
+# gives the GUI its image reference. On rd.live.image media `bootc status` has
+# no booted image and `fisherman probe` falls back to media-input.json only on
+# tacklebox media, so live_image is empty; without this file the GUI matches no
+# images.json entry, erases the disk as XFS without composefs and fails with
+# "Commit object not found".
+# Upstream: https://github.com/tuna-os/fisherman/pull/589
+# Why it must go: /etc/bootc-installer/recipe.json is a full copy of the
+# bundle's steps and shadows /app/share/bootc-installer/recipe.json inside the
+# Flatpak, so any step the installer adds or renames is silently overridden;
+# re-check recipe.json on every INSTALLER_OCI_DIGEST bump in ohio/Containerfile.
+# Remove when: the pinned installer bundle carries a fisherman with #589 and a
+# GUI install matches the images.json entry without this file.
 mkdir -p /etc/bootc-installer /etc/tuna-installer
 render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/bootc-installer/images.json
 render_branding "$SCRIPT_DIR/etc/bootc-installer/branding.json" /etc/bootc-installer/branding.json
+render_branding "$SCRIPT_DIR/etc/bootc-installer/recipe.json" /etc/bootc-installer/recipe.json
 render_branding "$SCRIPT_DIR/etc/bootc-installer/images.json" /etc/tuna-installer/images.json
 touch /etc/bootc-installer/live-iso-mode
 

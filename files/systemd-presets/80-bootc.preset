@@ -4,6 +4,6 @@
 # - bootc-publish-rhsm-facts.service targets /etc/rhsm/facts (Red Hat
 #   Subscription Manager), which Dakota does not ship.
 # - bootc-fetch-apply-updates.timer is gated on /run/ostree-booted, which
-#   never exists on composefs boots; uupd.timer performs updates instead.
+#   never exists on composefs boots; tuna-update.timer performs updates instead.
 disable bootc-publish-rhsm-facts.service
 disable bootc-fetch-apply-updates.timer

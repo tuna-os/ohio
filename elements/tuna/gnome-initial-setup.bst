@@ -15,6 +15,17 @@
 #   opens `gnome-control-center online-accounts`. GNOME dropped its own
 #   page upstream. Skipping adds no account.
 #
+# - 0003 marks the Time Zone page complete even when no location has been
+#   selected (offline or GeoClue lookup failure), so Next stays enabled and
+#   continuing leaves the system time zone unchanged (#460). Carried here
+#   and not sent upstream (#469); drop it if GNOME fixes this itself and
+#   gnome-build-meta ships that release.
+#
+# - 0004 shows a banner while GNetworkMonitor reports no network, naming
+#   what will not work until then; every page can still be completed
+#   (#511). Pending upstream; drop it once a GNOME release says the same
+#   and gnome-build-meta ships it.
+#
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Initial Setup to a new release, rebase the patches
 # onto it. The build tools are freedesktop-sdk's meson stack in place of

@@ -12,6 +12,9 @@ depends:
   - tuna/greeter.bst
   # Tuna Desktop on Rune: an extra, experimental session to pick at login.
   - tuna/runa.bst
+  # Tuna Setup, first login's pages on Rune; GNOME Initial Setup stays the
+  # fallback (elements/tuna/tuna-setup.bst).
+  - tuna/tuna-setup.bst
   # Spiel speech synthesis: libspiel, the eSpeak NG and Piper speech
   # providers and the default Piper voice (docs/speech.md).
   - tuna/spiel/spiel.bst
@@ -41,7 +44,9 @@ depends:
   - tuna/extension-defaults.bst
   - tuna/valent.bst
   - tuna/valent-nautilus.bst
+  # uupd's binary, for Gaming Mode's update page; tuna/updates.bst updates.
   - bluefin/uupd.bst
+  - tuna/updates.bst
   - bluefin/chairlift.bst
 
 
@@ -63,6 +68,7 @@ depends:
   - bluefin/just-overrides.bst
   - bluefin/zswap-config.bst
   - tuna/splash-kargs.bst
+  - tuna/unlock-wait-kargs.bst
   - tuna/bluetooth-kargs.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst

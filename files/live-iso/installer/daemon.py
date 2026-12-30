@@ -298,10 +298,12 @@ def start_flatpak_preinstall():
     """Install the image's preinstalled Flatpaks now that /var is on the disk.
 
     flatpak-preinstall.service is masked for the whole live boot, from the
-    kernel command line, so it cannot be started here: the same command runs
-    as a transient unit with that service's settings. It needs a network and
-    gives up without one. The installed system's first boot runs the real
-    service, which then installs whatever is still missing.
+    kernel command line, so it cannot be started here: the transient unit runs
+    /usr/libexec/ohio-flatpak-preinstall (falling back to flatpak preinstall
+    -y if absent) with network-online ordering and bounded retries (3 times at
+    30 s in 600 s) when declared refs stay missing, e.g. without a network.
+    The installed system's first boot runs flatpak-preinstall.service, which
+    installs whatever is still missing and retries when connectivity arrives.
     """
     # An image whose Flatpak has no preinstall command has nothing to run.
     if quiet('flatpak', 'preinstall', '--help').returncode != 0:
@@ -313,13 +315,16 @@ def start_flatpak_preinstall():
     except FileNotFoundError:
         pass
     record = f"/bin/sh -c 'echo \"$$SERVICE_RESULT\" >{APPS_RESULT}'"
+    cmd = ['/usr/libexec/ohio-flatpak-preinstall']
+    if not os.access(cmd[0], os.X_OK):
+        cmd = ['/usr/bin/flatpak', 'preinstall', '-y']
     r = quiet('systemd-run', f'--unit={APPS_UNIT}', '--no-block',
               '--collect', '--description=Preinstall Flatpaks after the install',
               '-p', 'Type=oneshot', '-p', 'After=network-online.target',
               '-p', 'Wants=network-online.target', '-p', 'Restart=on-failure',
               '-p', 'RestartSec=30', '-p', 'StartLimitIntervalSec=600',
               '-p', 'StartLimitBurst=3', '-p', f'ExecStopPost={record}',
-              '/usr/bin/flatpak', 'preinstall', '-y')
+              *cmd)
     if r.returncode != 0:
         log(f'flatpak preinstall not started: {(r.stderr or r.stdout).strip()}')
 

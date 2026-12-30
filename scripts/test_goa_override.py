@@ -90,6 +90,39 @@ printf 'identity=%s\\nmissing=%s\\n' "$goa_identity" "$missing"
         self.assertIn('"chat-message-new-symbolic"', text)
         self.assertIn("goa_matrix_refresh_margin (lifetime)", text)
 
+    def test_matrix_discovery_maps_resolver_errors(self) -> None:
+        patch_0027 = (
+            PATCHES / "0027-matrix-Map-G_RESOLVER_ERROR-in-discovery-to-Couldn-t.patch"
+        ).read_text()
+        self.assertIn("G_RESOLVER_ERROR_NOT_FOUND", patch_0027)
+        self.assertIn("G_RESOLVER_ERROR_TEMPORARY_FAILURE", patch_0027)
+        self.assertIn("G_RESOLVER_ERROR_INTERNAL", patch_0027)
+        self.assertNotIn("local_error->domain == G_RESOLVER_ERROR", patch_0027)
+        self.assertIn("Couldn't find that server", patch_0027)
+        self.assertIn("/matrix/discover/resolver-error", patch_0027)
+
+    def test_matrix_callback_closes_window_after_sign_in(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("window.close()", text)
+        self.assertIn("/matrix/loopback/closes-window-after-sign-in", text)
+
+    def test_matrix_provider_icon_is_installed(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn("+++ b/data/icons/scalable/goa-account-matrix.svg\n", text)
+        self.assertIn("+'goa-account-matrix.svg'", text.replace(" ", ""))
+        self.assertIn('"goa-account-matrix"', text)
+        match = re.search(
+            r"\n\+\+\+ b/data/icons/scalable/goa-account-matrix\.svg\n@@ .* @@\n((?:\+.*\n)+)",
+            text,
+        )
+        self.assertIsNotNone(match)
+        svg = re.sub(r"(?m)^\+", "", match.group(1))
+        root = ET.fromstring(svg)
+        self.assertTrue(root.tag.endswith("svg"))
+        self.assertEqual(root.attrib.get("viewBox"), "0 0 128 128")
+
     def test_discovery_is_carried_and_tested_in_the_build(self) -> None:
         # Discovery from one address (#357): a library and its unit tests.
         text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))

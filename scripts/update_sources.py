@@ -62,6 +62,8 @@ TRACKED = [
      "must match the new libpiper/CMakeLists.txt"),
     ("tuna/spiel/speech-provider-piper.bst", "speech-provider-piper (tuna-os libpiper port)",
      "review: unreleased branch head; cargo2 crates re-tracked"),
+    ("tuna/spiel/speech-provider-kokoro.bst", "speech-provider-kokoro (hanthor)",
+     "review: cargo2 crates re-tracked"),
     ("tuna/spiel/speechd-spiel.bst", "speechd-spiel", "review: unreleased branch head"),
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
@@ -225,6 +227,8 @@ PINNED = {
                          "a new wallpaper is a branding decision",
     "tuna/runa.bst": "moves with tuna/tuna-desktop.bst: tracking that element also pins "
                      "this one's tuna-desktop, Rune and rune-adwaita commits",
+    "tuna/tuna-setup.bst": "a pinned rune-adwaita commit and the Rune revision its Cargo.toml names: "
+                           "a person moves them together",
     "tuna/blueshell-zig.bst": "moves only with the Blueshell source tooling; no native "
                               "Blueshell build is wired into Ohio any more",
     "tuna/gtk.bst": "overrides gnome-build-meta's sdk/gtk.bst with a patch queue "
@@ -239,6 +243,8 @@ PINNED = {
                        "tuna-os/tunaOS; a new banner is a branding decision",
     "tuna/spiel/piper-voice-en-us-ljspeech-high.bst": "a new voice revision changes what users hear, "
     "and its MODEL_CARD licence chain has to be checked again (piper1-gpl docs/COMMERCIAL_USE.md)",
+    "tuna/spiel/kokoro-model-int8.bst": "a new model release changes what users hear and the "
+    "provider's input names: move it only after testing the provider against it",
     # Apple Silicon (docs/aurora.md).
     **dict.fromkeys(
         ["aurora/linux.bst", "aurora/mesa.bst", "aurora/aura.bst", "aurora/uboot.bst",

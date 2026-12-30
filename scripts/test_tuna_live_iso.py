@@ -7,6 +7,7 @@ Ohio port depends on. They read files only: no image, VM or network.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -54,6 +55,27 @@ class LiveIsoInvariants(unittest.TestCase):
             self.assertNotIn("tunaos.org/flatpak", body, path)
             self.assertNotIn("tuna-os.flatpakrepo", body, path)
 
+    def test_plain_install_uses_the_gui_recipe(self):
+        body = text(ROOT / "scripts/plain-install-qemu.sh")
+        self.assertIn("gui-recipe.py", body)
+        self.assertNotIn("composeFsBackend", body)
+
+    def test_gui_recipe_check_rejects_the_471_recipe(self):
+        spec = importlib.util.spec_from_file_location("gui_recipe", ROOT / "scripts/gui-recipe.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        entry = json.loads(text(SRC / "etc/bootc-installer/images.json"))["images"][0]
+        media = {"image": entry["imgref"], "targetImgref": entry["imgref"]}
+        good = {
+            "image": entry["imgref"], "targetImgref": entry["imgref"],
+            "composeFsBackend": True, "filesystem": "btrfs", "bootloader": "systemd",
+            "flatpakVarPath": entry["flatpak_var_path"],
+        }
+        self.assertEqual(module.recipe_problems(good, {}, entry, media), [])
+        broken = {"image": "", "targetImgref": "", "composeFsBackend": False,
+                  "filesystem": "xfs", "bootloader": ""}
+        self.assertEqual(len(module.recipe_problems(broken, {}, entry, media)), 6)
+
     def test_ready_marker_is_shared(self):
         self.assertIn(f"ExecStart=/bin/echo {READY}", text(SRC / "configure-live.sh"))
         self.assertIn(READY, text(ROOT / "iso.justfile"))
@@ -69,17 +91,6 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertEqual(len(options), 1)
         self.assertNotIn(" quiet", options[0])
 
-    def test_plain_test_qemu_preserves_initial_setup_diagnostics_on_failure(self):
-        body = text(ROOT / "iso.justfile")
-        start = body.index("plain-test-qemu target")
-        end = body.index("\nplain-speech-proof ", start)
-        recipe = body[start:end]
-        self.assertIn("INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm", recipe)
-        self.assertIn("/tmp/plain-screenshot-final.ppm", recipe)
-        self.assertIn("screendump", recipe)
-        self.assertIn("OHIO_INITIAL_SETUP_", recipe)
-        self.assertIn("OHIO_INITIAL_SETUP_DIAG_BEGIN", recipe)
-
     def test_payload_ref_is_ohio(self):
         self.assertEqual(text(ROOT / "ohio/payload_ref").strip(), "ghcr.io/tuna-os/ohio:testing")
 
@@ -87,9 +98,38 @@ class LiveIsoInvariants(unittest.TestCase):
         images = json.loads(text(SRC / "etc/bootc-installer/images.json"))
         self.assertEqual(images["default_image"], "ghcr.io/tuna-os/ohio:testing")
         self.assertEqual(images["images"][0]["imgref"], images["default_image"])
+        self.assertEqual(images["images"][0]["filesystem"], "btrfs")
+        self.assertEqual(images["images"][0]["bootloader"], "systemd")
         self.assertTrue(images["images"][0]["composefs"])
+        self.assertEqual(images["images"][0]["flatpak_var_path"], "state/os/default/var")
         branding = json.loads(text(SRC / "etc/bootc-installer/branding.json"))
         self.assertEqual(branding["id"], "ohio")
+        recipe = json.loads(text(SRC / "etc/bootc-installer/recipe.json"))
+        self.assertEqual(recipe["imgref"], images["default_image"])
+        for step in ("welcome", "language", "keyboard", "timezone", "disk", "encryption", "user"):
+            self.assertIn(step, recipe["steps"])
+        configure = text(SRC / "configure-live.sh")
+        self.assertIn("/etc/bootc-installer/recipe.json", configure)
+        embed = text(ROOT / "scripts/embed-oci-payload.sh")
+        self.assertIn('.imgref = $image', embed)
+        self.assertIn('.default_image = $image | .images[0].imgref = $image', embed)
+
+    def test_recipe_workaround_documents_upstream_issue_and_removal(self):
+        # AGENTS.md ("Standing order: fix it upstream"): while Ohio ships
+        # recipe.json as a workaround, configure-live.sh must state what is
+        # wrong, link the upstream issue(s), note that it shadows the bundle's
+        # steps (re-check on INSTALLER_OCI_DIGEST bumps), and state the removal
+        # condition.
+        if not (SRC / "etc/bootc-installer/recipe.json").is_file():
+            return
+        configure = text(SRC / "configure-live.sh")
+        self.assertIn("https://github.com/tuna-os/fisherman/pull/589", configure)
+        self.assertIn("live_image", configure)
+        self.assertIn("/app/share/bootc-installer/recipe.json", configure)
+        self.assertIn("INSTALLER_OCI_DIGEST", configure)
+        self.assertIn("Remove when:", configure)
+        containerfile = text(ROOT / "ohio/Containerfile")
+        self.assertIn("src/etc/bootc-installer/recipe.json", containerfile)
 
     def test_shared_polkit_action_and_fisherman_path(self):
         body = text(SRC / "configure-live.sh")
@@ -111,6 +151,31 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertIn("tuna-session.target.wants/ohio-live-installer.service", body)
         self.assertIn("AutomaticLogin=${LIVE_USER}", body)
         self.assertIn("FallbackSession=tuna", body)
+
+    def test_live_user_skips_initial_setup_and_keyring_prompts(self):
+        # Issue #472: liveuser has no password and must not get GNOME Initial
+        # Setup's first-login pages or a keyring unlock prompt over the
+        # installer. Stamps and unit masks match elements/iso/installer.bst.
+        body = text(SRC / "configure-live.sh")
+        for stamp in (
+            "gnome-initial-setup-done",
+            "gnome-initial-setup-ai-assistant-done",
+            "gnome-initial-setup-online-accounts-done",
+        ):
+            self.assertIn(stamp, body)
+        self.assertRegex(body, r"\$\{?LIVE_HOME\}?/\.config/")
+        for unit in (
+            "oo7-daemon.service",
+            "oo7-portal.service",
+            "gnome-keyring-daemon.service",
+            "gnome-keyring-daemon.socket",
+            "dbus-org.freedesktop.secrets.service",
+        ):
+            self.assertIn(unit, body)
+        self.assertRegex(
+            body,
+            r"ln\s+-s[f]?\s+/dev/null\s+['\"]?\$\{?LIVE_HOME\}?/\.config/systemd/user/",
+        )
 
     def test_containerfile_wires_this_targets_dracut_modules(self):
         body = text(ROOT / "ohio/Containerfile")

@@ -1,0 +1,22 @@
+#!/bin/sh
+conf=${TUNA_INITIAL_SETUP_CONF:-/etc/tuna/initial-setup.conf}
+gnome_initial_setup=${GNOME_INITIAL_SETUP:-/usr/libexec/gnome-initial-setup}
+done_stamp="${XDG_CONFIG_HOME:-$HOME/.config}/gnome-initial-setup-done"
+
+configured_app() {
+    sed -n 's/^app=\(.*\)$/\1/p' "$conf" 2>/dev/null | tail -n 1
+}
+
+run_gnome_initial_setup() {
+    exec "$gnome_initial_setup" --existing-user
+}
+
+app=${TUNA_INITIAL_SETUP:-$(configured_app)}
+
+[ "$app" = tuna-setup ] && command -v tuna-setup >/dev/null || run_gnome_initial_setup
+
+tuna-setup --existing-user
+status=$?
+[ -e "$done_stamp" ] && exit "$status"
+echo "tuna-setup exited with $status before finishing; starting gnome-initial-setup" >&2
+run_gnome_initial_setup

@@ -14,6 +14,7 @@ Plymouth prompt by analysing QEMU screendumps (PPM files):
 Usage:
   libvirt mode:   luks-unlock.py libvirt   <vm-name> <passphrase> <mac-address>
   qemu mode:      luks-unlock.py qemu      <monitor-sock> <passphrase> <serial-log>
+                  (LUKS_PROMPT_WAIT=<seconds> leaves the prompt unanswered first)
   wait-live mode: luks-unlock.py wait-live <monitor-sock> <screenshot-path>
   wait-boot mode: luks-unlock.py wait-boot <monitor-sock> <screenshot-path> <serial-log>
 
@@ -157,8 +158,28 @@ def qemu_send_passphrase(sock: str, passphrase: str):
     _sendkey("ret")
 
 
+def hold_at_prompt(serial_log: str, seconds: int):
+    """Leave the passphrase prompt unanswered, as a slow person would.
+
+    Exits 2 if the boot gives up and drops to emergency mode meanwhile.
+    """
+    if seconds <= 0:
+        return
+    print(f"[luks-unlock] Leaving the prompt unanswered for {seconds}s...", flush=True)
+    deadline = time.time() + seconds
+    while True:
+        if qemu_check_serial(serial_log) == "emergency":
+            print("[luks-unlock] ERROR: emergency mode while the passphrase prompt was waiting",
+                  file=sys.stderr)
+            sys.exit(2)
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return
+        time.sleep(min(POLL_INTERVAL, remaining))
+
+
 def qemu_check_serial(serial_log: str) -> str:
-    """Return a display-manager, login, Plymouth, or emergency marker; else ''.
+    """Return a proof, display-manager, login, Plymouth, or emergency marker; else ''.
 
     Checks for systemd unit messages that appear on the serial console when the
     installed system has console=ttyS0 in its kernel cmdline.
@@ -176,15 +197,13 @@ def qemu_check_serial(serial_log: str) -> str:
     content_flat = ' '.join(content.split())
     if "emergency mode" in content or "emergency shell" in content:
         return "emergency"
+    # The Initial Setup proof's guest unit (initial-setup-proof-prepare.sh).
+    # GDM's "Started" line may never reach the serial console on that boot.
+    if "OHIO_INITIAL_SETUP_OK" in content or "OHIO_INITIAL_SETUP_FAIL" in content:
+        return "initial-setup-proof"
     # systemd serial output (ANSI-stripped, whitespace-collapsed):
     #   "OK ] Started gdm.service - GNOME Display Manager."
     if "Started gnome-initial-setup" in content_flat:
-        return "gnome-initial-setup"
-    # A boot with no user can lose the "Started gdm.service" line: the console
-    # truncates the status lines while Plymouth is up. The Initial Setup proof
-    # unit (scripts/initial-setup-proof-prepare.sh) prints this marker alone on
-    # a line once gnome-initial-setup is running under GDM.
-    if re.search(r'(?m)^OHIO_INITIAL_SETUP_OK\s*$', content):
         return "gnome-initial-setup"
     if "Started gdm.service" in content_flat or "Started GNOME Display Manager" in content_flat:
         return "gdm"
@@ -204,13 +223,18 @@ def qemu_check_serial(serial_log: str) -> str:
 
 # ── Plymouth splash helpers ───────────────────────────────────────────────────
 #
-# With `splash`, Plymouth's bgrt theme (files/plymouth/plymouthd.defaults)
-# draws Ohio's boot logo as its watermark, unscaled, centred and 96% of the
+# With `splash`, Plymouth's theme (files/plymouth/ohio) draws Ohio's name as
+# its watermark, unscaled, centred and 96% of the
 # way down (two-step's WatermarkHorizontalAlignment=.5,
 # WatermarkVerticalAlignment=.96). Finding those pixels in a screendump
 # proves the graphical splash is up; Plymouth's text mode draws no image.
 # The reference is the logo flattened onto black as a PPM, made by the
 # luks-unlock-qemu recipe (OHIO_PLYMOUTH_WATERMARK).
+#
+# The recipe passes two references, separated by os.pathsep: a pull request
+# installs the published :testing payload, which still draws the bgrt theme with
+# ohio-boot-logo until this theme is published. Drop the second reference once
+# :testing and :stable both carry the `ohio` theme.
 
 WATERMARK_SEARCH = 12     # pixels either side of the expected position
 WATERMARK_MAX_DIFF = 30   # mean per-channel difference over the logo's pixels
@@ -273,6 +297,11 @@ def watermark_shown(screen_path: str, watermark_path: str) -> bool:
     return False
 
 
+def any_watermark_shown(screen_path: str, watermarks: str) -> bool:
+    """watermark_shown for any reference in an os.pathsep-separated list."""
+    return any(watermark_shown(screen_path, mark) for mark in watermarks.split(os.pathsep) if mark)
+
+
 def serial_text(serial_log: str) -> str:
     import re
     try:
@@ -296,14 +325,14 @@ def run_splash_check(screenshot: str, serial_log: str, watermark: str):
     failures = []
     if "splash" not in cmdline.split():
         failures.append("the installed kernel command line has no `splash`")
-    if not watermark_shown(screenshot, watermark):
+    if not any_watermark_shown(screenshot, watermark):
         failures.append(f"{screenshot} does not show Ohio's Plymouth watermark (graphical splash)")
     for failure in failures:
         print(f"[luks-unlock] ERROR: {failure}", file=sys.stderr)
     if failures:
         print(f"OHIO_PLYMOUTH_SPLASH_FAIL failures={len(failures)}", flush=True)
         sys.exit(1)
-    print("OHIO_PLYMOUTH_SPLASH_OK cmdline=splash theme=bgrt watermark=ohio-boot-logo prompt=luks", flush=True)
+    print("OHIO_PLYMOUTH_SPLASH_OK cmdline=splash watermark=ohio prompt=luks", flush=True)
 
 # ── Mode implementations ──────────────────────────────────────────────────────
 
@@ -371,6 +400,13 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
     STABLE_POLLS      = 2     # consecutive identical-hash polls → Plymouth waiting
                               # (≥ 6 s at POLL_INTERVAL=3)
 
+    prompt_wait = int(os.environ.get("LUKS_PROMPT_WAIT") or 0)
+
+    def answer_prompt():
+        hold_at_prompt(serial_log, prompt_wait)
+        print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
+        qemu_send_passphrase(monitor_sock, passphrase)
+
     print(f"[luks-unlock] qemu mode — watching monitor {monitor_sock}...", flush=True)
     deadline = time.time() + PROMPT_DEADLINE
 
@@ -389,13 +425,12 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
         watermark = os.environ.get("OHIO_PLYMOUTH_WATERMARK", "")
         if (watermark and "Starting systemd-cryptsetup@" in serial_text(serial_log)
                 and qemu_screendump(monitor_sock, snap)[0] >= 0
-                and watermark_shown(snap, watermark)):
+                and any_watermark_shown(snap, watermark)):
             print("[luks-unlock] Plymouth splash with the passphrase unit running", flush=True)
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for the prompt to draw...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
             qemu_screendump(monitor_sock, "/tmp/luks-screenshot-plymouth.ppm")
-            print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
-            qemu_send_passphrase(monitor_sock, passphrase)
+            answer_prompt()
             print("[luks-unlock] Passphrase sent — watching for boot...", flush=True)
             break
 
@@ -410,8 +445,7 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
                 pass
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for Plymouth to settle...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
-            print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
-            qemu_send_passphrase(monitor_sock, passphrase)
+            answer_prompt()
             print("[luks-unlock] Passphrase sent — watching for boot...", flush=True)
             break
 
@@ -451,8 +485,7 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
                 pass
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for Plymouth to settle...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
-            print("[luks-unlock] Sending passphrase via QEMU monitor sendkey...", flush=True)
-            qemu_send_passphrase(monitor_sock, passphrase)
+            answer_prompt()
             print("[luks-unlock] Passphrase sent — watching for boot...", flush=True)
             break
 
@@ -542,7 +575,7 @@ def run_wait_boot(monitor_sock: str, screenshot_path: str, serial_log: str):
         if state == "emergency":
             print("[luks-unlock] ERROR: installed system entered emergency mode", file=sys.stderr)
             sys.exit(1)
-        if state in ("gdm", "sddm", "gnome-initial-setup", "login"):
+        if state in ("gdm", "sddm", "gnome-initial-setup", "login", "initial-setup-proof"):
             print(f"[luks-unlock] Boot marker {state!r}; requiring a stable GUI...", flush=True)
             run_wait_live(monitor_sock, screenshot_path)
             print("[luks-unlock] Installed system booted successfully", flush=True)

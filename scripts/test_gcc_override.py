@@ -57,6 +57,12 @@ class GccOverrideTests(unittest.TestCase):
         for key in ("provider", "voice", "rate", "pitch", "shortcuts-enabled", "read-notifications"):
             self.assertRegex(text, re.compile(rf'^\+.*"{key}"', re.M))
 
+    def test_the_speech_page_turns_on_tunas_dictation_key(self) -> None:
+        text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))
+        self.assertIn('#define TUNA_DICTATION_SCHEMA "org.tuna.dictation"', text)
+        self.assertIn('#define TUNA_DICTATE_KEY "dictate"', text)
+        self.assertRegex(text, re.compile(r'^\+ +g_settings_bind \(self->tuna_dictation_settings, "enabled", self->dictation_row', re.M))
+
     def test_online_accounts_names_providers_it_has_no_strings_for(self) -> None:
         # The Matrix provider showed as "Other" (tuna-desktop#1546).
         text = "".join(p.read_text() for p in sorted(PATCHES.glob("*.patch")))

@@ -1,0 +1,74 @@
+#!/bin/sh
+# Trigger a retry of flatpak-preinstall.service when network connectivity arrives
+# without requiring a reboot (tuna-os/ohio#458).
+set -eu
+
+iface="${1:-}"
+action="${2:-${NM_DISPATCHER_ACTION:-}}"
+connectivity="${CONNECTIVITY_STATE:-}"
+unit="${OHIO_FLATPAK_PREINSTALL_UNIT:-flatpak-preinstall.service}"
+systemctl_bin="${OHIO_SYSTEMCTL_BIN:-systemctl}"
+
+case "$action" in
+    up)
+        [ "$iface" != "lo" ] || exit 0
+        case "$connectivity" in
+            NONE|PORTAL) exit 0 ;;
+        esac
+        ;;
+    connectivity-change)
+        case "$connectivity" in
+            FULL|LIMITED) ;;
+            *) exit 0 ;;
+        esac
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+props=$("$systemctl_bin" show "$unit" --property=LoadState,ActiveState,SubState,Result,ExecMainStartTimestampMonotonic 2>/dev/null || true)
+
+load_state=""
+active_state=""
+sub_state=""
+result=""
+exec_start_ts=""
+
+while IFS='=' read -r key val; do
+    case "$key" in
+        LoadState) load_state="$val" ;;
+        ActiveState) active_state="$val" ;;
+        SubState) sub_state="$val" ;;
+        Result) result="$val" ;;
+        ExecMainStartTimestampMonotonic) exec_start_ts="$val" ;;
+    esac
+done <<EOF
+$props
+EOF
+
+[ "$load_state" = "loaded" ] || exit 0
+
+case "$active_state" in
+    active)
+        exit 0
+        ;;
+    activating|reloading|deactivating)
+        if [ "$sub_state" = "auto-restart" ]; then
+            "$systemctl_bin" reset-failed "$unit" 2>/dev/null || true
+            exec "$systemctl_bin" restart --no-block "$unit"
+        fi
+        exit 0
+        ;;
+    failed)
+        "$systemctl_bin" reset-failed "$unit" 2>/dev/null || true
+        exec "$systemctl_bin" start --no-block "$unit"
+        ;;
+    inactive)
+        if [ "$result" = "success" ] && [ -n "$exec_start_ts" ] && [ "$exec_start_ts" != "0" ]; then
+            exit 0
+        fi
+        "$systemctl_bin" reset-failed "$unit" 2>/dev/null || true
+        exec "$systemctl_bin" start --no-block "$unit"
+        ;;
+esac

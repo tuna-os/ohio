@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import itertools
+import os
 import pathlib
 import tempfile
 import unittest
@@ -24,9 +25,6 @@ SETUP = "[  OK  ] Started gnome-initial-setup.service - GNOME Initial Setup.\n"
 GDM = "[  OK  ] Started gdm.service - GNOME Display Manager.\n"
 SDDM = "[  OK  ] Started sddm.service - Simple Desktop Display Manager.\n"
 LOGIN = "\nohio login: \n"
-# Printed by scripts/initial-setup-proof-prepare.sh's unit once the process runs.
-PROOF_OK = "OHIO_INITIAL_SETUP_OK\n"
-PROOF_FAIL = "OHIO_INITIAL_SETUP_FAIL\n"
 PLYMOUTH = "Please enter passphrase for disk QEMU_HARDDISK (luks-root)::\n"
 
 # Two-step centres the watermark and puts it 96% of the way down.
@@ -96,19 +94,6 @@ class CheckSerial(TempFiles):
             with self.subTest(text=text):
                 self.assertEqual(self.check(text), state)
 
-    def test_initial_setup_proof_marker(self):
-        # A no-user boot logs "Starting gdm.service" but no "Started" line
-        # (run 52367821246); the proof unit's marker is the only signal.
-        starting = ("         Starting gdm.service - GNOME Display Manager...\n"
-                    "         Starting plymouth-quit-wait.servic\u2026d until boot process finishes up...\n")
-        self.assertEqual(self.check(starting), "")
-        self.assertEqual(self.check(starting + PROOF_OK), "gnome-initial-setup")
-        self.assertEqual(self.check(starting + PROOF_OK + "\r\n"), "gnome-initial-setup")
-        # The failure marker, or the name inside other text, proves nothing.
-        self.assertEqual(self.check(starting + PROOF_FAIL), "")
-        self.assertEqual(self.check("echo OHIO_INITIAL_SETUP_OK > /dev/ttyS0\n"), "")
-        self.assertEqual(self.check(EMERGENCY + PROOF_OK), "emergency")
-
     def test_emergency_wins_wherever_it_appears(self):
         for other in (SETUP, GDM, SDDM, LOGIN, PLYMOUTH):
             with self.subTest(other=other):
@@ -139,6 +124,19 @@ class CheckSerial(TempFiles):
 
     def test_missing_log(self):
         self.assertEqual(luks.qemu_check_serial(self.missing), "")
+
+    def test_initial_setup_proof_markers_are_boot_markers(self):
+        # A real proof boot: GDM's "Started" line never reaches the serial log.
+        starting = "         Starting gdm.service - GNOME Display Manager...\n"
+        for marker in ("OHIO_INITIAL_SETUP_OK", "OHIO_INITIAL_SETUP_FAIL"):
+            with self.subTest(marker=marker):
+                state = self.check(f"{starting}{marker}\r\n")
+                self.assertEqual(state, "initial-setup-proof")
+                with mock.patch.object(luks, "run_wait_live") as wait_live, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    luks.run_wait_boot(self.missing, self.missing, self.write("serial.log", marker))
+                wait_live.assert_called_once()
+        self.assertEqual(self.check(EMERGENCY + "OHIO_INITIAL_SETUP_OK\n"), "emergency")
 
     def test_invalid_utf8(self):
         self.assertEqual(self.check(b"\xff\xfe garbage\n" + GDM.encode()), "gdm")
@@ -262,6 +260,12 @@ class SplashCheck(TempFiles):
                 self.assertNotIn("OHIO_PLYMOUTH_SPLASH_OK", out)
                 self.assertIn("no `splash`", err)
 
+    def test_any_reference_in_the_list_will_do(self):
+        screen = self.write("screen.ppm", ppm(SCREEN_W, SCREEN_H, screen_pixels(MARK_X, MARK_Y)))
+        mark = self.write("mark.ppm", ppm(MARK_W, MARK_H, mark_pixels()))
+        self.assertTrue(luks.any_watermark_shown(screen, os.pathsep.join([self.missing, mark])))
+        self.assertFalse(luks.any_watermark_shown(screen, self.missing))
+
     def test_watermark_missing(self):
         code, out, err = self.run_check("quiet splash", top=10)
         self.assertEqual(code, 1)
@@ -272,6 +276,50 @@ class SplashCheck(TempFiles):
         code, out, _ = self.run_check("quiet", top=10)
         self.assertEqual(code, 1)
         self.assertIn("failures=2", out)
+
+
+class PromptWait(TempFiles):
+    """A person may be slow: the prompt must still be there afterwards (#491)."""
+
+    def answer(self, env, serial_after_wait=PLYMOUTH):
+        """Run qemu mode up to the passphrase. Return (exit code, events)."""
+        serial = self.write("serial.log", PLYMOUTH)
+        events, clock = [], [0.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] > 90:
+                pathlib.Path(serial).write_text(serial_after_wait)
+
+        code = 0
+        with mock.patch.dict(luks.os.environ, env, clear=True), \
+                mock.patch.object(luks.time, "time", lambda: clock[0]), \
+                mock.patch.object(luks.time, "sleep", sleep), \
+                mock.patch.object(luks, "qemu_screendump", return_value=(0.0, "0" * 32)), \
+                mock.patch.object(luks, "qemu_send_passphrase",
+                                  side_effect=lambda *a: events.append(("send", clock[0]))), \
+                mock.patch.object(luks, "run_wait_boot"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                luks.run_qemu(self.missing, "secret", serial)
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, events
+
+    def test_no_wait_by_default(self):
+        code, events = self.answer({})
+        self.assertEqual(code, 0)
+        self.assertEqual(events, [("send", luks.PLYMOUTH_WAIT)])
+
+    def test_passphrase_is_sent_after_the_wait(self):
+        code, events = self.answer({"LUKS_PROMPT_WAIT": "120"})
+        self.assertEqual(code, 0)
+        self.assertEqual(events, [("send", luks.PLYMOUTH_WAIT + 120)])
+
+    def test_emergency_mode_during_the_wait_fails_without_typing(self):
+        code, events = self.answer({"LUKS_PROMPT_WAIT": "120"}, PLYMOUTH + EMERGENCY)
+        self.assertEqual((code, events), (2, []))
 
 
 class Main(unittest.TestCase):

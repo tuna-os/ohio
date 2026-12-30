@@ -17,7 +17,7 @@
 #     authenticates (scripts/pam-auth-check.py runs that stack);
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
-#   - the experimental Runa session is installed beside the default one;
+#   - the default session runs Runa, and the GTK fallback session is installed;
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
 #   - Tuna's built-in Blur my Shell is on and blurs behind the bar
@@ -33,7 +33,9 @@
 #     hook and unit instead. That proves the move and the single greeting
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
-#   - gvfs ships the OneDrive backend (.mount file and its daemon).
+#   - gvfs ships the OneDrive backend (.mount file and its daemon);
+#   - automatic updates run from tuna-update's timers, and uupd's is off.
+# Known issues (KNOWN lines) are reported without failing.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
@@ -110,6 +112,27 @@ fi
 state=$(systemctl --user is-active localsearch-3.service)
 if [ "$state" = active ]; then ok "localsearch-3.service is active"; else fail "localsearch-3.service is $state"; fi
 
+echo "Default session"
+# The proof logs in to the default session, "Tuna Desktop" (tuna.desktop),
+# which runs Runa; the GTK shell is tuna-gtk.desktop (elements/tuna/runa.bst).
+# The checks below read that shell's lines in the journal.
+shell=runa-tuna
+if grep -qx 'Exec=env TUNA_SHELL_BIN=runa-tuna tuna-session' /usr/share/wayland-sessions/tuna.desktop &&
+   [ -f /usr/share/wayland-sessions/tuna-gtk.desktop ]; then
+    ok "the default session runs Runa, with the GTK fallback beside it"
+    # Runa hands over to the GTK shell where it can't draw: that is a failure here.
+    if pgrep -x runa-tuna >/dev/null; then
+        ok "runa-tuna is the running shell"
+    else
+        fail "runa-tuna is not running: $(journal | grep 'runa-tuna: ' | tail -3 | tr '\n' ' ')"
+    fi
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates Runa as the default session"
+    shell=tuna-shell-gtk
+else
+    fail "tuna.desktop does not run Runa, or tuna-gtk.desktop is missing"
+fi
+
 echo "GeoClue"
 # Like gnome-shell, Tuna's shell registers its agent when GeoClue's bus name
 # appears, and GeoClue is D-Bus-activated by its first client (time zone,
@@ -124,7 +147,7 @@ else
 fi
 agent=""
 for _ in $(seq 1 12); do
-    agent=$(journal | grep 'tuna-shell-gtk: location agent \(not \)\?registered' | tail -1)
+    agent=$(journal | grep "$shell: location agent \(not \)\?registered" | tail -1)
     [ -n "$agent" ] && break
     sleep 5
 done
@@ -395,17 +418,6 @@ for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwait
     if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
 done
 
-echo "Runa session"
-# An extra session to pick at login (elements/tuna/runa.bst). The proof's own
-# session is the default one, so this checks only that Runa is installed.
-if [ -x /usr/bin/runa-tuna ] && [ -f /usr/share/wayland-sessions/runa.desktop ]; then
-    ok "the Runa session is installed"
-elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
-    echo "  skipped: the installed payload predates Runa"
-else
-    fail "the Runa session is not installed"
-fi
-
 echo "Tuna dock"
 # Ohio ships Tuna's built-in Dash to Dock on (files/dconf/09-tuna-dock), as
 # Dakota ships the extension: a fresh account's session shows it.
@@ -424,7 +436,7 @@ else
     # The shell logs each time the dock shows or hides.
     shown=""
     for _ in $(seq 1 30); do
-        shown=$(journal --grep 'tuna-shell-gtk: dock shown' | tail -1 || true)
+        shown=$(journal --grep "$shell: dock shown" | tail -1 || true)
         [ -n "$shown" ] && break
         sleep 2
     done
@@ -446,14 +458,14 @@ else
     if [ "$got" = true ]; then ok "org.tuna.shell.blur enabled = true from the distro database"; else fail "org.tuna.shell.blur enabled = $got"; fi
     blurred=""
     for _ in $(seq 1 30); do
-        blurred=$(journal --grep 'tuna-shell-gtk: shell blur: panel true' | tail -1 || true)
+        blurred=$(journal --grep "$shell: shell blur: panel true" | tail -1 || true)
         [ -n "$blurred" ] && break
         sleep 2
     done
     if [ -n "$blurred" ]; then
         ok "the session blurs behind the bar ($blurred)"
     else
-        fail "the session never blurred the bar: $(journal --grep 'tuna-shell-gtk: shell blur' | tail -2 | tr '\n' ' ')"
+        fail "the session never blurred the bar: $(journal --grep "$shell: shell blur" | tail -2 | tr '\n' ' ')"
     fi
 fi
 
@@ -580,6 +592,67 @@ if [ -x /usr/bin/tuna-identityd ]; then
     esac
 else
     echo "  skipped: tuna-identityd is not installed"
+fi
+
+echo "Automatic updates"
+# elements/tuna/updates.bst, in place of uupd.
+if [ -f /usr/lib/systemd/system/tuna-update.timer ]; then
+    state="$(systemctl is-enabled tuna-update.timer 2>/dev/null)/$(systemctl is-active tuna-update.timer 2>/dev/null)"
+    if [ "$state" = enabled/active ]; then ok "tuna-update.timer is enabled and waiting"; else fail "tuna-update.timer is $state"; fi
+    if systemctl --user is-active --quiet tuna-update-flatpak.timer; then
+        ok "the user's Flatpak update timer is waiting"
+    else
+        fail "tuna-update-flatpak.timer is not active in the user session"
+    fi
+    for unit in uupd.timer bootc-fetch-apply-updates.timer; do
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then fail "$unit is still enabled"; else ok "$unit is not enabled"; fi
+    done
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates tuna-update"
+else
+    fail "tuna-update.timer is not installed"
+fi
+
+# Bugs found on real hardware whose fix is not in the image yet. They are
+# reported, not failed; once one passes, turn it into ok/fail.
+echo "Known issues"
+known() { echo "  KNOWN: $*"; }
+fixed() { echo "  FIXED: $* (make this a failing check)"; }
+# composefs has no /run/ostree-booted, so the shell has to read the status
+# tuna-update publishes (tuna-os/tuna-desktop#3713).
+if grep -qa 'tuna-update/bootc-status\.json' /usr/bin/runa-tuna 2>/dev/null; then
+    fixed "the update indicator reads the published image status"
+else
+    known "the update indicator never shows a system image update on composefs"
+fi
+# Read Aloud's voice is set on GNOME Settings' Speech page only, which the
+# default session does not show.
+if grep -qa 'org\.tuna\.speech' /usr/bin/tuna-settings 2>/dev/null; then
+    fixed "Tuna Settings has the Read Aloud settings"
+else
+    known "Tuna Settings has no Read Aloud voice settings"
+fi
+# A low-urgency notification has no banner, so a transient one is kept nowhere
+# (tuna-os/tuna-desktop#3707).
+marker="ohio-proof-transient-$$"
+if command -v notify-send >/dev/null && notify-send -e -u low "$marker" 2>/dev/null; then
+    sleep 3
+    if grep -qs "$marker" "$HOME/.local/state/tuna-shell/notifications.json"; then
+        known "a transient notification is kept in history"
+    else
+        fixed "a transient notification is not kept"
+    fi
+else
+    echo "  skipped: could not send a notification"
+fi
+# After every check that reads the shell, because an unfixed runa-tuna starts a
+# second shell here, and the running one is restarted about a minute later.
+if [ "$shell" = runa-tuna ]; then
+    version=$(timeout 10 runa-tuna --version 2>/dev/null)
+    case "$version" in
+        "runa-tuna "[0-9]*) fixed "runa-tuna --version prints a version" ;;
+        *) known "runa-tuna --version starts a second shell" ;;
+    esac
 fi
 
 echo "System targets"

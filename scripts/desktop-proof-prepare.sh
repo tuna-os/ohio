@@ -20,7 +20,8 @@ trap 'umount "$ROOT" 2>/dev/null || true; rmdir "$ROOT"' EXIT
 mount "$PART" "$ROOT"
 
 shopt -s nullglob
-etcs=("$ROOT"/state/deploy/*/etc)
+# The installer GUI puts a btrfs root in the @ subvolume.
+etcs=("$ROOT"/state/deploy/*/etc "$ROOT"/@/state/deploy/*/etc)
 (( ${#etcs[@]} )) || { echo "no composefs deployment /etc under $PART" >&2; ls -la "$ROOT" "$ROOT/state" >&2 || true; exit 1; }
 
 for etc in "${etcs[@]}"; do
@@ -36,9 +37,11 @@ for etc in "${etcs[@]}"; do
     ln -sf /usr/lib/systemd/system/sshd.service "$etc/systemd/system/multi-user.target.wants/sshd.service"
     printf 'PasswordAuthentication yes\n' > "$etc/ssh/sshd_config.d/90-ohio-e2e.conf"
     # scripts/system-proof.sh reads the system journal and runs PAM as root.
+    # The last matching rule wins, and the installer GUI's user is in wheel, so
+    # this file has to sort after the image's wheel rule.
     mkdir -p "$etc/sudoers.d"
-    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER_NAME" > "$etc/sudoers.d/90-ohio-e2e"
-    chmod 0440 "$etc/sudoers.d/90-ohio-e2e"
+    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER_NAME" > "$etc/sudoers.d/zz-ohio-e2e"
+    chmod 0440 "$etc/sudoers.d/zz-ohio-e2e"
     # The image's dconf profile reads the distro database
     # (elements/bluefin/common.bst). Mark Tuna's welcome dialog as shown.
     mkdir -p "$etc/dconf/db/distro.d"

@@ -1,0 +1,244 @@
+#!/usr/bin/python3 -I
+"""Run `flatpak preinstall -y` and fail honestly when offline leaves refs missing.
+
+Upstream `flatpak preinstall` skips refs it cannot resolve from an unavailable
+remote and exits 0 with "Nothing to do." (tuna-os/ohio#458). On an offline
+first boot that causes `flatpak-preinstall.service` (and the live installer's
+transient preinstall unit) to record success while Firefox, Bazaar, Blueshell,
+and other declared apps remain uninstalled, preventing failure reporting and
+connectivity-triggered retries.
+
+Where the bug is: `flatpak_transaction_add_sync_preinstalled()` in
+flatpak/flatpak `common/flatpak-transaction.c` (read on main in
+1.18.6) logs a warning and `continue`s when a remote's state cannot be loaded.
+The resulting empty transaction succeeds.
+Related: flatpak/flatpak#6880 (reference unit that relies on
+`Restart=on-failure`) and #6981 (`--no-network` mode for preinstall).
+Upstream report: https://github.com/flatpak/flatpak/issues/7067
+
+Remove this wrapper, the drop-in's `ExecStart=` override and the live
+installer's wrapper lookup when `flatpak preinstall -y` exits non-zero while
+a declared ref that a configured remote publishes was not installed.
+
+User removals: Flatpak records every ref it preinstalled in the system repo
+config key `xa.preinstalled` (`[core]` section of
+`/var/lib/flatpak/repo/config`, written by `flatpak_dir_deploy()` and
+`flatpak_dir_uninitialized_mark_preinstalled()` in `common/flatpak-dir.c`) and
+never reinstalls a listed ref, so uninstalling it is the opt-out described in
+flatpak-preinstall(1). A declared ref that is neither installed nor listed
+there was not handled yet, and a published one must make this wrapper fail.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent)):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_flatpak_preinstall import (  # noqa: E402
+    DEFAULT_ETC_PREINSTALL_DIR,
+    DEFAULT_REPO_CONFIG,
+    DEFAULT_STATE_FILE,
+    DEFAULT_USR_PREINSTALL_DIR,
+    FlatpakCommandError,
+    load_declared_refs,
+    load_preinstalled_refs,
+    matches_ref_set,
+    parse_app_branch_lines,  # noqa: F401
+    parse_remote_names,
+    query_refs,
+    run_flatpak,
+    write_json_atomic,
+)
+
+
+def load_state(state_file: Path) -> tuple[set[str], set[str]]:
+    if not state_file.is_file():
+        return set(), set()
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set(), set()
+    if not isinstance(data, dict):
+        return set(), set()
+    completed = {str(x) for x in data.get("completed", [])}
+    unpublished = {str(x) for x in data.get("unpublished", [])}
+    return completed, unpublished
+
+
+def save_state(state_file: Path, completed: set[str], unpublished: set[str]) -> None:
+    # Root-only state (/var/lib/ohio): nothing unprivileged reads it.
+    write_json_atomic(
+        state_file,
+        {
+            "completed": sorted(completed),
+            "unpublished": sorted(unpublished),
+        },
+        ".flatpak-preinstall-state.",
+        "ohio-flatpak-preinstall",
+    )
+
+
+def main() -> int:
+    flatpak_bin = os.environ.get("OHIO_FLATPAK_BIN") or shutil.which("flatpak") or "/usr/bin/flatpak"
+    usr_dir = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_USR_DIR", str(DEFAULT_USR_PREINSTALL_DIR)))
+    etc_dir = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_ETC_DIR", str(DEFAULT_ETC_PREINSTALL_DIR)))
+    state_file = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_STATE", str(DEFAULT_STATE_FILE)))
+    repo_config = Path(os.environ.get("OHIO_FLATPAK_REPO_CONFIG", str(DEFAULT_REPO_CONFIG)))
+
+    child_env = dict(os.environ)
+    child_env.setdefault("LC_ALL", "C.UTF-8")
+    child_env["FLATPAK_FANCY_OUTPUT"] = "0"
+
+    declared = load_declared_refs(usr_dir, etc_dir)
+    need_apps = any(not e.is_runtime for e in declared)
+    need_runtimes = any(e.is_runtime for e in declared)
+
+    try:
+        preinstall_proc = run_flatpak(flatpak_bin, ["preinstall", "-y"], child_env, capture=False)
+    except OSError as exc:
+        print(f"ohio-flatpak-preinstall: error running {flatpak_bin}: {exc}", file=sys.stderr)
+        return 1
+    if preinstall_proc.returncode != 0:
+        return preinstall_proc.returncode
+
+    if not declared:
+        return 0
+
+    try:
+        installed_refs = query_refs(flatpak_bin, child_env, "list", need_apps, need_runtimes)
+    except OSError as exc:
+        print(f"ohio-flatpak-preinstall: error listing installed flatpaks: {exc}", file=sys.stderr)
+        return 1
+    except FlatpakCommandError as exc:
+        print(f"ohio-flatpak-preinstall: flatpak list failed: {exc}", file=sys.stderr)
+        return exc.returncode
+    except ValueError as exc:
+        print(f"ohio-flatpak-preinstall: invalid flatpak list output: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        preinstalled_refs = load_preinstalled_refs(repo_config)
+    except ValueError as exc:
+        print(f"ohio-flatpak-preinstall: invalid flatpak repo config: {exc}", file=sys.stderr)
+        return 1
+
+    prev_completed, prev_unpublished = load_state(state_file)
+    declared_keys = {e.key for e in declared}
+
+    now_installed_keys = {entry.key for entry in declared if matches_ref_set(entry, installed_refs)}
+    # Refs Flatpak already preinstalled once and the user later removed are
+    # under the user's control and stay completed.
+    handled_keys = {entry.key for entry in declared if matches_ref_set(entry, preinstalled_refs)}
+    completed = (prev_completed & declared_keys) | now_installed_keys | handled_keys
+    unpublished = (prev_unpublished & declared_keys) - completed
+
+    pending_missing = [
+        entry
+        for entry in declared
+        if entry.key not in completed and entry.key not in unpublished
+    ]
+
+    if not pending_missing:
+        save_state(state_file, completed, unpublished)
+        return 0
+
+    try:
+        remotes_proc = run_flatpak(flatpak_bin, ["remotes", "--system", "--columns=name"], child_env)
+    except OSError as exc:
+        print(f"ohio-flatpak-preinstall: error listing flatpak remotes: {exc}", file=sys.stderr)
+        return 1
+    if remotes_proc.returncode != 0:
+        missing_names = ", ".join(entry.ref_id for entry in pending_missing)
+        detail = (remotes_proc.stderr or remotes_proc.stdout or "").strip()
+        print(
+            f"ohio-flatpak-preinstall: preinstall exited 0 while declared refs remain uninstalled "
+            f"({missing_names}) and listing remotes failed: {detail}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        remotes = parse_remote_names(remotes_proc.stdout)
+    except ValueError as exc:
+        print(f"ohio-flatpak-preinstall: invalid flatpak remotes output: {exc}", file=sys.stderr)
+        return 1
+    if not remotes:
+        missing_names = ", ".join(entry.ref_id for entry in pending_missing)
+        print(
+            f"ohio-flatpak-preinstall: preinstall exited 0 while declared refs remain uninstalled "
+            f"({missing_names}) and no configured remotes were found",
+            file=sys.stderr,
+        )
+        return 1
+
+    pending_apps = any(not e.is_runtime for e in pending_missing)
+    pending_runtimes = any(e.is_runtime for e in pending_missing)
+    published_refs: set[tuple[bool, str, str]] = set()
+    unreachable_remotes: list[tuple[str, str]] = []
+    for remote in remotes:
+        try:
+            published_refs.update(
+                query_refs(
+                    flatpak_bin,
+                    child_env,
+                    "remote-ls",
+                    pending_apps,
+                    pending_runtimes,
+                    extra_args=[remote],
+                )
+            )
+        except ValueError as exc:
+            print(
+                f"ohio-flatpak-preinstall: invalid flatpak remote-ls output for '{remote}': {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        except (OSError, FlatpakCommandError) as exc:
+            unreachable_remotes.append((remote, str(exc)))
+
+    still_available = [entry for entry in pending_missing if matches_ref_set(entry, published_refs)]
+    unresolved = [entry for entry in pending_missing if not matches_ref_set(entry, published_refs)]
+
+    if still_available:
+        # Published on a reachable remote, not installed, and Flatpak never
+        # recorded it as preinstalled: this run (or an earlier unfinished one)
+        # did not install it. Fail so systemd and the dispatcher retry.
+        missing_names = ", ".join(entry.ref_id for entry in still_available)
+        print(
+            f"ohio-flatpak-preinstall: declared refs available on configured remotes were not "
+            f"installed: {missing_names}",
+            file=sys.stderr,
+        )
+        return 1
+
+    if unresolved and unreachable_remotes:
+        missing_names = ", ".join(entry.ref_id for entry in unresolved)
+        remote_details = "; ".join(f"{name}: {err}" for name, err in unreachable_remotes)
+        print(
+            f"ohio-flatpak-preinstall: declared refs remain uninstalled ({missing_names}) "
+            f"while remote(s) were unreachable ({remote_details})",
+            file=sys.stderr,
+        )
+        return 1
+
+    if unresolved:
+        # No remote was unreachable and none of `unresolved` are published yet
+        # (e.g. an app declared ahead of FlatPark listing).
+        unpublished.update(entry.key for entry in unresolved)
+        print(
+            "ohio-flatpak-preinstall: unpublished preinstall ref(s) skipped: "
+            + ", ".join(entry.ref_id for entry in unresolved),
+            file=sys.stderr,
+        )
+
+    save_state(state_file, completed, unpublished)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,8 +1,10 @@
 # Runa Tuna (tuna-desktop's runa/): Tuna Desktop with its shell and settings
-# drawn by Rune instead of GTK. Experimental and opt-in: it adds
-# "Runa Tuna (experimental)" to the login screen's sessions and Tuna Settings
-# to that session. Tuna Desktop's own session stays the default, and nothing
-# in it changes. Compositor, session and services are tuna/tuna-desktop.bst's.
+# drawn by Rune instead of GTK. Its session file is the default one, "Tuna
+# Desktop" (wayland-sessions/tuna.desktop, so accounts and GDM's
+# FallbackSession that name `tuna` land on Runa), and it brings Tuna Settings.
+# The GTK shell stays selectable as "Tuna Desktop (GTK fallback)", installed by
+# tuna/tuna-desktop.bst. Compositor, session and services are that element's
+# too.
 #
 # Without a working Vulkan driver, or after three failed starts, runa-tuna
 # starts tuna-shell-gtk in its place.
@@ -20,11 +22,11 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
-  ref: fa3219f3ff1e52885ddefac0dc686e01a40bb816
+  ref: 6c95d1b7bd43b22e3888b0eb014197c488c5c153
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   directory: runa/.deps/rune-adwaita
-  ref: 015cc36d5ed11d16c336702ed4af4ae822161cf6
+  ref: 9238e4bee77e56d57ba2fa52eaf2b8c235010a38
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: runa/.deps/rune
@@ -1338,9 +1340,9 @@ config:
     for bin in runa-tuna tuna-settings; do
       install -Dm0755 "runa/target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
-  - install -Dm0644 runa/data/runa.desktop "%{install-root}%{datadir}/wayland-sessions/runa.desktop"
+  - install -Dm0644 runa/data/tuna.desktop "%{install-root}%{datadir}/wayland-sessions/tuna.desktop"
   - |
-    # Only in Runa's session; the default one keeps GNOME Settings alone.
+    # Only in Runa's session; the GTK fallback keeps GNOME Settings alone.
     settings=runa/.deps/rune-adwaita/apps/tuna-settings
     install -Dm0644 $settings/data/org.tunaos.Settings.desktop \
       "%{install-root}%{datadir}/applications/org.tunaos.Settings.desktop"

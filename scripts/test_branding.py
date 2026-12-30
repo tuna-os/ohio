@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,8 +151,7 @@ class BrandingSourceTests(unittest.TestCase):
         kargs = element("tuna/splash-kargs.bst")
         self.assertIn('kargs = ["splash"]', kargs)
         self.assertNotIn('"quiet"', kargs)
-        # bgrt draws the firmware logo with Ohio's boot logo as its
-        # watermark. The theme element replaces GNOME OS's Plymouth theme in
+        # Ohio draws its own theme with two-step. The theme element replaces GNOME OS's Plymouth theme in
         # the junction, so the initramfs, which includes that element,
         # carries it.
         defaults = (GENERATED / "rootfs/usr/share/plymouth/plymouthd.defaults").read_text()
@@ -164,6 +164,31 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertEqual((ROOT / "files/plymouth/ohio-boot-logo.png").read_bytes(),
                          (BRANDING / "ohio-boot-logo.png").read_bytes())
 
+    def test_boot_theme_can_ask_for_the_passphrase(self):
+        name = branding_env()["SIBLING_PLYMOUTH"]
+        theme_dir = ROOT / "files/plymouth" / name
+        config = (theme_dir / f"{name}.plymouth").read_text()
+        self.assertIn("ModuleName=script\n", config)
+        self.assertIn(f"ImageDir=/usr/share/plymouth/themes/{name}\n", config)
+        script = (theme_dir / f"{name}.script").read_text()
+        for hook in ("SetDisplayPasswordFunction", "SetDisplayQuestionFunction",
+                     "SetDisplayNormalFunction", "SetDisplayMessageFunction"):
+            self.assertIn(f"Plymouth.{hook}(", script)
+        images = re.findall(r'Image\("([a-z0-9-]+\.png)"\)', script)
+        self.assertIn("entry.png", images)
+        for image in images:
+            self.assertTrue((theme_dir / image).is_file(), image)
+        self.assertIn(f"themes/{name}\" {name}/*", element("bluefin/plymouth-bluefin-theme.bst"))
+        # A keyboard that went away with a screen must not be asked for Caps Lock.
+        self.assertEqual(script.count("GetCapslockState"), 1)
+        self.assertIn("!global.screens_changed)\n      global.capslock.sprite.SetOpacity(Plymouth.GetCapslockState());",
+                      script)
+        # gnome-build-meta's initramfs copies bgrt and two-step only; without
+        # this patch the passphrase prompt would be text.
+        patch = (ROOT / "patches/gnome-build-meta/0111-initramfs-selected-plymouth-theme.patch").read_text()
+        self.assertIn('+            install_files "/usr/share/plymouth/themes/${theme}"/*', patch)
+        self.assertIn('install_file "/usr/lib/${multiarch}/plymouth/${plugin}.so"', patch)
+
     def test_bluetooth_ertm_karg_overrides_retained_legacy_value(self):
         # bluetooth.disable_ertm=0 (the kernel default) so a retained legacy
         # =1 from an earlier deployment cannot make bluetoothd fail its
@@ -173,6 +198,40 @@ class BrandingSourceTests(unittest.TestCase):
         self.assertIn('kargs = ["bluetooth.disable_ertm=0"]', kargs)
         self.assertIn("/usr/lib/bootc/kargs.d/31-bluetooth.toml", kargs)
         self.assertNotIn('kargs = ["bluetooth.disable_ertm=1"]', kargs)
+
+    def test_boot_waits_at_the_passphrase_prompt(self):
+        # The 90 s default device timeout drops an encrypted boot to emergency
+        # mode while the passphrase is still being typed (tuna-os/ohio#491).
+        # Not rootflags=: fisherman replaces those in the installed entries.
+        self.assertIn("  - tuna/unlock-wait-kargs.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
+        kargs = element("tuna/unlock-wait-kargs.bst")
+        self.assertIn('kargs = ["systemd.default_device_timeout_sec=infinity"]', kargs)
+        # systemd has no rd. variant of this option and ignores the prefixed name.
+        self.assertNotIn("rd.systemd.default_device_timeout_sec", kargs)
+        self.assertIn("/usr/lib/bootc/kargs.d/30-unlock-wait.toml", kargs)
+
+    def test_setup_welcome_and_greeter_show_ohios_mark(self):
+        # Initial Setup and the Tuna Desktop welcome look LOGO up in the icon
+        # theme, which wins over pixmaps; tunaOS renders its fish there (#489).
+        # Run the element's own install commands and compare what they leave.
+        env = branding_env()
+        block = element("tuna/branding.bst").split("  install-commands:\n")[1]
+        script = "set -e\n" + "".join(
+            line[4:] + "\n" for line in block.splitlines() if line.startswith("    "))
+        with tempfile.TemporaryDirectory() as tmp:
+            work, root = Path(tmp) / "work", Path(tmp) / "root"
+            shutil.copytree(BRANDING, work)
+            shutil.copytree(GENERATED / "rootfs", work / "generated", symlinks=True)
+            (work / "albacore.jpg").touch()
+            for key, value in (("install-root", str(root)), ("datadir", "/usr/share"),
+                               ("sysconfdir", "/etc")):
+                script = script.replace("%{" + key + "}", value)
+            subprocess.run(["bash", "-c", script], cwd=work, check=True)
+            logo, mark = env["TUNAOS_PROJECT_ID"], (BRANDING / "ohio.svg").read_bytes()
+            for path in (f"icons/hicolor/scalable/apps/{logo}.svg", f"pixmaps/{logo}.svg"):
+                self.assertEqual((root / "usr/share" / path).read_bytes(), mark, path)
+        # The greeter's wordmark is the lettermark with the same mark.
+        self.assertIn("ohio-gdm-wordmark.svg'", element("bluefin/common.bst"))
 
     def test_os_release_names_no_other_project(self):
         text = (ROOT / "include/os-release.yml").read_text()
@@ -261,6 +320,43 @@ class RuntimeCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if "TUNAOS_BRANDING_OK" in verdict else 1,
                          result.stdout + result.stderr)
         return verdict
+
+    def test_iso_gate_prints_every_failing_check_in_full(self):
+        # tuna-os/ohio#495. The unit writes to journal+console, so every line
+        # on the serial console carries a prefix.
+        self.write("proc/sys/kernel/hostname", "localhost\n")
+        self.entry("boot/efi", "new", "Bluefin " + "x" * 300, self.BOOTED)
+        self.stub("fastfetch", "nothing % useful")
+        report = subprocess.run(
+            ["bash", str(self.root / "usr/libexec/tunaos/verify-sibling-branding")],
+            check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={**os.environ, "SIBLING_BRANDING_ROOT": str(self.root),
+                 "PATH": f"{self.bin}:{os.environ['PATH']}"}).stdout.splitlines()
+        console = [f"[   42.{n:06}] verify-sibling-branding[812]: {line}"
+                   for n, line in enumerate(report)]
+        # Later boot messages and passing lines must not push a failure out.
+        console += [f"[   43.000000] x[1]:   ok: [filler] {n}" for n in range(40)]
+        serial = self.write("serial.log", "".join(f"{line}\r\n" for line in console))
+
+        workflow = (ROOT / ".github/workflows/build-iso.yml").read_text()
+        section = workflow[workflow.index("          # The booted system must show the brand"):]
+        section = textwrap.dedent(section[:section.index("\n      - name:")])
+        self.stub("sudo", "")
+        (self.bin / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+        result = subprocess.run(
+            ["bash", "-e", "-c", section.replace("/tmp/serial.log", str(serial))],
+            check=False, capture_output=True, text=True, timeout=60,
+            env={**os.environ, "GITHUB_EVENT_NAME": "workflow_call",
+                 "PATH": f"{self.bin}:{os.environ['PATH']}"})
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        failures = [line.strip() for line in report if line.strip().startswith("FAIL: [")]
+        self.assertEqual(len(failures), 3, report)
+        annotation = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+        self.assertEqual(len(annotation), 1, result.stdout)
+        for failure in [report[-1], *failures]:
+            self.assertIn(failure, result.stdout.replace("\r", ""))
+            self.assertIn(failure.replace("%", "%25"), annotation[0])
 
     def assert_failed(self, checks: str) -> None:
         self.assertRegex(self.verdict(), rf"^TUNAOS_BRANDING_FAIL .* failed={re.escape(checks)}$")

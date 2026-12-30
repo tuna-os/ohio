@@ -33,11 +33,14 @@ the same file boots as a USB stick and as an optical disc.
    detected GPU hardware, and the live user, automatic login and installer files
    are scheduled for removal at the next boot.
 4. **Flatpaks.** The ISO carries no Flatpaks. Once the system is on the disk
-   the installer runs `flatpak preinstall` as the transient unit
+   the installer runs `/usr/libexec/ohio-flatpak-preinstall` (falling back to
+   `flatpak preinstall -y` if absent) as the transient unit
    `dakota-flatpak-preinstall.service`, so the image's preinstalled
-   applications download into the running session without a restart. It needs
-   a network. The installed system's first boot runs
-   `flatpak-preinstall.service`, which installs whatever is still missing.
+   applications download into the running session without a restart. Without a
+   network it fails and retries (3 times at 30 s) when declared refs stay
+   missing. The installed system's first boot runs
+   `flatpak-preinstall.service`, which installs whatever is still missing and
+   retries when connectivity arrives.
 
 ### Unified NVIDIA ISO
 
@@ -60,7 +63,7 @@ update is applied and the machine restarts. For that time the installer
 - a modprobe deny-list for the NVIDIA modules, which `systemd-modules-load`
   skips without an error, and masks for the NVIDIA units that fail or load
   the driver without the hardware;
-- `dakota-nvidia-switch.timer`, which starts `uupd.service` two minutes after
+- `dakota-nvidia-switch.timer`, which starts `tuna-update.service` two minutes after
   startup, so the update is staged then and not at the updater's next
   scheduled run;
 - `dakota-nvidia-switch-cleanup.service`, which removes all of these files on

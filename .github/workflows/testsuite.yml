@@ -23,10 +23,9 @@ name: Testsuite (nightly, advisory)
 #
 # Excluded by tag (`extra-tags`):
 #   @autoupdate - "Auto-update timer is present and not masked". It counts only
-#       timers named bootc or ostree. Ohio updates through uupd.timer, which the
-#       testsuite itself masks on composefs images; bootc's own timer never runs
-#       there. Remove the exclusion when the pinned testsuite checks that
-#       uupd.timer is shipped enabled, in a way that holds with that mask.
+#       timers named bootc or ostree. Ohio updates through tuna-update.timer, and
+#       bootc's own timer never runs on composefs. Remove the exclusion when the
+#       pinned testsuite checks that tuna-update.timer is shipped enabled.
 #
 # Left out:
 #   common - it recognises image families by image name (bluefin, bazzite,

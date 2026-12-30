@@ -38,7 +38,8 @@ core/meta-gnome-core-apps.bst
 # gnome-build-meta patch 0108: oo7-pam without the authtok length limit.
 gnome-build-meta.bst:core-deps/oo7-pam.bst
 
-# gnome-build-meta patch 0107 (initramfs gsc proxy and regdb), and the boot
+# gnome-build-meta patches 0107 (initramfs gsc proxy and regdb) and 0111
+# (initramfs Plymouth theme), and the boot
 # chain that is Ohio's own: kernel modules, plymouth theme, os-release.
 gnome-build-meta.bst:gnomeos/generate-initramfs.bst
 bluefin/unsigned-modules.bst

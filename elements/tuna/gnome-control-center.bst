@@ -11,8 +11,8 @@
 # - 0002 names an Online Accounts provider that Settings has no strings for
 #   after the provider itself, rather than "Other": the Matrix provider in
 #   Ohio's GNOME Online Accounts showed as an "Other" row (tuna-desktop
-#   #1546, docs/accounts/2026-12-09-matrix-journey). Carried for as long as
-#   that provider is.
+#   #1546, docs/accounts/2026-12-09-matrix-journey). It also gives that row
+#   the description "Chat". Carried for as long as that provider is.
 # - 0003 watches org.freedesktop.UPower.PowerProfiles asynchronously instead
 #   of blocking panel init on a synchronous D-Bus proxy and GetAll call, so
 #   Settings stays responsive when power-profiles-daemon activation stalls
@@ -39,6 +39,9 @@
 # - 0007 also writes the voice to Tuna Desktop's Read Aloud (org.tuna.speech)
 #   and shows its shortcut and notification settings on the Speech page where
 #   that schema is installed. Carried with 0006.
+# - 0008 shows Tuna Desktop's dictation switch (org.tuna.dictation enabled)
+#   and its shortcut (org.tuna.shell.keybindings dictate, F9) on the Speech
+#   page where that key is installed. Carried with 0006.
 #
 # Keep the source and dependencies in step with upstream's element; when
 # gnome-build-meta moves Settings to a new release, rebase the patches onto

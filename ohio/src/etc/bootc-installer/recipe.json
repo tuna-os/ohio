@@ -1,0 +1,41 @@
+{
+  "imgref": "ghcr.io/tuna-os/ohio:testing",
+  "steps": {
+    "welcome": {
+      "template": "welcome",
+      "protected": true
+    },
+    "language": {
+      "template": "language",
+      "protected": true
+    },
+    "keyboard": {
+      "template": "keyboard",
+      "protected": true
+    },
+    "timezone": {
+      "template": "timezone",
+      "protected": true
+    },
+    "conn-check": {
+      "template": "conn-check",
+      "protected": true
+    },
+    "image": {
+      "template": "image",
+      "protected": true
+    },
+    "qr_companion": {
+      "template": "qr_companion"
+    },
+    "disk": {
+      "template": "disk"
+    },
+    "encryption": {
+      "template": "encryption"
+    },
+    "user": {
+      "template": "user"
+    }
+  }
+}

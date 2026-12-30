@@ -465,7 +465,7 @@ luks-boot-qemu-installed target:
         -device virtio-vga \
         -audiodev none,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0 \
         -display none \
-        -daemonize
+        -daemonize ${OHIO_INSTALLED_QEMU_ARGS:-}
     echo "Installed QEMU started (monitor: {{luks-qemu-monitor-installed}})"
 
     for i in $(seq 1 15); do
@@ -479,12 +479,18 @@ luks-unlock-qemu target:
     #!/usr/bin/bash
     set -euo pipefail
     PASSPHRASE="{{luks-passphrase}}"
-    # Ohio's boot logo flattened onto black: what Plymouth's bgrt theme draws
-    # as its watermark, for luks-unlock.py to find the graphical splash.
-    WATERMARK=$(mktemp --suffix=.ppm)
-    convert files/plymouth/ohio-boot-logo.png -background black -alpha remove -alpha off -depth 8 "ppm:$WATERMARK"
+    # The theme's watermark flattened onto black, for luks-unlock.py to find the
+    # graphical splash. The second is bgrt's, for payloads published before the
+    # `ohio` theme (see luks-unlock.py).
+    WATERMARKS=()
+    for png in files/plymouth/ohio/watermark.png files/plymouth/ohio-boot-logo.png; do
+        ppm=$(mktemp --suffix=.ppm)
+        convert "$png" -background black -alpha remove -alpha off -depth 8 "ppm:$ppm"
+        WATERMARKS+=("$ppm")
+    done
+    WATERMARK=$(IFS=:; echo "${WATERMARKS[*]}")
     echo "Unlocking LUKS on installed QEMU VM..."
-    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" python3 "{{target}}/src/luks-unlock.py" qemu \
+    sudo env OHIO_PLYMOUTH_WATERMARK="$WATERMARK" LUKS_PROMPT_WAIT="${LUKS_PROMPT_WAIT:-0}" python3 "{{target}}/src/luks-unlock.py" qemu \
         "{{luks-qemu-monitor-installed}}" \
         "$PASSPHRASE" \
         "{{luks-qemu-serial-installed}}"
@@ -511,6 +517,8 @@ plain-qemu-monitor-live := "/tmp/ohio-qemu-plain-live.sock"
 plain-qemu-monitor-installed := "/tmp/ohio-qemu-plain-installed.sock"
 plain-qemu-serial-live := "/tmp/ohio-qemu-plain-live-serial.log"
 plain-qemu-serial-installed := "/tmp/ohio-qemu-plain-installed-serial.log"
+# The last frame luks-unlock.py's wait-live saw, root-owned.
+initial-setup-snap := "/tmp/luks-live-boot-snap.ppm"
 
 # Run the full plain install end-to-end test in QEMU (CI entry point).
 # Builds nothing — expects the ISO to already exist in {{output_dir}}.
@@ -526,35 +534,46 @@ plain-test-qemu target installer_channel="stable":
     just luks-qemu-ssh-port={{luks-qemu-ssh-port}} \
          luks-qemu-monitor-live="{{plain-qemu-monitor-live}}" \
          plain-install-qemu {{target}}
+    # The Initial Setup proof boots this install twice; -snapshot drops each
+    # boot's writes, so the second one still has no user.
+    if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
+        export OHIO_INSTALLED_QEMU_ARGS="-snapshot"
+        # The live boot left its own frame there.
+        sudo rm -f "{{initial-setup-snap}}"
+        # The guest dumps its journal some time after GDM starts; do not
+        # collect the serial log before that.
+        wait_diag() {
+            sudo test -s "{{plain-qemu-serial-installed}}" || return 0
+            for _ in $(seq 1 36); do
+                sudo grep -aq OHIO_INITIAL_SETUP_DIAG_END "{{plain-qemu-serial-installed}}" && return 0
+                sleep 5
+            done
+            echo "no journal dump on the serial log" >&2
+        }
+        # A failed proof keeps the last frame and shows how far the boot got.
+        proof_failed() {
+            out="${INITIAL_SETUP_PROOF_OUT:-output/initial-setup}"
+            if sudo test -f "{{initial-setup-snap}}"; then
+                mkdir -p "$out"
+                sudo cat "{{initial-setup-snap}}" | convert ppm:- "$out/last-screendump.png" || true
+            fi
+            wait_diag
+            sudo tail -n 60 "{{plain-qemu-serial-installed}}" >&2 || true
+            # The markers and the whole journal dump, which the tail cuts off.
+            sudo grep -a 'OHIO_INITIAL_SETUP_' "{{plain-qemu-serial-installed}}" >&2 || true
+            sudo grep -a -A20 'OHIO_INITIAL_SETUP_FAIL' "{{plain-qemu-serial-installed}}" >&2 || true
+            sudo sed -n '/OHIO_INITIAL_SETUP_DIAG_BEGIN/,/OHIO_INITIAL_SETUP_DIAG_END/p' \
+                "{{plain-qemu-serial-installed}}" >&2 || true
+        }
+        trap '[[ $? == 0 ]] || proof_failed' EXIT
+    fi
     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
          luks-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
          luks-boot-qemu-installed {{target}}
-    OUT="${INITIAL_SETUP_PROOF_OUT:-/tmp/initial-setup.ppm}"
-    LOG="{{plain-qemu-serial-installed}}"
-    if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
-        wait_rc=0
-        just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
-             plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
-             plain-wait-boot {{target}} || wait_rc=$?
-        if (( wait_rc != 0 )); then
-            if sudo test -s /tmp/plain-screenshot-final.ppm; then
-                sudo cp /tmp/plain-screenshot-final.ppm "$OUT"
-            else
-                echo "screendump $OUT" \
-                    | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
-                sleep 1
-            fi
-            sudo grep -a 'OHIO_INITIAL_SETUP_' "$LOG" || true
-            sudo grep -a -A20 'OHIO_INITIAL_SETUP_FAIL' "$LOG" || true
-            sudo sed -n '/OHIO_INITIAL_SETUP_DIAG_BEGIN/,/OHIO_INITIAL_SETUP_DIAG_END/p' "$LOG" || true
-            exit "$wait_rc"
-        fi
-    else
-        just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
-             plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
-             plain-wait-boot {{target}}
-    fi
+    just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+         plain-qemu-serial-installed="{{plain-qemu-serial-installed}}" \
+         plain-wait-boot {{target}}
     # DESKTOP_PROOF=1: the install turned on autologin and sshd; prove a
     # terminal on the Tuna desktop runs fastfetch (after projectbluefin/utah).
     if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
@@ -564,16 +583,57 @@ plain-test-qemu target installer_channel="stable":
     fi
     # INITIAL_SETUP_PROOF=1: the install has no user, so the unit from
     # scripts/initial-setup-proof-prepare.sh prints a serial marker once
-    # gnome-initial-setup runs under GDM.
+    # gnome-initial-setup runs under GDM. Then screenshot every page at
+    # 1280x800, at the default text size and, after a second boot, with Large
+    # Text (scripts/initial-setup-walk.sh).
     if [[ "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
+        LOG="{{plain-qemu-serial-installed}}"
+        OUT="${INITIAL_SETUP_PROOF_OUT:-output/initial-setup}"
+        failed=0
+        for size in default:1.0 large-text:1.25; do
+            name=${size%:*}
+            if [[ "$name" == large-text ]]; then
+                # This boot's dump is lost once it quits.
+                [[ "$failed" == 0 ]] || wait_diag
+                sudo cp "$LOG" "${LOG%.log}-default.log"
+                echo quit | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null
+                # QEMU under sudo left these root-owned in /tmp.
+                sudo rm -f "$LOG" "{{plain-qemu-monitor-installed}}"
+                OHIO_INSTALLED_QEMU_ARGS="-snapshot -smbios type=1,serial=ohio-large-text" \
+                    just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
+                         luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+                         luks-qemu-serial-installed="$LOG" \
+                         luks-boot-qemu-installed {{target}}
+                just plain-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
+                     plain-qemu-serial-installed="$LOG" \
+                     plain-wait-boot {{target}}
+            fi
+            for _ in $(seq 1 120); do
+                sudo grep -qE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
+                sleep 5
+            done
+            sudo grep -a -A20 -E 'OHIO_INITIAL_SETUP_(TEXT_SCALE|OK|FAIL)' "$LOG" || true
+            sudo grep -aq OHIO_INITIAL_SETUP_OK "$LOG"
+            if ! sudo grep -aq "OHIO_INITIAL_SETUP_TEXT_SCALE=${size#*:}" "$LOG"; then
+                echo "FAIL: $name: Initial Setup does not read text-scaling-factor ${size#*:}" >&2
+                failed=1
+            fi
+            ./scripts/initial-setup-walk.sh "{{plain-qemu-monitor-installed}}" "$OUT" "$name" || failed=1
+        done
+        [[ "$failed" == 0 ]]
+    fi
+    # TUNA_SETUP_PROOF=1 (with DESKTOP_PROOF=1): the autologin user's first
+    # login runs tuna-setup; scripts/tuna-setup-proof-prepare.sh prints the marker.
+    if [[ "${TUNA_SETUP_PROOF:-0}" == 1 ]]; then
+        LOG="{{plain-qemu-serial-installed}}"
         for _ in $(seq 1 120); do
-            sudo grep -qE 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
+            sudo grep -qE 'OHIO_TUNA_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
             sleep 5
         done
-        echo "screendump $OUT" \
+        echo "screendump ${TUNA_SETUP_PROOF_OUT:-/tmp/tuna-setup.ppm}" \
             | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
-        sudo grep -a -A20 -E 'OHIO_INITIAL_SETUP_(OK|FAIL)' "$LOG" || true
-        sudo grep -aq OHIO_INITIAL_SETUP_OK "$LOG"
+        sudo grep -a -A20 -E 'OHIO_TUNA_SETUP_(OK|FAIL)' "$LOG" || true
+        sudo grep -aq OHIO_TUNA_SETUP_OK "$LOG"
     fi
 
 # Speech proof on the installed system that plain-test-qemu left running

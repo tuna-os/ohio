@@ -1,0 +1,194 @@
+From ed70fc25c54569d93d569bfd02ee1f731cd8154b Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tunaos.org>
+Date: Tue, 29 Dec 2026 22:51:04 +0000
+Subject: [PATCH] assistant: Say when the machine is offline
+
+With no connection, Initial Setup never mentions it, so people do not
+know why online accounts, AI sign-in and the automatic time zone do not
+work (tuna-os/ohio#511).
+
+Show a banner above every page while GNetworkMonitor reports no network,
+and hide it when a connection comes up. It does not change which pages
+can be completed or skipped.
+
+Upstream-Status: Pending
+Exit: Drop when upstream gnome-initial-setup says when the machine is offline and gnome-build-meta ships that release.
+---
+ gnome-initial-setup/gis-assistant.c      |  7 +++
+ gnome-initial-setup/gis-offline-banner.c | 56 ++++++++++++++++++++++++
+ gnome-initial-setup/gis-offline-banner.h | 30 +++++++++++++
+ gnome-initial-setup/meson.build          |  2 +
+ po/POTFILES.in                           |  1 +
+ 5 files changed, 96 insertions(+)
+ create mode 100644 gnome-initial-setup/gis-offline-banner.c
+ create mode 100644 gnome-initial-setup/gis-offline-banner.h
+
+diff --git a/gnome-initial-setup/gis-assistant.c b/gnome-initial-setup/gis-assistant.c
+index 87beb4f..553b607 100644
+--- a/gnome-initial-setup/gis-assistant.c
++++ b/gnome-initial-setup/gis-assistant.c
+@@ -27,6 +27,7 @@
+ #include <gtk/gtk.h>
+ 
+ #include "gis-assistant.h"
++#include "gis-offline-banner.h"
+ 
+ typedef enum {
+   PROP_TITLE = 1,
+@@ -53,6 +54,7 @@ struct _GisAssistant
+   GtkWidget *titlebar;
+   GtkWidget *title;
+   GtkWidget *stack;
++  GtkWidget *offline_banner;
+ 
+   GList *pages;
+   GisPage *current_page;
+@@ -394,6 +396,7 @@ gis_assistant_locale_changed (GisAssistant *assistant)
+   gtk_button_set_label (GTK_BUTTON (assistant->skip), _("_Skip"));
+   gtk_button_set_label (GTK_BUTTON (assistant->back), _("_Previous"));
+   gtk_button_set_label (GTK_BUTTON (assistant->cancel), _("_Cancel"));
++  gis_offline_banner_retranslate (assistant->offline_banner);
+ 
+   for (l = assistant->pages; l != NULL; l = l->next)
+     gis_page_locale_changed (l->data);
+@@ -444,6 +447,10 @@ gis_assistant_init (GisAssistant *assistant)
+ {
+   gtk_widget_init_template (GTK_WIDGET (assistant));
+ 
++  /* TunaOS: say when the machine is offline, without blocking any page */
++  assistant->offline_banner = gis_offline_banner_new (g_network_monitor_get_default ());
++  gtk_box_prepend (GTK_BOX (assistant), assistant->offline_banner);
++
+   g_signal_connect (assistant->stack, "notify::visible-child",
+                     G_CALLBACK (current_page_changed), assistant);
+ 
+diff --git a/gnome-initial-setup/gis-offline-banner.c b/gnome-initial-setup/gis-offline-banner.c
+new file mode 100644
+index 0000000..4c692d9
+--- /dev/null
++++ b/gnome-initial-setup/gis-offline-banner.c
+@@ -0,0 +1,56 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ */
++
++#define PAGE_ID "online_accounts"
++
++#include "config.h"
++#include "gis-offline-banner.h"
++
++#include <glib/gi18n.h>
++
++static void
++network_changed_cb (AdwBanner       *banner,
++                    gboolean         available,
++                    GNetworkMonitor *monitor)
++{
++  adw_banner_set_revealed (banner, !available);
++}
++
++void
++gis_offline_banner_retranslate (GtkWidget *banner)
++{
++  adw_banner_set_title (ADW_BANNER (banner),
++                        _("No internet connection. Online accounts, AI sign-in and "
++                          "automatic location will not work until you connect. "
++                          "You can still finish setup."));
++}
++
++GtkWidget *
++gis_offline_banner_new (GNetworkMonitor *monitor)
++{
++  GtkWidget *banner = adw_banner_new ("");
++
++  gis_offline_banner_retranslate (banner);
++  adw_banner_set_revealed (ADW_BANNER (banner),
++                           !g_network_monitor_get_network_available (monitor));
++  g_signal_connect_object (monitor, "network-changed",
++                           G_CALLBACK (network_changed_cb), banner,
++                           G_CONNECT_SWAPPED);
++
++  return banner;
++}
+diff --git a/gnome-initial-setup/gis-offline-banner.h b/gnome-initial-setup/gis-offline-banner.h
+new file mode 100644
+index 0000000..581b4d9
+--- /dev/null
++++ b/gnome-initial-setup/gis-offline-banner.h
+@@ -0,0 +1,30 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright (C) 2026 TunaOS contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ */
++
++#define PAGE_ID "online_accounts"
++
++#pragma once
++
++#include <adwaita.h>
++
++G_BEGIN_DECLS
++
++GtkWidget *gis_offline_banner_new (GNetworkMonitor *monitor);
++void       gis_offline_banner_retranslate (GtkWidget *banner);
++
++G_END_DECLS
+diff --git a/gnome-initial-setup/meson.build b/gnome-initial-setup/meson.build
+index 3b0c8b2..52bcbaa 100644
+--- a/gnome-initial-setup/meson.build
++++ b/gnome-initial-setup/meson.build
+@@ -11,6 +11,7 @@ sources += [
+     'cc-common-language.c',
+     'gnome-initial-setup.c',
+     'gis-assistant.c',
++    'gis-offline-banner.c',
+     'gis-page.c',
+     'gis-page-header.c',
+     'gis-pkexec.c',
+@@ -19,6 +20,7 @@ sources += [
+     'gis-webkit.c',
+     'gnome-initial-setup.h',
+     'gis-assistant.h',
++    'gis-offline-banner.h',
+     'gis-page.h',
+     'gis-page-header.h',
+     'gis-pkexec.h',
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index 520cc8f..5f231d6 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -4,6 +4,7 @@ data/gnome-initial-setup.desktop.in.in
+ gnome-initial-setup/cc-common-language.c
+ gnome-initial-setup/gis-assistant.c
+ gnome-initial-setup/gis-driver.c
++gnome-initial-setup/gis-offline-banner.c
+ gnome-initial-setup/gis-webkit.c
+ gnome-initial-setup/gnome-initial-setup.c
+ gnome-initial-setup/pages/account/gis-account-avatar-chooser.ui

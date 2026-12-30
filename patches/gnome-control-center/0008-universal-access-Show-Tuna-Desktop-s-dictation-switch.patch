@@ -1,0 +1,192 @@
+From 18a98d30f49be36be0e6e4896160a5c4a2393150 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 03:34:44 +0000
+Subject: [PATCH] universal-access: Show Tuna Desktop's dictation switch on
+ Speech
+
+Tuna Desktop's dictation (org.tuna.dictation) is off until the user turns
+on its "enabled" key; then F9 (org.tuna.shell.keybindings dictate) dictates
+into any text field. Where that key is installed, add a Dictation group to
+the Speech page with the switch and the shortcut, which opens Keyboard to
+change it.
+
+Upstream-Status: Inappropriate [Tuna Desktop setting; GNOME has no dictation]
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ panels/universal-access/cc-ua-speech-page.blp | 33 +++++++++++
+ panels/universal-access/cc-ua-speech-page.c   | 56 ++++++++++++++++++-
+ .../gnome-universal-access-panel.desktop.in   |  2 +-
+ 3 files changed, 87 insertions(+), 4 deletions(-)
+
+diff --git a/panels/universal-access/cc-ua-speech-page.blp b/panels/universal-access/cc-ua-speech-page.blp
+index 4cf3889..339498f 100644
+--- a/panels/universal-access/cc-ua-speech-page.blp
++++ b/panels/universal-access/cc-ua-speech-page.blp
+@@ -117,6 +117,39 @@ template $CcUaSpeechPage: Adw.NavigationPage {
+           use-underline: true;
+         }
+       }
++
++      Adw.PreferencesGroup dictation_group {
++        visible: false;
++        title: _("Dictation");
++        description: _("Type what you say into any text field. Speech is sent to a transcription server on this computer.");
++
++        Adw.SwitchRow dictation_row {
++          title: _("_Dictation");
++          subtitle: _("Press the shortcut to listen, again to type what you said");
++          use-underline: true;
++        }
++
++        Adw.ActionRow dictate_shortcut_row {
++          title: _("Dictation Sh_ortcut");
++          use-underline: true;
++          activatable: true;
++          activated => $speak_selection_shortcut_activated_cb(template);
++
++          [suffix]
++          Label dictate_shortcut_label {
++            valign: center;
++
++            styles [
++              "dim-label",
++            ]
++          }
++
++          [suffix]
++          Image {
++            icon-name: "go-next-symbolic";
++          }
++        }
++      }
+     };
+   };
+ }
+diff --git a/panels/universal-access/cc-ua-speech-page.c b/panels/universal-access/cc-ua-speech-page.c
+index b414e8c..17ae4b6 100644
+--- a/panels/universal-access/cc-ua-speech-page.c
++++ b/panels/universal-access/cc-ua-speech-page.c
+@@ -20,6 +20,8 @@
+ #define TUNA_SPEECH_SCHEMA "org.tuna.speech"
+ #define TUNA_KEYBINDINGS_SCHEMA "org.tuna.shell.keybindings"
+ #define TUNA_SPEAK_SELECTION_KEY "speak-selection"
++#define TUNA_DICTATION_SCHEMA "org.tuna.dictation"
++#define TUNA_DICTATE_KEY "dictate"
+ #define TUNA_MIN_RATE 0.1
+ #define TUNA_MAX_RATE 10.0
+ #define TUNA_MIN_PITCH 0.5
+@@ -38,6 +40,10 @@ struct _CcUaSpeechPage {
+     AdwSwitchRow *read_notifications_row;
+     AdwActionRow *speak_selection_row;
+     GtkLabel *speak_selection_shortcut_label;
++    GtkWidget *dictation_group;
++    AdwSwitchRow *dictation_row;
++    AdwActionRow *dictate_shortcut_row;
++    GtkLabel *dictate_shortcut_label;
+ 
+     SpielSpeaker *speaker;
+     GCancellable *cancellable;
+@@ -50,6 +56,7 @@ struct _CcUaSpeechPage {
+     GSettings *orca_voice_settings;
+     GSettings *tuna_speech_settings;
+     GSettings *tuna_keybindings_settings;
++    GSettings *tuna_dictation_settings;
+ };
+ 
+ G_DEFINE_FINAL_TYPE (CcUaSpeechPage, cc_ua_speech_page, ADW_TYPE_NAVIGATION_PAGE)
+@@ -460,9 +467,9 @@ settings_has_key (GSettings *settings, const char *key)
+ }
+ 
+ static void
+-update_speak_selection_shortcut (CcUaSpeechPage *self)
++show_shortcut (CcUaSpeechPage *self, const char *settings_key, GtkLabel *shortcut_label)
+ {
+-    g_auto(GStrv) accelerators = g_settings_get_strv (self->tuna_keybindings_settings, TUNA_SPEAK_SELECTION_KEY);
++    g_auto(GStrv) accelerators = g_settings_get_strv (self->tuna_keybindings_settings, settings_key);
+     g_autofree char *label = NULL;
+     guint key = 0;
+     GdkModifierType modifiers = 0;
+@@ -470,7 +477,44 @@ update_speak_selection_shortcut (CcUaSpeechPage *self)
+     if (accelerators[0] && gtk_accelerator_parse (accelerators[0], &key, &modifiers))
+         label = gtk_accelerator_get_label (key, modifiers);
+ 
+-    gtk_label_set_label (self->speak_selection_shortcut_label, label ? label : _("Disabled"));
++    gtk_label_set_label (shortcut_label, label ? label : _("Disabled"));
++}
++
++static void
++update_speak_selection_shortcut (CcUaSpeechPage *self)
++{
++    show_shortcut (self, TUNA_SPEAK_SELECTION_KEY, self->speak_selection_shortcut_label);
++}
++
++static void
++update_dictate_shortcut (CcUaSpeechPage *self)
++{
++    show_shortcut (self, TUNA_DICTATE_KEY, self->dictate_shortcut_label);
++}
++
++static void
++setup_dictation (CcUaSpeechPage *self)
++{
++    self->tuna_dictation_settings = new_settings_if_installed (TUNA_DICTATION_SCHEMA, NULL);
++
++    if (!self->tuna_dictation_settings || !settings_has_key (self->tuna_dictation_settings, "enabled"))
++        return;
++
++    g_settings_bind (self->tuna_dictation_settings, "enabled", self->dictation_row, "active",
++                     G_SETTINGS_BIND_DEFAULT);
++
++    if (self->tuna_keybindings_settings && settings_has_key (self->tuna_keybindings_settings, TUNA_DICTATE_KEY))
++      {
++        g_signal_connect_object (self->tuna_keybindings_settings, "changed::" TUNA_DICTATE_KEY,
++                                 G_CALLBACK (update_dictate_shortcut), self, G_CONNECT_SWAPPED);
++        update_dictate_shortcut (self);
++      }
++    else
++      {
++        gtk_widget_set_visible (GTK_WIDGET (self->dictate_shortcut_row), FALSE);
++      }
++
++    gtk_widget_set_visible (self->dictation_group, TRUE);
+ }
+ 
+ static void
+@@ -541,6 +585,7 @@ cc_ua_speech_page_dispose (GObject *object)
+     g_clear_object (&self->orca_voice_settings);
+     g_clear_object (&self->tuna_speech_settings);
+     g_clear_object (&self->tuna_keybindings_settings);
++    g_clear_object (&self->tuna_dictation_settings);
+     g_clear_pointer (&self->voices, g_ptr_array_unref);
+     g_clear_pointer (&self->language, g_free);
+ 
+@@ -567,6 +612,10 @@ cc_ua_speech_page_class_init (CcUaSpeechPageClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, read_notifications_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, speak_selection_row);
+     gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, speak_selection_shortcut_label);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, dictation_group);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, dictation_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, dictate_shortcut_row);
++    gtk_widget_class_bind_template_child (widget_class, CcUaSpeechPage, dictate_shortcut_label);
+ 
+     gtk_widget_class_bind_template_callback (widget_class, showing_cb);
+     gtk_widget_class_bind_template_callback (widget_class, voice_selected_cb);
+@@ -592,4 +641,5 @@ cc_ua_speech_page_init (CcUaSpeechPage *self)
+     gtk_scale_add_mark (self->pitch_scale, 5, GTK_POS_BOTTOM, NULL);
+     load_voice_properties (self);
+     setup_read_aloud (self);
++    setup_dictation (self);
+ }
+diff --git a/panels/universal-access/gnome-universal-access-panel.desktop.in b/panels/universal-access/gnome-universal-access-panel.desktop.in
+index 12751d2..3adb8e1 100644
+--- a/panels/universal-access/gnome-universal-access-panel.desktop.in
++++ b/panels/universal-access/gnome-universal-access-panel.desktop.in
+@@ -11,4 +11,4 @@ StartupNotify=true
+ Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-DetailsSettings;
+ OnlyShowIn=GNOME;Unity;
+ # Translators: Search terms to find the Accessibility panel. Do NOT translate or localize the semicolons! The list MUST also end with a semicolon!
+-Keywords=Keyboard;Mouse;a11y;Accessibility;Universal;Access;Contrast;Cursor;Sound;Zoom;Screen;Reader;big;high;large;text;font;size;AccessX;Sticky;Keys;Slow;Bounce;Mouse;Double;click;Delay;Speed;Assist;Repeat;Blink;Pointer;find;locate;visual;hearing;audio;typing;animations;overamplification;magnify;magnifier;magnification;Speech;Voice;Text;to;speech;TTS;Read;aloud;Piper;eSpeak;Narrator;Orca;
++Keywords=Keyboard;Mouse;a11y;Accessibility;Universal;Access;Contrast;Cursor;Sound;Zoom;Screen;Reader;big;high;large;text;font;size;AccessX;Sticky;Keys;Slow;Bounce;Mouse;Double;click;Delay;Speed;Assist;Repeat;Blink;Pointer;find;locate;visual;hearing;audio;typing;animations;overamplification;magnify;magnifier;magnification;Speech;Voice;Text;to;speech;TTS;Read;aloud;Piper;eSpeak;Narrator;Orca;Dictation;Dictate;Voice;typing;
+-- 
+2.56.0
+

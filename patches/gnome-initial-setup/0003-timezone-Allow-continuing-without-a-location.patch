@@ -1,0 +1,70 @@
+From 6d7ce5db3023fe0b0abc755b502b8ef7414f0aec Mon Sep 17 00:00:00 2001
+From: "tuna-reef-hive[bot]"
+ <350451359+tuna-reef-hive[bot]@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 03:35:15 +0000
+Subject: [PATCH] timezone: Allow continuing without a location
+
+The Time Zone page calls set_location(page, NULL) on construction, which
+marks the page incomplete and disables the Next button until GeoClue
+reports a location or the user picks a city. When location lookup fails
+or the machine is offline, setup cannot advance past this page without
+searching for a city manually.
+
+Keep the page complete (and Next enabled) even when no location is
+selected, while still showing the search prompt overlay on the map and
+leaving the system time zone untouched unless a location is chosen.
+
+Upstream-Status: Inappropriate [carried in Ohio by the maintainer's decision, not sent to GNOME (tuna-os/ohio#469)]
+Exit: Drop when upstream gnome-initial-setup makes the Time Zone page complete without a selected location and gnome-build-meta ships that release.
+---
+ .../pages/timezone/gis-timezone-page.c           | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/gnome-initial-setup/pages/timezone/gis-timezone-page.c b/gnome-initial-setup/pages/timezone/gis-timezone-page.c
+index 0dbbd17..a332a1e 100644
+--- a/gnome-initial-setup/pages/timezone/gis-timezone-page.c
++++ b/gnome-initial-setup/pages/timezone/gis-timezone-page.c
+@@ -142,8 +142,8 @@ set_location (GisTimezonePage  *page,
+   g_clear_object (&page->current_location);
+ 
+   gtk_widget_set_visible (page->search_overlay, (location == NULL));
+-  gis_page_set_complete (GIS_PAGE (page), (location != NULL));
+-  page->is_complete = (location != NULL);
++  gis_page_set_complete (GIS_PAGE (page), TRUE);
++  page->is_complete = TRUE;
+ 
+   if (location)
+     {
+@@ -160,8 +160,6 @@ set_location (GisTimezonePage  *page,
+       /* If this location is manually set, stop waiting for geolocation. */
+       if (!page->in_geoclue_callback)
+         stop_geolocation (page);
+-
+-      gis_page_set_complete (GIS_PAGE (page), TRUE);
+     }
+ }
+ 
+@@ -349,13 +347,17 @@ map_location_changed (CcTimezoneMap *map,
+   GisTimezonePage *page = GIS_TIMEZONE_PAGE (user_data);
+ 
+   gtk_widget_set_visible (page->search_overlay, (location == NULL));
+-  gis_page_set_complete (GIS_PAGE (page), (location != NULL));
++  gis_page_set_complete (GIS_PAGE (page), TRUE);
++  page->is_complete = TRUE;
+ 
+   if (!page->in_search)
+     gtk_editable_set_text (GTK_EDITABLE (page->search_entry), "");
+ 
+-  update_timezone (page, location);
+-  queue_set_timezone (page, location->zone);
++  if (location != NULL)
++    {
++      update_timezone (page, location);
++      queue_set_timezone (page, location->zone);
++    }
+ }
+ 
+ static void
+-- 
+2.56.1
+

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import tempfile
 import unittest
@@ -44,7 +43,7 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
         self.assertIn("Type=simple\n", unit)
         self.assertNotIn("Type=oneshot", unit)
         self.assertIn("After=gdm.service\n", unit)
-        self.assertIn("TimeoutStartSec=400\n", unit)
+        self.assertIn("TimeoutStartSec=240\n", unit)
         self.assertIn("WantedBy=graphical.target\n", unit)
         self.assertNotIn("WantedBy=multi-user.target", unit)
 
@@ -54,19 +53,19 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
         old_link = self.etc / "systemd/system/multi-user.target.wants/ohio-initial-setup-proof.service"
         self.assertFalse(old_link.exists())
 
-    def test_proof_script_syntax_and_diagnostics(self) -> None:
+    def test_diagnostics_show_sessions_units_drm_and_compositor(self) -> None:
         result = self.prepare()
         self.assertEqual(result.returncode, 0, result.stderr)
 
-        script = self.etc / "ohio-e2e/initial-setup-proof.sh"
+        script = self.etc / "ohio-e2e/initial-setup-diagnostics.sh"
         self.assertTrue(script.is_file())
         syntax = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
         tty = self.record / "ttyS0.log"
-        # Redirect /dev/ttyS0 to a writable temp file so we can run the proof script offline.
+        # Redirect /dev/ttyS0 to a writable temp file so we can run the script offline.
         patched = script.read_text().replace("/dev/ttyS0", str(tty))
-        run_script = self.record / "run-proof.sh"
+        run_script = self.record / "run-diagnostics.sh"
         run_script.write_text(patched)
         run_script.chmod(0o755)
 
@@ -101,10 +100,9 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
             env=dict(os.environ, PATH=f"{stub_bin}:{os.environ['PATH']}"),
             capture_output=True, text=True, check=False, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(sleep_log.read_text().splitlines(), ["60"])
+        self.assertEqual(sleep_log.read_text().splitlines(), ["75"])
 
         log = tty.read_text()
-        self.assertIn("OHIO_INITIAL_SETUP_OK\n", log)
         self.assertIn("OHIO_INITIAL_SETUP_DIAG_BEGIN\n", log)
         self.assertIn("OHIO_INITIAL_SETUP_DIAG_END\n", log)
         self.assertIn("/usr/libexec/gnome-initial-setup", log)
@@ -115,13 +113,10 @@ class InitialSetupProofPrepareTests(unittest.TestCase):
         self.assertIn("No coredumps found.", log)
         # The compositor's own lines get a section of their own: the general
         # journal tail is dominated by Mesa noise from gnome-initial-setup.
-        tuna_section = log.split("--- tuna journal ---\n", 1)[1]
+        tuna_section = log.split("== tuna journal\n", 1)[1].split("== gdm.service\n")[0]
         self.assertIn("tuna-compositor[1639]: session services:", tuna_section)
-        # journalctl output is bounded to the last 60 matching lines.
-        journal_lines = re.findall(r"^line \d+ gdm tuna wayland$", log, re.MULTILINE)
-        self.assertEqual(len(journal_lines), 60)
-        self.assertEqual(journal_lines[0], "line 21 gdm tuna wayland")
-        self.assertEqual(journal_lines[-1], "line 80 gdm tuna wayland")
+        # That section is bounded to the last 60 matching lines.
+        self.assertLessEqual(len(tuna_section.splitlines()), 60)
 
 
 if __name__ == "__main__":

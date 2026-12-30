@@ -8,12 +8,19 @@
 # runs the seven stages, and publishes the installer OCI image by digest only
 # after all stages pass.
 #
-# NOT a gate yet: dispatch only, publish off by default. Turn `publish` on
-# only after one green run. Users then stream the installer image in the
-# browser builder or write it with Escape Hatch; no ISO goes to R2.
+# NOT a gate. A monthly scheduled run publishes; a manual run publishes only
+# with `publish` on. Users get the installer image from the browser builder or
+# write it with Escape Hatch; no ISO goes to R2.
+#
+# Monthly on purpose: the called workflow keeps five dated tags and deletes
+# older ones. Escape Hatch pins one digest (iso-builder/app/public/siblings.js
+# and helper/internal/catalog/siblings.go there), so move that pin before five
+# newer images are published, manual publishes included.
 name: Image installer (ohio:tuna)
 
 on:
+  schedule:
+    - cron: '17 2 1 * *'
   workflow_dispatch:
     inputs:
       publish:
@@ -52,4 +59,4 @@ jobs:
       tunaos_ref: c8eb42170503ea21e9f3d93e373df78ec612906f
       dest: ghcr.io/tuna-os/ohio-installer
       candidate: ${{ inputs.candidate }}
-      publish: ${{ inputs.publish }}
+      publish: ${{ github.event_name == 'schedule' || inputs.publish }}
