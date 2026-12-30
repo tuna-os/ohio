@@ -709,9 +709,13 @@ jobs:
           GUI_INSTALL=1 GUI_INSTALLER_LOG=output/gui-installer-debug.log \
             just output_dir=output plain-test-qemu "$TARGET" stable
 
+      # Root QEMU, daemonized (umask 027), writes the serial logs and the
+      # stall screendump; the upload fails on files it cannot read.
       - name: Make logs readable
         if: always()
-        run: sudo chmod a+r /tmp/ohio-qemu-plain-*.log 2>/dev/null || true
+        run: |
+          sudo chmod a+r /tmp/ohio-qemu-plain-*.log 2>/dev/null || true
+          sudo chmod a+r output/gui-installer-screen.png 2>/dev/null || true
 
       - name: Upload GUI install logs
         if: always()
