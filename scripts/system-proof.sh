@@ -113,7 +113,7 @@ if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ] && grep -q '^q /srv ' /usr/li
 elif ! log=$(journal -t systemd-tmpfiles); then
     fail "could not read systemd-tmpfiles' journal"
 else
-    errors=$(printf '%s\n' "$log" | grep -E 'already exists and is not a directory|fchmod\(\) of / failed')
+    errors=$(printf '%s\n' "$log" | grep -E 'already exists and is not a directory|fchmod\(\) of / failed|Duplicate line for path "/var/srv"')
     if [ -z "$errors" ]; then
         ok "systemd-tmpfiles logged no error for /srv or /"
     else

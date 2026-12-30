@@ -16,8 +16,11 @@ PROOF = ROOT / "scripts/system-proof.sh"
 # As systemd ships them.
 HOME_CONF = "# See tmpfiles.d(5) for details.\n\nQ /home 0755 - - -\nq /srv 0755 - - -\n"
 ROOT_CONF = "# See tmpfiles.d(5) for details.\n\nz / 555 - - -\n"
+# As gnome-build-meta's bootc-config.bst ships it (the lines that matter here).
+BOOTC_CONF = "d /var/home 0755 root root -\nd /var/srv 0755 root root -\n"
 SRV_ERROR = '"/srv" already exists and is not a directory.'
 ROOT_ERROR = "fchmod() of / failed: Read-only file system"
+DUPLICATE = '/usr/lib/tmpfiles.d/home.conf:11: Duplicate line for path "/var/srv", ignoring.'
 
 
 def _rules(text: str) -> list[str]:
@@ -33,9 +36,11 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual(len(found), 1, "one integration command overrides tmpfiles.d")
         return textwrap.dedent(found[0])
 
-    def run_command(self, home: str | None, root: str | None) -> tuple[int, dict[str, str]]:
+    def run_command(
+        self, home: str | None, root: str | None, bootc: str | None = BOOTC_CONF
+    ) -> tuple[int, dict[str, str]]:
         with tempfile.TemporaryDirectory() as tmp:
-            files = {"home.conf": home, "root.conf": root}
+            files = {"home.conf": home, "root.conf": root, "10-bootc.conf": bootc}
             for name, text in files.items():
                 if text is not None:
                     (Path(tmp) / name).write_text(text)
@@ -46,18 +51,22 @@ class OverrideTests(unittest.TestCase):
     def test_stock_files_are_overridden(self) -> None:
         rc, files = self.run_command(HOME_CONF, ROOT_CONF)
         self.assertEqual(rc, 0)
-        self.assertEqual(_rules(files["home.conf"]), ["Q /home 0755 - - -", "q /var/srv 0755 - - -"])
+        self.assertEqual(_rules(files["home.conf"]), ["Q /home 0755 - - -"])
         self.assertEqual(_rules(files["root.conf"]), [])
+        # /var/srv keeps its one rule: a second, different one is logged and ignored.
+        self.assertEqual(files["10-bootc.conf"], BOOTC_CONF)
 
     def test_missing_or_changed_stock_files_fail_the_build(self) -> None:
-        for home, root in (
-            (None, ROOT_CONF),
-            (HOME_CONF, None),
-            ("Q /home 0755 - - -\n", ROOT_CONF),
-            (HOME_CONF, "# nothing\n"),
+        for home, root, bootc in (
+            (None, ROOT_CONF, BOOTC_CONF),
+            (HOME_CONF, None, BOOTC_CONF),
+            ("Q /home 0755 - - -\n", ROOT_CONF, BOOTC_CONF),
+            (HOME_CONF, "# nothing\n", BOOTC_CONF),
+            (HOME_CONF, ROOT_CONF, None),
+            (HOME_CONF, ROOT_CONF, "d /var/home 0755 root root -\n"),
         ):
-            with self.subTest(home=home, root=root):
-                self.assertNotEqual(self.run_command(home, root)[0], 0)
+            with self.subTest(home=home, root=root, bootc=bootc):
+                self.assertNotEqual(self.run_command(home, root, bootc)[0], 0)
 
 
 class ProofTests(unittest.TestCase):
@@ -69,7 +78,7 @@ class ProofTests(unittest.TestCase):
         section = text[start:text.index('echo "LocalSearch"')]
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "home.conf"
-            conf.write_text(HOME_CONF if stock else "q /var/srv 0755 - - -\n")
+            conf.write_text(HOME_CONF if stock else "Q /home 0755 - - -\n")
             script = (
                 'fails=0\nok() { echo "  ok: $*"; }\n'
                 'fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }\n'
@@ -87,7 +96,7 @@ class ProofTests(unittest.TestCase):
         self.assertIn("fails=0", self.prove("an unrelated line"))
 
     def test_each_error_fails(self) -> None:
-        for line in (SRV_ERROR, ROOT_ERROR):
+        for line in (SRV_ERROR, ROOT_ERROR, DUPLICATE):
             with self.subTest(line):
                 output = self.prove(line)
                 self.assertIn("fails=1", output)
