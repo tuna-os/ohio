@@ -174,6 +174,7 @@ validate:
     python3 -m unittest scripts.test_aurora
     python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
+    python3 -m unittest scripts.test_launcher_icons
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
@@ -1152,7 +1153,8 @@ lint:
 
 # ── Desktop entry audit ──────────────────────────────────────────────
 # Assert no unguarded .desktop entry has an unresolved Exec= launch command
-# (guards against #171-class bugs such as CUPS defaulting to absent htmlview).
+# (guards against #171-class bugs such as CUPS defaulting to absent htmlview),
+# and no visible Tuna launcher lacks a full-colour icon.
 [group('test')]
 desktop-audit:
     #!/usr/bin/env bash
@@ -1168,6 +1170,11 @@ desktop-audit:
     $SUDO_CMD podman run --rm -i --pull=never \
         "{{image_name}}:{{image_tag}}" \
         python3 - --root / < "{{justfile_directory()}}/scripts/check_desktop_entries.py"
+
+    echo "==> Checking Tuna launcher icons in {{image_name}}:{{image_tag}}..."
+    $SUDO_CMD podman run --rm -i --pull=never \
+        "{{image_name}}:{{image_tag}}" \
+        python3 - --root / < "{{justfile_directory()}}/scripts/check_launcher_icons.py"
 
 # ── Swap audit ───────────────────────────────────────────────────────
 # Assert the image's swap architecture: zram disabled, zswap kargs present,
