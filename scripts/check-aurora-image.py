@@ -10,6 +10,7 @@ to show that it can order them. It does not boot anything. Needs python3 and,
 for the initramfs, zstd.
 """
 import importlib.util
+import itertools
 import json
 import posixpath
 import subprocess
@@ -64,9 +65,23 @@ def image_layers(layout):
     return [blob(layout, layer["digest"]) for layer in node["layers"]]
 
 
-def read_image(layers, scratch):
-    """Paths of the merged filesystem, its symlinks, and copies of the files to look into."""
+def wanted(name):
+    """Whether check() looks into the file, not only at its name."""
+    base = posixpath.basename(name)
+    return (
+        base == "initramfs.img" or (base == "config" and "/modules/" in name)
+        or name in (BOOTCHAIN, AURA, UBOOT, SYSCONFIG, COMMIT_DROPIN)
+    )
+
+
+def read_image(layers, scratch, wanted=wanted):
+    """Paths of the merged filesystem, its symlinks, and copies of the wanted files.
+
+    scripts/check-x13s-image.py uses this too, with its own `wanted`.
+    """
     paths, links, kept = set(), {}, {}
+    # Not len(kept): a file that a later layer replaces needs its own copy.
+    copies = itertools.count()
     for layer in layers:
         with tarfile.open(layer, "r:*") as tar:
             for member in tar:
@@ -82,12 +97,8 @@ def read_image(layers, scratch):
                     links[name] = member.linkname
                 else:
                     links.pop(name, None)
-                wanted = (
-                    base == "initramfs.img" or (base == "config" and "/modules/" in name)
-                    or name in (BOOTCHAIN, AURA, UBOOT, SYSCONFIG, COMMIT_DROPIN)
-                )
-                if wanted and member.isfile():
-                    target = scratch / str(len(kept))
+                if member.isfile() and wanted(name):
+                    target = scratch / str(next(copies))
                     with tar.extractfile(member) as source, open(target, "wb") as out:
                         while chunk := source.read(1 << 20):
                             out.write(chunk)
