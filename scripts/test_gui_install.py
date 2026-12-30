@@ -1234,6 +1234,16 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn("name: gui-install-proof-stable", proof)
         self.assertIn("output/gui-installer-debug.log", proof)
         self.assertIn("output/gui-installer-atspi.log", proof)
+        # The screendump is written by the daemonized root QEMU (umask 027):
+        # unreadable to the upload unless chmod'ed, on its own line so neither
+        # missing path hides the other.
+        readable = proof.split("- name: Make logs readable", 1)[1].split("- name:", 1)[0]
+        self.assertIn("if: always()", readable)
+        for path in ("/tmp/ohio-qemu-plain-*.log", "output/gui-installer-screen.png"):
+            self.assertRegex(
+                readable,
+                rf"(?m)^ +sudo chmod a\+r {re.escape(path)} 2>/dev/null \|\| true$",
+            )
         self.assertIn("gui_install_proof:", header)
 
         # The required gate still calls fisherman directly.
