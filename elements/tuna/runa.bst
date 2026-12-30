@@ -2,12 +2,9 @@
 # drawn by Rune instead of GTK. Its session file is the default one, "Tuna
 # Desktop" (wayland-sessions/tuna.desktop, so accounts and GDM's
 # FallbackSession that name `tuna` land on Runa), and it brings Tuna Settings.
-# The GTK shell stays selectable as "Tuna Desktop (GTK fallback)", installed by
-# tuna/tuna-desktop.bst. Compositor, session and services are that element's
-# too.
-#
-# Without a working Vulkan driver, or after three failed starts, runa-tuna
-# starts tuna-shell-gtk in its place.
+# Compositor, session and services are tuna/tuna-desktop.bst's. It is the only
+# shell: the image ships no GTK shell, so a machine where Runa cannot draw has
+# no Tuna session to fall back to (`bootc rollback` returns to the last image).
 #
 # Moved only by tracking tuna/tuna-desktop.bst (scripts/update_sources.py): the
 # shell has to speak the protocol of that element's compositor, so the

@@ -3543,23 +3543,16 @@ config:
       fi
     done
     cargo build --offline --frozen --release \
-      -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
+      -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host \
       -p tuna-x11-frames -p tuna-greeter -p tuna-identityd $ports $agents
 
   install-commands:
   - |
     # tuna-desktop retired the tuna-shell-host binary (840a415a); its crate
     # still builds tuna-ibus-bridge, so -p tuna-shell-host stays above.
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+    for bin in tuna-compositor tuna-session tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
       install -Dm0755 "target/release/$bin" "%{install-root}%{bindir}/$bin"
     done
-  # The GTK shell is the fallback: tuna/runa.bst installs the default
-  # tuna.desktop.
-  - |
-    install -d "%{install-root}%{datadir}/wayland-sessions"
-    sed 's/^Name=Tuna Desktop$/Name=Tuna Desktop (GTK fallback)/' share/wayland-sessions/tuna.desktop \
-      > "%{install-root}%{datadir}/wayland-sessions/tuna-gtk.desktop"
-    grep -qx 'Name=Tuna Desktop (GTK fallback)' "%{install-root}%{datadir}/wayland-sessions/tuna-gtk.desktop"
   - install -Dm0644 share/systemd/user/tuna-session.target "%{install-root}%{prefix}/lib/systemd/user/tuna-session.target"
   - install -Dm0644 share/systemd/user/tuna-greeter.service "%{install-root}%{prefix}/lib/systemd/user/tuna-greeter.service"
   # Tuna Accounts' identity service: D-Bus activation starts it through its

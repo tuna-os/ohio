@@ -116,13 +116,11 @@ if [ "$state" = active ]; then ok "localsearch-3.service is active"; else fail "
 
 echo "Default session"
 # The proof logs in to the default session, "Tuna Desktop" (tuna.desktop),
-# which runs Runa; the GTK shell is tuna-gtk.desktop (elements/tuna/runa.bst).
+# which runs Runa, the image's only shell (elements/tuna/runa.bst).
 # The checks below read that shell's lines in the journal.
 shell=runa-tuna
-if grep -qx 'Exec=env TUNA_SHELL_BIN=runa-tuna tuna-session' /usr/share/wayland-sessions/tuna.desktop &&
-   [ -f /usr/share/wayland-sessions/tuna-gtk.desktop ]; then
-    ok "the default session runs Runa, with the GTK fallback beside it"
-    # Runa hands over to the GTK shell where it can't draw: that is a failure here.
+if grep -qx 'Exec=env TUNA_SHELL_BIN=runa-tuna tuna-session' /usr/share/wayland-sessions/tuna.desktop; then
+    ok "the default session runs Runa"
     if pgrep -x runa-tuna >/dev/null; then
         ok "runa-tuna is the running shell"
     else
@@ -132,7 +130,7 @@ elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates Runa as the default session"
     shell=tuna-shell-gtk
 else
-    fail "tuna.desktop does not run Runa, or tuna-gtk.desktop is missing"
+    fail "tuna.desktop does not run Runa"
 fi
 
 echo "GeoClue"
