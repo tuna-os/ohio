@@ -198,6 +198,13 @@ else
     else
         ok "avahi detected no other mDNS stack this boot"
     fi
+    # The machine's own name resolves even with systemd's stock file
+    # (tuna-os/ohio#594), so check the line itself.
+    if grep -Eq '^hosts:[^#]*[[:space:]]mdns4_minimal[[:space:]][^#]*resolve' /etc/nsswitch.conf; then
+        ok "the hosts line asks mdns4_minimal before resolve"
+    else
+        fail "the hosts line lacks mdns4_minimal before resolve: $(grep '^hosts:' /etc/nsswitch.conf)"
+    fi
     resolved=$(timeout 10 resolvectl mdns 2>&1 || true)
     if printf '%s\n' "$resolved" | grep -Eq '^Global: no[[:space:]]*$' &&
        ! printf '%s\n' "$resolved" | grep -Eq '^Link .*: yes[[:space:]]*$'; then

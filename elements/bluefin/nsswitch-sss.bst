@@ -66,3 +66,6 @@ config:
       cat "%{install-root}%{sysconfdir}/nsswitch.conf" >&2
       exit 1
     }
+    # The reference copy that tuna/nsswitch-migrate.bst restores on a machine
+    # left with the stock file.
+    install -Dm644 "%{install-root}%{sysconfdir}/nsswitch.conf" "%{install-root}%{datadir}/ohio/nsswitch.conf"
