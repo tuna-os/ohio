@@ -1,6 +1,9 @@
+from pathlib import Path
+import sys
 import unittest
 
-from strip_own_size import check
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from strip_own_size import check  # noqa: E402
 
 TOLD = "[1.0] xdg_toplevel#81.configure(440, 1040, array[4])\n"
 

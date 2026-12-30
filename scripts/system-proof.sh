@@ -656,6 +656,22 @@ if [ "$shell" = runa-tuna ]; then
     esac
 fi
 
+echo "Scroll mode"
+# A window that draws its own size after its first configure must be told its
+# column size again, not shown squeezed into the column (tuna-desktop#3698).
+layout=$(gsettings get org.tuna.shell.wm layout-mode)
+gsettings set org.tuna.shell.wm layout-mode scrolling
+sleep 2
+display=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
+WAYLAND_DISPLAY=${display:-wayland-0} GDK_BACKEND=wayland WAYLAND_DEBUG=1 \
+    timeout 30 gjs /var/tmp/strip-own-size.js >/dev/null 2>/var/tmp/strip-own-size.log
+if result=$(python3 -I /var/tmp/strip_own_size.py /var/tmp/strip-own-size.log); then
+    ok "scroll mode: $result"
+else
+    fail "scroll mode: $result"
+fi
+gsettings set org.tuna.shell.wm layout-mode "$layout"
+
 echo "System targets"
 # elements/tuna/tuna-desktop.bst now carries the GDM session-registration fix
 # (tuna-desktop#1846), so problems here fail the proof by default.
@@ -698,22 +714,6 @@ if timeout 30 gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
 else
     tfail "org.freedesktop.UPower.PowerProfiles did not answer within 30 s"
 fi
-
-echo "Scroll mode"
-# A window that draws its own size after its first configure must be told its
-# column size again, not shown squeezed into the column (tuna-desktop#3698).
-layout=$(gsettings get org.tuna.shell.wm layout-mode)
-gsettings set org.tuna.shell.wm layout-mode scrolling
-sleep 2
-display=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
-WAYLAND_DISPLAY=${display:-wayland-0} GDK_BACKEND=wayland WAYLAND_DEBUG=1 \
-    timeout 30 gjs /var/tmp/strip-own-size.js >/dev/null 2>/var/tmp/strip-own-size.log
-if result=$(python3 -I /var/tmp/strip_own_size.py /var/tmp/strip-own-size.log); then
-    ok "scroll mode: $result"
-else
-    fail "scroll mode: $result"
-fi
-gsettings set org.tuna.shell.wm layout-mode "$layout"
 
 echo "bluefin-cli migration"
 # Last, because it changes the Homebrew prefix.
