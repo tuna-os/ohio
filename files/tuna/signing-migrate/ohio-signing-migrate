@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Keep signature checking on when an older /etc policy.json was carried over.
+
+bootc's /etc merge keeps a locally changed /etc/containers/policy.json, so an
+install can end up without the sigstoreSigned scopes for Ohio's repositories
+that the image ships. Pulls then fall to the permissive docker default and
+updates are not checked (tuna-os/ohio#579).
+
+This adds only the missing Ohio scopes. A scope that already covers a
+repository, however strict or loose, is someone's choice and is left alone.
+Nothing is added unless the key and the registries.d file that the scope needs
+are present, since a scope without them stops every update.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+# Shared modules: the installed location first, then the source tree (tests).
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent.parent / "migrate-common")):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_etc_migrate import (  # noqa: E402
+    apply_text_plans,
+    is_held_after_rollback,
+    rollback_text_backup,
+    sha256_text,
+    write_status,
+)
+
+TOOL = "ohio-signing-migrate"
+REPOSITORIES = ("ghcr.io/tuna-os/ohio", "ghcr.io/tuna-os/ohio-nvidia")
+KEY_PATH = "/usr/lib/pki/containers/tuna-os.pub"
+POLICY_PATH = "/etc/containers/policy.json"
+REGISTRIES_PATH = "/etc/containers/registries.d/tuna-os.yaml"
+BACKUP_REL = "var/lib/ohio/signing-backups"
+STATUS_REL = "run/ohio-signing-migrate/status.json"
+
+
+def scope() -> list[dict]:
+    return [{"type": "sigstoreSigned", "keyPath": KEY_PATH, "signedIdentity": {"type": "matchRepository"}}]
+
+
+@dataclass
+class Plan:
+    original_text: str
+    migrated_text: str
+    mode: int
+    service: str = "policy.json"
+    path: str = POLICY_PATH
+    removed_lines: list = field(default_factory=list)
+    adjusted_lines: list = field(default_factory=list)
+
+    @property
+    def original_sha256(self) -> str:
+        return sha256_text(self.original_text)
+
+    @property
+    def migrated_sha256(self) -> str:
+        return sha256_text(self.migrated_text)
+
+
+def covering_scopes(repository: str) -> list[str]:
+    """The docker scopes that would apply to repository, most specific first."""
+    parts = repository.split("/")
+    return ["/".join(parts[:n]) for n in range(len(parts), 0, -1)] + ["*.io"]
+
+
+def plan_migration(root: Path) -> tuple[Plan | None, str]:
+    """Return (plan, state). A plan of None means nothing is to be written."""
+    policy = root / POLICY_PATH.lstrip("/")
+    if policy.is_symlink() or not policy.is_file():
+        return None, "manual: policy.json is missing or a symlink"
+    text = policy.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+        docker = data.setdefault("transports", {}).setdefault("docker", {})
+        missing = [r for r in REPOSITORIES if not any(s in docker for s in covering_scopes(r))]
+    except (ValueError, AttributeError, TypeError):
+        return None, "manual: policy.json is not a valid policy"
+    if not missing:
+        return None, "current"
+
+    if not (root / KEY_PATH.lstrip("/")).is_file():
+        return None, f"manual: {KEY_PATH} is missing"
+    registries = root / REGISTRIES_PATH.lstrip("/")
+    configured = registries.read_text(encoding="utf-8") if registries.is_file() else ""
+    if any(f"{r}:" not in configured for r in missing):
+        return None, f"manual: {REGISTRIES_PATH} does not cover Ohio's repositories"
+
+    for repository in missing:
+        docker[repository] = scope()
+    mode = stat.S_IMODE(policy.stat().st_mode)
+    return Plan(text, json.dumps(data, indent=4) + "\n", mode), "stale"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=("check", "boot", "apply", "rollback"))
+    parser.add_argument("--root", type=Path, default=Path("/"))
+    parser.add_argument("--backup-id")
+    args = parser.parse_args(argv)
+    root = args.root
+    backups = root / BACKUP_REL
+
+    if args.command == "rollback":
+        result = rollback_text_backup(root, backups, args.backup_id, "signature policy")
+        print(f"{TOOL}: restored {', '.join(result['restored'])}")
+        return 0
+
+    plan, state = plan_migration(root)
+    if plan and args.command == "boot" and is_held_after_rollback(root, [plan], backups):
+        plan, state = None, "held after rollback"
+    applied = None
+    if plan and args.command in ("boot", "apply"):
+        applied = apply_text_plans(root, [plan], backups)
+        state = "repaired"
+
+    status = root / STATUS_REL
+    status.parent.mkdir(parents=True, exist_ok=True)
+    write_status(status, {"state": state, "backup_id": applied and applied["backup_id"]}, TOOL)
+    print(f"{TOOL}: {state}")
+    return 1 if args.command == "check" and state != "current" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
