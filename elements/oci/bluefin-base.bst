@@ -107,6 +107,12 @@ config:
     - |
       python3 /desktop-check-tool/desktop-check-tool/check_desktop_entries.py --root /layer
 
+    # Artifacts keep only the executable bit, so the drop-ins arrive as 0600 and
+    # visudo -c rejects them (tuna-os/ohio#591). Set here, the image default has
+    # the right mode and /etc is never edited at boot.
+    - |
+      chmod 0440 /layer/etc/sudoers.d/*
+
     - |
       python3 /desktop-check-tool/desktop-check-tool/check_sudoers.py --root /layer
 
