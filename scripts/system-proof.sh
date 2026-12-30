@@ -36,7 +36,9 @@
 #   - gvfs ships the OneDrive backend (.mount file and its daemon);
 #   - automatic updates run from tuna-update's timers, and uupd's is off;
 #   - the shell's update indicator reads the image status tuna-update
-#     publishes.
+#     publishes;
+#   - in scroll mode, a window that draws its own size is told its column
+#     size again.
 # Known issues (KNOWN lines) are reported without failing.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
@@ -80,7 +82,8 @@ if [ "$payload" = 1 ]; then
     fi
 fi
 
-for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
+for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py \
+        strip-own-size.js strip_own_size.py; do
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
 done
 
@@ -561,6 +564,22 @@ else:
         ok "no BrokenPipe errors from tuna-ext-* in this boot's journal"
     fi
 fi
+
+echo "Scroll mode"
+# A window that draws its own size after its first configure must be told its
+# column size again, not shown squeezed into the column (tuna-desktop#3698).
+layout=$(gsettings get org.tuna.shell.wm layout-mode)
+gsettings set org.tuna.shell.wm layout-mode scrolling
+sleep 2
+display=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
+WAYLAND_DISPLAY=${display:-wayland-0} GDK_BACKEND=wayland WAYLAND_DEBUG=1 \
+    timeout 30 gjs /var/tmp/strip-own-size.js >/dev/null 2>/var/tmp/strip-own-size.log
+if result=$(python3 -I /var/tmp/strip_own_size.py /var/tmp/strip-own-size.log); then
+    ok "scroll mode: $result"
+else
+    fail "scroll mode: $result"
+fi
+gsettings set org.tuna.shell.wm layout-mode "$layout"
 
 echo "Cloud drive backends"
 # Google Drive is absent on purpose: gvfs is built with -Dgoogle=false because libgdata needs libsoup 2.
