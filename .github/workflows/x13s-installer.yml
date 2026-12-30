@@ -27,8 +27,10 @@ jobs:
       packages: write
     env:
       BASE: ghcr.io/${{ github.repository_owner }}/ohio:aarch64-experimental
-      # Installed systems take their updates from this tag.
-      IMAGE: ghcr.io/${{ github.repository_owner }}/ohio-x13s:installer
+      # The ISO is made from the candidate. Installed systems take their updates
+      # from UPDATE_REF, which only the publish job moves, after the VM test.
+      IMAGE: ghcr.io/${{ github.repository_owner }}/ohio-x13s:installer-candidate
+      UPDATE_REF: ghcr.io/${{ github.repository_owner }}/ohio-x13s:installer
     steps:
       - name: Free disk space
         uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
@@ -57,6 +59,7 @@ jobs:
           set -euo pipefail
           echo "$GITHUB_TOKEN" | sudo podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
           sudo ./scripts/x13s-image.sh "$BASE" "$IMAGE"
+          sudo ./scripts/x13s-check.sh "$IMAGE"
           sudo podman push --compression-format=zstd "$IMAGE"
 
       - name: Build the installer ISO
@@ -64,7 +67,7 @@ jobs:
           set -euo pipefail
           printf '%s\n' "$IMAGE" > ohio/payload_ref
           sudo mkdir -p /var/iso-build
-          sudo "$(command -v just)" TUNA_UPDATE_REF="$IMAGE" output_dir=/var/iso-build iso-sd-boot ohio
+          sudo "$(command -v just)" TUNA_UPDATE_REF="$UPDATE_REF" output_dir=/var/iso-build iso-sd-boot ohio
           mkdir -p output
           sudo mv /var/iso-build/ohio-live.iso output/ohio-x13s-installer.iso
           sudo cp /var/iso-build/ohio-payload-ref output/
@@ -118,7 +121,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    name: Publish the tested ISO to GHCR
+    name: Publish the tested image and ISO to GHCR
     needs: [installer, install-test]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
@@ -131,6 +134,21 @@ jobs:
           path: output
 
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      # Before the ISO, so that a new ISO never installs a system whose update
+      # tag still names an older image. ohio-payload-ref is the digest that the
+      # ISO was made from.
+      - name: Give installed systems the tested image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ghcr.io/${{ github.repository_owner }}/ohio-x13s
+        run: |
+          set -euo pipefail
+          tested=$(tr -d '[:space:]' < output/ohio-payload-ref)
+          [[ "$tested" =~ ^"$REPOSITORY"@sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected payload $tested"; exit 1; }
+          echo "$GITHUB_TOKEN" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          oras tag "$tested" installer
+          echo "Updates: \`$REPOSITORY:installer\` is now \`${tested#*@}\`" >> "$GITHUB_STEP_SUMMARY"
 
       # The same bytes the VM installed from. ghcr.io/tuna-os/ohio-x13s is
       # public, so this tag can be pulled without signing in.
