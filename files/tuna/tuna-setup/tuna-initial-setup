@@ -1,21 +1,37 @@
 #!/bin/sh
+# Starts Initial Setup: `--existing-user` for a person's first login, `--new-user`
+# for the setup of a computer with no account. app= in the configuration names
+# the program; GNOME Initial Setup takes over when tuna-setup can't do it.
 conf=${TUNA_INITIAL_SETUP_CONF:-/etc/tuna/initial-setup.conf}
 gnome_initial_setup=${GNOME_INITIAL_SETUP:-/usr/libexec/gnome-initial-setup}
-done_stamp="${XDG_CONFIG_HOME:-$HOME/.config}/gnome-initial-setup-done"
+config_home=${XDG_CONFIG_HOME:-$HOME/.config}
+
+# The stamp a finished run writes. A first login after new-account setup already
+# has gnome-initial-setup-done, so it is told by the AI Assistant's stamp.
+mode=--existing-user
+key=app
+done_stamp="$config_home/gnome-initial-setup-ai-assistant-done"
+if [ "${1:-}" = --new-user ]; then
+    mode=
+    key=new_account_app
+    done_stamp="$config_home/gnome-initial-setup-done"
+fi
 
 configured_app() {
-    sed -n 's/^app=\(.*\)$/\1/p' "$conf" 2>/dev/null | tail -n 1
+    sed -n "s/^$key=\(.*\)\$/\1/p" "$conf" 2>/dev/null | tail -n 1
 }
 
 run_gnome_initial_setup() {
-    exec "$gnome_initial_setup" --existing-user
+    # $mode is one word or nothing.
+    exec "$gnome_initial_setup" $mode
 }
 
 app=${TUNA_INITIAL_SETUP:-$(configured_app)}
+program=$(command -v tuna-setup)
 
-[ "$app" = tuna-setup ] && command -v tuna-setup >/dev/null || run_gnome_initial_setup
+[ "$app" = tuna-setup ] && [ -n "$program" ] || run_gnome_initial_setup
 
-tuna-setup --existing-user
+"$program" $mode
 status=$?
 [ -e "$done_stamp" ] && exit "$status"
 echo "tuna-setup exited with $status before finishing; starting gnome-initial-setup" >&2
