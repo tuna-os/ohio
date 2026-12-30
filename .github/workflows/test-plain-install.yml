@@ -30,6 +30,7 @@ on:
       - 'scripts/desktop-fastfetch-proof.sh'
       - 'scripts/valent-proof.sh'
       - 'scripts/fastfetch-ocr-match.sh'
+      - 'scripts/check_show_apps_icon.py'
       - 'scripts/vte_term.py'
       - 'scripts/spiel-proof.py'
       - 'scripts/orca-spiel-proof.py'

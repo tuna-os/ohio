@@ -14,12 +14,16 @@
 # terminal, the proof types <password> into it. A failure leaves the session's
 # state in desktop-session-state.log beside <out.png>.
 #
-#   desktop-fastfetch-proof.sh <ssh_port> <monitor_socket> <user> <password> <out.png>
+#   desktop-fastfetch-proof.sh <ssh_port> <monitor_socket> <user> <password> \
+#       <out.png> <boot_screenshot>
+#
+# <boot_screenshot> is the frame plain-wait-boot took of the booted desktop:
+# the proof checks the dock's Show Apps icon in it, and only warns.
 #
 # Needs sshpass, socat, imagemagick and tesseract on the host.
 set -euo pipefail
 
-PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT=${5:?}
+PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT=${5:?}; BOOT_SHOT=${6:?}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
       -o ConnectTimeout=5 -o PreferredAuthentications=password)
@@ -92,6 +96,15 @@ sleep 20
 # screenshot; the script fails at the end.
 BRANDING=0
 bash "$HERE/branding-proof.sh" "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" || BRANDING=$?
+# Show Apps in the dock is a 3x3 dot grid (tuna-os/tuna-desktop#3727). Read it
+# from the boot screenshot, taken before this proof: the frames taken here may be
+# dimmed by the keyring prompt. Only a warning, so that it cannot hold back a
+# promotion.
+# In CI QEMU runs under sudo, so the dump may belong to root.
+[ ! -e "$BOOT_SHOT" ] || [ -r "$BOOT_SHOT" ] || sudo chown "$(id -u):$(id -g)" "$BOOT_SHOT"
+SHOW_APPS=$(python3 "$HERE/check_show_apps_icon.py" "$BOOT_SHOT" 2>&1) ||
+    echo "::warning::Show Apps icon: ${SHOW_APPS##*$'\n'}"
+echo "$SHOW_APPS"
 
 APP=org.tunaos.blueshell
 BLUESHELL=0

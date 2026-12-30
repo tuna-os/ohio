@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
+from scripts.test_show_apps_icon import DOTS, screenshot
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 APP = "org.tunaos.blueshell"
 
@@ -73,6 +75,7 @@ fi
     "coredumpctl": 'echo "no coredumps"\n',
     "sudo": '[ "$1" != -n ] || shift\nexec "$@"\n',
     "journalctl": 'echo "preinstall journal"\n',
+    "chown": 'chmod u+r "$2"\n',
     "pgrep": "exit 1\n",
     "sleep": "exit 0\n",
 }
@@ -80,7 +83,7 @@ fi
 
 class DesktopFastfetchProof(unittest.TestCase):
     def run_proof(self, declared="1", ready_after=0, running=APP, branding=0,
-                  display="on", shown_at=1):
+                  display="on", shown_at=1, boot=screenshot(), boot_mode=0o644):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             bindir = root / "bin"
@@ -89,9 +92,18 @@ class DesktopFastfetchProof(unittest.TestCase):
                 stub = bindir / name
                 stub.write_text("#!/usr/bin/bash\n" + body)
                 stub.chmod(0o755)
-            for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh"):
+            for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh",
+                         "check_show_apps_icon.py"):
                 shutil.copy(SCRIPTS / name, root / name)
+            # The frame plain-wait-boot left. A PGM, so that the checker reads
+            # it without the stubbed convert. The branding proof's own frame has
+            # no grid: it may be dimmed by the keyring prompt.
+            if boot is not None:
+                (root / "boot.ppm").write_bytes(boot)
+                (root / "boot.ppm").chmod(boot_mode)
+            (root / "desktop.pgm").write_bytes(screenshot(dots=[]))
             (root / "branding-proof.sh").write_text(
+                f'cp "$FAKE_DIR/desktop.pgm" "$5/desktop-wallpaper.png"\n'
                 f'echo "  FAIL: stub check" >"$5/branding-proof.log"\nexit {branding}\n')
             (root / "monitor").touch()
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
@@ -99,8 +111,8 @@ class DesktopFastfetchProof(unittest.TestCase):
                        FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at))
             result = subprocess.run(
                 ["bash", str(root / "desktop-fastfetch-proof.sh"), "22", str(root / "monitor"),
-                 "u", "p", str(root / "out.png")],
-                capture_output=True, text=True, env=env, timeout=60)
+                 "u", "p", str(root / "out.png"), str(root / "boot.ppm")],
+                capture_output=True, text=True, env=env, cwd=d, timeout=60)
             state = root / "desktop-session-state.log"
             self.state = state.read_text() if state.exists() else None
             launch, calls = root / "launch", root / "calls"
@@ -198,6 +210,39 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertIn("::warning::the installed payload has no Blueshell", r.stdout)
         self.assertIn("/var/tmp/vte_term.py", self.launch)
         self.assertFalse([c for c in self.calls if c.startswith("flatpak info")])
+
+    def test_the_show_apps_grid_is_read_from_the_boot_screenshot(self):
+        r = self.run_proof()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OHIO_SHOW_APPS_OK nine dots", r.stdout)
+        self.assertNotIn("::warning::Show Apps icon", r.stdout)
+
+    def test_no_show_apps_grid_warns_without_failing(self):
+        r = self.run_proof(boot=screenshot(dots=DOTS[:-1]))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps icon: OHIO_SHOW_APPS_FAIL no 3x3 dot grid found", r.stdout)
+        self.assertIn("hidden, covered or dimmed", r.stdout)
+
+    def test_a_missing_boot_screenshot_warns_without_failing(self):
+        r = self.run_proof(boot=None)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps icon: ", r.stdout)
+        self.assertNotIn("no 3x3 dot grid", r.stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_a_boot_screenshot_that_belongs_to_root_is_taken_over(self):
+        # In CI QEMU runs under sudo; the chown stub stands in for the takeover.
+        r = self.run_proof(boot_mode=0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OHIO_SHOW_APPS_OK nine dots", r.stdout)
+
+    def test_the_install_test_passes_the_frame_plain_wait_boot_writes(self):
+        justfile = (SCRIPTS.parent / "iso.justfile").read_text()
+        call = justfile[justfile.index("./scripts/desktop-fastfetch-proof.sh"):]
+        call = call[:call.index("\n    fi\n")]
+        frame = "/tmp/plain-screenshot-final.ppm"
+        self.assertIn(f'"{frame}"', call)
+        self.assertIn(f'"{frame}"', justfile[justfile.index("\nplain-wait-boot target:"):])
 
     def test_branding_failure_still_fails_at_the_end(self):
         r = self.run_proof(branding=1)

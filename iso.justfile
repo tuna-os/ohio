@@ -582,7 +582,8 @@ plain-test-qemu target installer_channel="stable":
     if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
         ./scripts/desktop-fastfetch-proof.sh {{installed-ssh-port}} \
             "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
-            "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}"
+            "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}" \
+            "/tmp/plain-screenshot-final.ppm"
     fi
     # INITIAL_SETUP_PROOF=1: the install has no user, so the unit from
     # scripts/initial-setup-proof-prepare.sh prints a serial marker once
