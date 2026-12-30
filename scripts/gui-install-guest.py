@@ -4,7 +4,7 @@
 Runs inside the live QEMU guest as liveuser over SSH. Verifies the installer
 picks Ohio's catalog configuration (btrfs, not XFS, with the embedded Ohio
 image), drives a plain install with the requested user account, and waits for
-the Done page ("Finished!") without clicking Reboot Now so the caller can patch
+the Done page ("Ohio is installed") without clicking Restart now so the caller can patch
 serial console args and prepare desktop proofs before shutting down.
 """
 
@@ -536,14 +536,44 @@ def dump_tree(root, max_nodes: int = DUMP_MAX_NODES) -> str:
 def write_dump(path: str | None, reason: str, root) -> str:
     """Append a tree dump under a heading to path (when set); return the dump."""
     dump = dump_tree(root)
-    if path:
-        try:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(f"=== {reason} (t={time.strftime('%H:%M:%S')}) ===\n{dump}\n\n")
-        except OSError as exc:
-            print(f"[gui-install] Cannot write {path}: {exc}", flush=True)
+    append_log(path, reason, dump)
     return dump
+
+
+def focus_report(win, atspi, win_w: int, win_h: int) -> str:
+    """One line per fact on who holds focus: the focused node and every window."""
+    try:
+        focused = find_focused_node(win, atspi, win_w, win_h=win_h)
+        lines = [
+            "focused="
+            + ("none" if focused is None else f"[{_role_name(focused)}] {focused.get_name()!r}")
+        ]
+        desktop = atspi.get_desktop(0)
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app is None:
+                continue
+            for j in range(app.get_child_count()):
+                child = app.get_child_at_index(j)
+                if child is not None:
+                    lines.append(
+                        f"window {app.get_name()!r} {child.get_name()!r} "
+                        f"states={','.join(_state_names(child))}"
+                    )
+    except Exception as exc:
+        return f"(focus report failed: {exc})"
+    return "\n".join(lines)
+
+
+def append_log(path: str | None, heading: str, body: str) -> None:
+    if not path:
+        return
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"=== {heading} (t={time.strftime('%H:%M:%S')}) ===\n{body}\n\n")
+    except OSError as exc:
+        print(f"[gui-install] Cannot write {path}: {exc}", flush=True)
 
 
 def send_return(atspi) -> bool:
@@ -975,7 +1005,16 @@ def drive_wizard(
         if "installation failed" in lower or find_button(win, atspi, win_w, "Try Again", win_h=win_h) is not None:
             raise RuntimeError(f"GUI installer reported installation failed:\n{joined}")
 
-        if "finished!" in lower or find_button(win, atspi, win_w, "Reboot Now", win_h=win_h) is not None:
+        # bootc-installer 3.0.0 renames the template's "Finished!" / "Reboot
+        # Now" to "Ohio is installed" / "Restart now" when it shows the page.
+        if (
+            "finished!" in lower
+            or find_button(win, atspi, win_w, "Reboot Now", win_h=win_h) is not None
+            or (
+                "is installed" in lower
+                and find_button(win, atspi, win_w, "Restart now", win_h=win_h) is not None
+            )
+        ):
             log_stage("done")
             return {"finished": True, "summary": joined}
 
@@ -1103,6 +1142,19 @@ def drive_wizard(
                     now = time.monotonic()
                     if welcome_last_try is None or now - welcome_last_try >= welcome_settle:
                         method = ("action", "keyboard", "button", "host-sendkey")[welcome_tries % 4]
+                        # Two rounds of the four methods, plus the state after
+                        # the last one. Each report shows what the method before
+                        # it left behind.
+                        if welcome_tries < 9:
+                            append_log(
+                                atspi_log,
+                                f"welcome before {method}",
+                                focus_report(win, atspi, win_w, win_h),
+                            )
+                        # A whole round changed nothing: have the host picture
+                        # the screen now, before it can blank.
+                        if welcome_tries == 4:
+                            print("[gui-install] Requesting host screendump", flush=True)
                         welcome_tries += 1
                         welcome_last_try = now
                         print(f"[gui-install] Welcome: trying {method}", flush=True)

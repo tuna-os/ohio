@@ -39,7 +39,7 @@ tunaOS's generators made. The build does not render them.
 | Wallpaper | TunaOS's default anime painting (albacore's, a fish by the sea), `/usr/share/backgrounds/tunaos/tunaos-default.jpg` (also `ohio.jpg`), for the light and dark styles and the lock screen, and listed in Settings' Appearance page | `tuna/branding.bst` |
 | Accent | the record's `gnome_accent` as the schema default, which every session reads unless its own settings change it | `tuna/branding.bst` (rendered `zz1-tunaos-ohio-accent.gschema.override`) |
 | fastfetch | TunaOS's layout, rendered: the record's emoji as coloured ASCII art over the name, and beside it `<name> · part of <project>`, the base and the system. Plain `fastfetch` reads `/etc/xdg/fastfetch/config.jsonc` after the user's own config; `neofetch` runs `fastfetch` | `tuna/branding.bst`; `bluefin/common.bst` removes common's `ublue-fastfetch` aliases |
-| Boot splash | `splash` on every install and upgrade (bootc `kargs.d`, never `quiet`), and Plymouth's bgrt theme: the firmware logo with Ohio's boot logo as the watermark, in the initramfs, so the LUKS passphrase prompt is graphical | `tuna/splash-kargs.bst`, `bluefin/plymouth-bluefin-theme.bst` (replaces GNOME OS's theme in the junction, so the initramfs carries it) |
+| Boot splash | `splash` on every install and upgrade (bootc `kargs.d`, never `quiet`), and Ohio's own Plymouth theme, `ohio`, in the initramfs, so the LUKS passphrase prompt is graphical ([Boot splash](#boot-splash)) | `tuna/splash-kargs.bst`, `bluefin/plymouth-bluefin-theme.bst` (replaces GNOME OS's theme in the junction, so the initramfs carries it) |
 | Terminal | Blueshell Flatpak, the only terminal | `tuna/blueshell.bst` |
 | Identity file | `/usr/share/tunaos/identity.env`, which TunaOS's desktop scripts and checks read | `tuna/branding.bst` (rendered) |
 | Runtime check | `tunaos-sibling-branding.service` prints `TUNAOS_BRANDING_OK` or `TUNAOS_BRANDING_FAIL` at each boot; the ISO boot gate needs `TUNAOS_BRANDING_OK` | `tuna/branding.bst` (rendered) |
@@ -53,6 +53,39 @@ pinned commit and checks it against the sha256 in tunaOS's
 [anime-wallpaper record](https://github.com/tuna-os/tunaOS/blob/main/docs/branding/anime-wallpapers.md).
 GNOME's own backgrounds (`gnome-backgrounds`) stay installed for users to
 choose.
+
+### Boot splash
+
+Fireflies wander over the whole screen, above a corn field under a night sky.
+
+![Boot, the passphrase prompt, Caps Lock and an offline update](images/boot-splash.png)
+
+The theme is a Plymouth `script` theme (`files/plymouth/ohio/ohio.script`),
+since `two-step` can only animate one fixed rectangle. It shows at boot,
+shutdown, reboot and offline updates, and the fireflies keep flying behind the
+passphrase prompt.
+
+The script draws the prompt itself, so a change to it can lock people out of
+their disk: test it at a real passphrase prompt. Plymouth's own code still
+reads the keyboard and toggles the boot log on Escape.
+
+- Unlike bgrt, there is no keyboard layout name under the box: the script API
+  has none.
+- The Caps Lock arrow is dropped after any change of screens, because the
+  script keeps the keyboard it started with and asking a removed one crashes
+  plymouthd.
+- On a HiDPI screen Plymouth picks scale 2 and enlarges every image, so sizes
+  stay right and edges are a little soft.
+- The firmware's logo no longer shows under the splash.
+
+`scripts/make-plymouth-theme.py` draws the images; the PNGs are committed. All
+shapes are Ohio's own, and the name is the outline from the lettermark.
+
+gnome-build-meta builds the initramfs from a fixed list that names bgrt and
+two-step. Its patch `0111-initramfs-selected-plymouth-theme.patch` adds the
+selected theme and its plugin; without it the passphrase prompt is in text
+mode. `branding/patches/plymouth-ohio-theme.patch` selects the theme until
+`tunaos.toml` does.
 
 ### Terminal
 
@@ -120,7 +153,7 @@ resolve to the same app.
 - [test-luks-install](../.github/workflows/test-luks-install.yml) requires
   the installed boot to have `splash` and the passphrase prompt to be
   Plymouth's graphical splash with Ohio's watermark (`luks-unlock.py
-  splash-check`, which finds the logo where bgrt draws it). The test boots
+  splash-check`, which finds the name where the theme draws it). The test boots
   with `plymouth.ignore-serial-consoles`, because a serial console otherwise
   puts Plymouth in text mode. The prompt is uploaded as
   `luks-e2e-screenshots-<channel>`.

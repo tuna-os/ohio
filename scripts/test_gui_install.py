@@ -466,6 +466,23 @@ class GuiInstallTests(unittest.TestCase):
         self.assertTrue(outcome["finished"])
         self.assertIn("Stage: confirm", out.getvalue())
 
+    def test_done_page_headed_is_installed_finishes_without_restarting(self):
+        # The Done page as the accessible tree showed it after "Installation
+        # complete!": no "Finished!" label and no "Reboot Now" button.
+        clicks = []
+        done = self._window_with_pages(
+            [
+                FakeNode("Ohio is installed", FakeAtspi.Role.LABEL),
+                FakeNode("Remove the installation media and restart the computer.", FakeAtspi.Role.LABEL),
+                FakeNode("Show Log", FakeAtspi.Role.PUSH_BUTTON),
+                FakeNode("Restart now", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: clicks.append("restart")),
+            ],
+            next_sensitive=False,
+        )
+        outcome = self._drive_confirm(done)
+        self.assertTrue(outcome["finished"])
+        self.assertEqual(clicks, [])
+
     def test_welcome_fallback_never_clicks_install_after_a_later_stage(self):
         clicks = []
         seen = {"user": False}
@@ -767,6 +784,7 @@ case "$cmd" in
     *"gui-install-guest.py"*)
         echo "[gui-install] Stage: welcome"
         echo "[gui-install] Requesting host sendkey: ret"
+        echo "[gui-install] Requesting host screendump"
         exit "${{FAKE_GUI_RC:-0}}"
         ;;
 esac
@@ -808,6 +826,9 @@ printf '%s\\n' "$line" >> "{calls}"
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             recorded = calls.read_text(encoding="utf-8").splitlines()
             self.assertIn("sendkey ret", recorded)
+            self.assertIn(
+                f"screendump {root}/output/gui-installer-screen.png -f png", recorded
+            )
 
             # Non-zero exit from gui-install-guest.py must not be masked by the pipe.
             env_fail = dict(env, FAKE_GUI_RC="7")
@@ -820,6 +841,54 @@ printf '%s\\n' "$line" >> "{calls}"
                 check=False,
             )
             self.assertEqual(res_fail.returncode, 7, msg=res_fail.stdout + res_fail.stderr)
+
+    def test_welcome_that_never_advances_logs_focus_and_asks_for_one_screendump(self):
+        # Run 52647148830: every method was tried, the page never changed, and
+        # the tree dumps could not tell a covered or unfocused window apart from
+        # a Return that never arrived.
+        installer = self._welcome_window()
+        other = FakeNode(
+            "Other window",
+            FakeAtspi.Role.FRAME,
+            states=("visible", "showing", "active"),
+        )
+        desktop = FakeNode(
+            children=[
+                FakeNode("bootc-installer", children=[installer]),
+                FakeNode("other-app", children=[other]),
+            ]
+        )
+
+        class DesktopAtspi(FakeAtspi):
+            key_events: list = []
+
+            @staticmethod
+            def get_desktop(_index):
+                return desktop
+
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+            log = Path(tmp) / "atspi.log"
+            with self.assertRaisesRegex(RuntimeError, "stalled"):
+                self.drv.drive_wizard(
+                    get_window=lambda: installer,
+                    atspi=DesktopAtspi,
+                    fullname="Test",
+                    username="tester",
+                    password="tester",
+                    expected_image="ghcr.io/tuna-os/ohio:stable",
+                    poll_interval=0.01,
+                    timeout=60.0,
+                    stall_timeout=0.5,
+                    welcome_settle=0.01,
+                    atspi_log=str(log),
+                )
+            dump = log.read_text(encoding="utf-8")
+        self.assertRegex(dump, r"=== welcome before keyboard \(t=[0-9:]+\) ===\nfocused=none")
+        self.assertIn("window 'other-app' 'Other window' states=active,showing,visible", dump)
+        self.assertEqual(out.getvalue().count("[gui-install] Requesting host screendump"), 1)
+        # Bounded: a stall must not fill the log with one report per attempt.
+        self.assertEqual(dump.count("welcome before "), 9)
 
     def test_stall_raises_with_tree_dump_before_overall_timeout(self):
         win = self._welcome_window()
