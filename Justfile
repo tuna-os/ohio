@@ -158,6 +158,7 @@ validate:
     python3 -m unittest scripts.test_signing_migrate
     python3 -m unittest scripts.test_fstrim
     python3 -m unittest scripts.test_sudoers_modes
+    python3 -m unittest scripts.test_cjk_fonts
     python3 -m unittest scripts.test_bst_progress
     python3 -m unittest scripts.test_cas_restore_stream
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow scripts.test_image_installer_workflow
