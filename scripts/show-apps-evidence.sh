@@ -8,6 +8,9 @@
 #   show-apps-hover.png     the screen with the pointer over Show Apps
 #   show-apps-evidence.log  image, renderer, Mesa, icon theme and Runa's log
 #
+# OHIO_PAYLOAD_REF_FILE names the file in which iso-sd-boot recorded the
+# published image it put on the ISO; its revision is looked up from the host.
+#
 # The pointer moves through absolute events to the VM's USB tablet, over the
 # QMP socket at <monitor_socket>.qmp (plain-test-qemu in iso.justfile).
 # Best effort: every step is bounded, and a failed one only warns.
@@ -83,42 +86,56 @@ hover() {
     move $((WIDTH - 2)) $((HEIGHT / 2)) || warn "could not move the pointer away"
 }
 
+# The installed image was squashed into the ISO and never pushed, so its own
+# digest is in no registry: ask for the payload the ISO was built from.
+payload() {
+    local ref revision
+    echo >>"$LOG"
+    log "== Published payload"
+    ref=$(tr -d '[:space:]' 2>/dev/null <"${OHIO_PAYLOAD_REF_FILE:-}")
+    [[ "$ref" == *@sha256:* ]] || { warn "no pinned payload reference: image revision unknown"; return; }
+    log "payload: $ref"
+    revision=$(timeout 90 skopeo inspect --no-tags "docker://$ref" 2>>"$LOG" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["Labels"]["org.opencontainers.image.revision"])' 2>>"$LOG") ||
+        { warn "no revision label read from the payload"; return; }
+    log "org.opencontainers.image.revision: $revision"
+    log "Runa and Rune revisions: the image does not expose them; see https://github.com/tuna-os/ohio/blob/${revision}/elements/tuna/runa.bst"
+}
+
 hover
+payload
 
 # Older payloads must do too, so nothing here needs more than they have, and
 # runa-tuna is not run: an old one starts a second shell for --version.
 # shellcheck disable=SC2016 # expanded by the guest shell
-timeout 150 "${SSH[@]}" 'bash -s' >>"$LOG" 2>&1 <<'GUEST' || warn "could not collect everything from the installed system"
+timeout 150 "${SSH[@]}" 'bash -s' >>"$LOG" 2>&1 <<'GUEST' || warn "could not collect everything from the installed system: $(grep -o '^(failed: [^)]*)' "$LOG" | tr '\n' ' ')"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 failed=0
 section() { echo; echo "== $*"; }
 run() { timeout 20 "$@" </dev/null 2>&1 || { echo "(failed: $1)"; failed=1; }; }
+# files <find tests>: the matching files under /usr. find fails on a directory
+# that is missing or closed to the user, so only finding nothing is a failure.
+files() {
+    local found
+    found=$(timeout 30 find /usr/lib /usr/share '(' "$@" ')' </dev/null 2>/dev/null)
+    [ -n "$found" ] && echo "$found" || { echo "(failed: find $*)"; failed=1; }
+}
 
 section "Booted image"
 timeout 90 python3 - <<'PY' 2>&1 || { echo "(failed: image metadata)"; failed=1; }
 import json
 import subprocess
 
-
-def run(*command):
-    return subprocess.run(command, capture_output=True, text=True, timeout=30, check=True).stdout
-
-
-booted = json.loads(run("sudo", "-n", "bootc", "status", "--json"))["status"]["booted"]["image"]
-ref, digest = booted["image"]["image"], booted["imageDigest"]
-print("image:", ref)
-print("digest:", digest)
-repository = ref.split("@")[0]
-if ":" in repository.rsplit("/", 1)[-1]:
-    repository = repository.rsplit(":", 1)[0]
-labels = json.loads(run("skopeo", "inspect", "--no-tags", f"docker://{repository}@{digest}"))["Labels"]
-print("org.opencontainers.image.revision:", labels.get("org.opencontainers.image.revision", "(no label)"))
+status = subprocess.run(["sudo", "-n", "bootc", "status", "--json"],
+                        capture_output=True, text=True, timeout=30, check=True).stdout
+booted = json.loads(status)["status"]["booted"]["image"]
+print("image:", booted["image"]["image"])
+print("digest of the locally prepared image:", booted["imageDigest"])
 PY
 run cat /usr/lib/os-release
 
-section "Runa and Rune revisions"
-echo "the image does not expose them: read elements/tuna/runa.bst at the ohio revision above"
+section "Runa binary"
 run sha256sum /usr/bin/runa-tuna
 
 section "Renderer"
@@ -136,14 +153,14 @@ else
     echo "(runa-tuna is not running: lavapipe unknown)"
     failed=1
 fi
-run ls /usr/share/vulkan/icd.d
+files -path '*/vulkan/icd.d/*.json'
 
 section "GPU and DRM driver"
 for card in /sys/class/drm/card[0-9]; do echo "$card: $(readlink -f "$card/device/driver")"; done
 timeout 30 sudo -n journalctl -b -k --no-pager -o cat </dev/null 2>&1 | grep -iE 'virtio.*(gpu|drm)|\[drm\]'
 
 section "Mesa version"
-run find /usr/lib /usr/lib64 -name 'libgallium*.so' -o -name 'libvulkan_*.so'
+files -name 'libgallium*.so' -o -name 'libvulkan_*.so'
 
 section "Icon theme"
 run gsettings get org.gnome.desktop.interface icon-theme

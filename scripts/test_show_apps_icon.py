@@ -14,8 +14,18 @@ NO_GRID = ("no 3x3 dot grid found at the bottom of the screen "
            "(the dock may be hidden, covered or dimmed, or its icon wrong)")
 
 
-def screenshot(dots=DOTS, extra=(), background=40):
+# The dock: centred, its padding rows ending 34px past the Show Apps button's centre.
+DOCK = (193, 447, 109, 192)
+
+
+def screenshot(dots=DOTS, extra=(), background=40, dock=None, wallpaper=()):
     pixels = bytearray([background]) * (WIDTH * HEIGHT)
+    for x, y in wallpaper:
+        pixels[y * WIDTH + x] = 230
+    if dock:
+        left, right, top, bottom = dock
+        for y in range(top, bottom):
+            pixels[y * WIDTH + left:y * WIDTH + right] = bytes([40]) * (right - left)
 
     def paint(x, y):
         pixels[y * WIDTH + x] = 255
@@ -80,6 +90,30 @@ class ShowAppsIcon(unittest.TestCase):
     def test_a_grid_above_the_dock_does_not_count(self):
         high = [(x, y - 130) for x, y in DOTS]
         self.assertEqual(self.run_check(screenshot(dots=high)), NO_GRID)
+
+    def locate(self, **kwargs):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d, "shot.pgm")
+            path.write_bytes(screenshot(**kwargs))
+            return check.locate(path)[2:4]
+
+    def test_the_button_is_located_from_the_grid(self):
+        self.assertEqual(self.locate(), (412, 162))
+
+    def test_without_a_grid_bright_wallpaper_beside_the_dock_does_not_win(self):
+        shape = [(x, y) for x in range(388, 436) for y in range(138, 186)]
+        beside = [(x, y) for x in range(460, 480) for y in range(120, 195)]
+        self.assertEqual(self.locate(dots=[], extra=shape, background=90, dock=DOCK,
+                                     wallpaper=beside), (412, 150))
+
+    def test_without_a_grid_a_running_dot_in_the_dock_padding_does_not_matter(self):
+        dot = [(x, 182) for x in range(317, 323)]
+        self.assertEqual(self.locate(dots=[], extra=dot, background=90, dock=DOCK), (412, 150))
+
+    def test_without_a_grid_or_a_dock_the_usual_place_is_guessed(self):
+        for background in (40, 230):
+            with self.subTest(background=background):
+                self.assertEqual(self.locate(dots=[], background=background), (420, 150))
 
 
 if __name__ == "__main__":

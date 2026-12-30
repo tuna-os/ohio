@@ -585,6 +585,8 @@ plain-test-qemu target installer_channel="stable":
     # DESKTOP_PROOF=1: the install turned on autologin and sshd; prove a
     # terminal on the Tuna desktop runs fastfetch (after projectbluefin/utah).
     if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+        # What iso-sd-boot put on the ISO, for the Show Apps evidence.
+        OHIO_PAYLOAD_REF_FILE="{{output_dir}}/{{target}}-payload-ref" \
         ./scripts/desktop-fastfetch-proof.sh {{installed-ssh-port}} \
             "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
             "${DESKTOP_PROOF_OUT:-output/desktop-fastfetch.png}" \

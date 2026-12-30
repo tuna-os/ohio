@@ -95,6 +95,27 @@ def check(path: Path) -> str | None:
     return problem
 
 
+def dock_right(width: int, height: int, data: bytes) -> int | None:
+    """Where the dock's padding row ends: a centred run of one dark grey, or None.
+
+    The rounded corners make it about 34px past the last button's centre at 1x.
+    """
+    # The rows of its top and bottom padding, clear of the icons at 1x.
+    for up in (84, 18):
+        row = data[(height - up) * width:(height - up + 1) * width]
+        left = right = width // 2
+        fill = row[right]
+        while left > 0 and abs(row[left - 1] - fill) <= 5:
+            left -= 1
+        while right < width - 1 and abs(row[right + 1] - fill) <= 5:
+            right += 1
+        # Wallpaper runs to the screen's edge or lies off centre.
+        if (fill < 100 and 0 < left and right < width - 1 and right - left >= 100
+                and abs(left + right - (width - 1)) <= 8):
+            return right
+    return None
+
+
 def locate(path: Path) -> tuple[int, int, int, int, str]:
     """Screen width and height, the Show Apps button's centre, and how it was found."""
     width, height, data = read_pgm(path)
@@ -102,11 +123,11 @@ def locate(path: Path) -> tuple[int, int, int, int, str]:
               if data[y * width + x] >= BRIGHT}
     for cx, cy, _ in grids(dots(blobs(bright))):
         return width, height, round(cx), round(cy), "the 3x3 dot grid"
-    # Show Apps is the rightmost item of the centred dock, 50 rows from the bottom.
+    # Show Apps is the last item of the centred dock, 50 rows from the bottom.
     row = height - 50
-    right = [x for x, y in bright if width // 4 <= x < 3 * width // 4 and abs(y - row) <= 30]
-    if right:
-        return width, height, max(right) - 20, row, "no grid: the rightmost bright thing in the dock"
+    right = dock_right(width, height, data)
+    if right is not None:
+        return width, height, right - 34, row, "no grid: the end of the dock"
     return width, height, width // 2 + 100, row, "no grid: a guess from the dock's usual place"
 
 

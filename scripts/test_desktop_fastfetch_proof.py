@@ -12,10 +12,11 @@ import subprocess
 import tempfile
 import unittest
 
-from scripts.test_show_apps_icon import DOTS, screenshot
+from scripts.test_show_apps_icon import DOCK, DOTS, screenshot
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 APP = "org.tunaos.blueshell"
+PUBLISHED = "ghcr.io/tuna-os/ohio@sha256:" + "f" * 64
 
 STUBS = {
     "sshpass": r'''
@@ -95,7 +96,14 @@ fi
 [ -z "${FAKE_BOOTC_FAILS:-}" ] || exit 1
 echo '{"status": {"booted": {"image": {"image": {"image": "ghcr.io/tuna-os/ohio:testing"}, "imageDigest": "sha256:abc"}}}}'
 ''',
-    "skopeo": '''echo '{"Labels": {"org.opencontainers.image.revision": "0123abc"}}'\n''',
+    # Only the published payload is in a registry: the installed system's own
+    # digest is of an image the ISO build squashed and never pushed.
+    "skopeo": r'''
+[ "${*: -1}" = "docker://$FAKE_PUBLISHED" ] || exit 1
+echo '{"Labels": {"org.opencontainers.image.revision": "0123abc"}}'
+''',
+    # A directory it may not read, or that is not there, fails a find that found things.
+    "find": 'echo /usr/lib/libgallium-25.so; exit 1\n',
     "gsettings": 'echo "\'Adwaita\'"\n',
     "chown": 'chmod u+r "$2"\n',
     "pgrep": "exit 1\n",
@@ -131,7 +139,10 @@ class DesktopFastfetchProof(unittest.TestCase):
                 f'cp "$FAKE_DIR/desktop.pgm" "$5/desktop-wallpaper.png"\n'
                 f'echo "  FAIL: stub check" >"$5/branding-proof.log"\nexit {branding}\n')
             (root / "monitor").touch()
-            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
+            (root / "payload-ref").write_text(PUBLISHED + "\n")
+            env = dict(os.environ, FAKE_PUBLISHED=PUBLISHED,
+                       OHIO_PAYLOAD_REF_FILE=str(root / "payload-ref"))
+            env.update(PATH=f"{bindir}:{os.environ['PATH']}", FAKE_DIR=d,
                        FAKE_DECLARED=declared, FAKE_READY_AFTER=str(ready_after),
                        FAKE_RUNNING=running, FAKE_DISPLAY=display, FAKE_SHOWN_AT=str(shown_at),
                        **(fake or {}))
@@ -295,10 +306,13 @@ class DesktopFastfetchProof(unittest.TestCase):
         # On the button beside the dots, then out of the way.
         self.assertEqual(self.moves()[-2:], [(430, 180), (638, 100)])
         for text in ("pointer landed on the button: yes", "ghcr.io/tuna-os/ohio:testing",
-                     "sha256:abc", "org.opencontainers.image.revision: 0123abc",
-                     "the image does not expose them", "'Adwaita'", "Mesa", "lavapipe",
+                     "digest of the locally prepared image: sha256:abc", f"payload: {PUBLISHED}",
+                     "org.opencontainers.image.revision: 0123abc",
+                     "github.com/tuna-os/ohio/blob/0123abc/elements/tuna/runa.bst",
+                     "the image does not expose them", "'Adwaita'", "libgallium-25.so", "lavapipe",
                      "preinstall journal"):
             self.assertIn(text, self.evidence)
+        self.assertNotIn("(failed: find)", self.evidence)
         # Before any terminal window opens.
         first_move = next(i for i, c in enumerate(self.calls) if c.startswith("qmp "))
         self.assertLess(first_move, self.calls.index("flatpak ps --columns=application"))
@@ -308,16 +322,24 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("pointer landed on the button: not confirmed", self.evidence)
 
-    def test_without_a_grid_the_pointer_goes_to_the_rightmost_thing_in_the_dock(self):
+    def test_without_a_grid_the_pointer_goes_to_the_end_of_the_dock(self):
         shape = [(x, y) for x in range(388, 436) for y in range(138, 186)]
-        r = self.run_proof(boot=screenshot(dots=[], extra=shape))
+        r = self.run_proof(boot=screenshot(dots=[], extra=shape, background=90, dock=DOCK))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.moves()[-2], (433, 168))
+        self.assertEqual(self.moves()[-2], (430, 168))
+
+    def test_an_unknown_payload_warns_without_failing(self):
+        r = self.run_proof(fake={"OHIO_PAYLOAD_REF_FILE": "/nonexistent"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps evidence: no pinned payload reference", r.stdout)
+        self.assertIn("digest of the locally prepared image: sha256:abc", self.evidence)
 
     def test_a_failing_collection_warns_without_failing(self):
         r = self.run_proof(fake={"FAKE_QMP_FAILS": "1", "FAKE_BOOTC_FAILS": "1"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("::warning::Show Apps evidence", r.stdout)
+        # The job log names what failed: the evidence log is only an artifact.
+        self.assertRegex(r.stdout, r"could not collect .*\(failed: image metadata\)")
         self.assertIn("OHIO_TERMINAL_OK", r.stdout)
         self.assertTrue(self.hover_shot)
         self.assertIn("'Adwaita'", self.evidence)
@@ -332,6 +354,9 @@ class DesktopFastfetchProof(unittest.TestCase):
         recipe = justfile[justfile.index("\nplain-test-qemu target"):]
         self.assertIn("-device usb-tablet -qmp unix:{{plain-qemu-monitor-installed}}.qmp,server,nowait",
                       recipe[:recipe.index("luks-boot-qemu-installed {{")])
+        # The collector reads the published digest that iso-sd-boot recorded.
+        self.assertIn('OHIO_PAYLOAD_REF_FILE="{{output_dir}}/{{target}}-payload-ref"', recipe)
+        self.assertIn('> "${OUTPUT_DIR}/{{target}}-payload-ref"', justfile)
 
     def test_branding_failure_still_fails_at_the_end(self):
         r = self.run_proof(branding=1)
