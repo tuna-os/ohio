@@ -149,7 +149,7 @@ validate:
     python3 -m unittest scripts.test_tuna_updates
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_merge_dakota scripts.test_update_sources scripts.test_sbom_diff
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_eds_override scripts.test_gtk_override scripts.test_gvfs_google_drive scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_runa_pin scripts.test_incus_packaging scripts.test_tuna_setup scripts.test_tuna_setup_proof_prepare scripts.test_initial_setup_walk scripts.test_initial_setup_offline
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_eds_override scripts.test_gtk_override scripts.test_gvfs_google_drive scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_runa_pin scripts.test_incus_packaging scripts.test_tuna_setup scripts.test_tuna_setup_proof_prepare scripts.test_initial_setup_walk scripts.test_initial_setup_offline scripts.test_initial_setup_summary
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_gui_install scripts.test_initramfs_list scripts.test_gdm_custom_migrate
     python3 -m unittest scripts.test_luks_unlock
@@ -159,11 +159,11 @@ validate:
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow scripts.test_image_installer_workflow
     python3 -m unittest scripts.test_image_signing scripts.test_patched_sources
     python3 -m unittest scripts.test_nsswitch_sss scripts.test_mdns scripts.test_sssd_build
-    python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof
+    python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof scripts.test_strip_own_size
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_pam_keyring_migrate
     python3 -m unittest scripts.test_flatpak_remote_migrate scripts.test_flatpak_preinstall scripts.test_flatpak_preinstall_notify
-    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_branding_proof
+    python3 -m unittest scripts.test_valent_proof scripts.test_desktop_fastfetch_proof scripts.test_desktop_proof_prepare scripts.test_initial_setup_proof_prepare scripts.test_branding_proof
     python3 -m unittest scripts.test_mimeapps_migrate
     python3 -m unittest scripts.test_systemd_links_migrate
     python3 -m unittest scripts.test_nvidia_migrate
@@ -174,6 +174,7 @@ validate:
     python3 -m unittest scripts.test_aurora
     python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
+    python3 -m unittest scripts.test_launcher_icons
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
@@ -1152,7 +1153,8 @@ lint:
 
 # ── Desktop entry audit ──────────────────────────────────────────────
 # Assert no unguarded .desktop entry has an unresolved Exec= launch command
-# (guards against #171-class bugs such as CUPS defaulting to absent htmlview).
+# (guards against #171-class bugs such as CUPS defaulting to absent htmlview),
+# and no visible Tuna launcher lacks a full-colour icon.
 [group('test')]
 desktop-audit:
     #!/usr/bin/env bash
@@ -1168,6 +1170,11 @@ desktop-audit:
     $SUDO_CMD podman run --rm -i --pull=never \
         "{{image_name}}:{{image_tag}}" \
         python3 - --root / < "{{justfile_directory()}}/scripts/check_desktop_entries.py"
+
+    echo "==> Checking Tuna launcher icons in {{image_name}}:{{image_tag}}..."
+    $SUDO_CMD podman run --rm -i --pull=never \
+        "{{image_name}}:{{image_tag}}" \
+        python3 - --root / < "{{justfile_directory()}}/scripts/check_launcher_icons.py"
 
 # ── Swap audit ───────────────────────────────────────────────────────
 # Assert the image's swap architecture: zram disabled, zswap kargs present,

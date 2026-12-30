@@ -34,7 +34,11 @@
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
 #   - gvfs ships the OneDrive backend (.mount file and its daemon);
-#   - automatic updates run from tuna-update's timers, and uupd's is off.
+#   - automatic updates run from tuna-update's timers, and uupd's is off;
+#   - the shell's update indicator reads the image status tuna-update
+#     publishes;
+#   - in scroll mode, a window that draws its own size is told its column
+#     size again.
 # Known issues (KNOWN lines) are reported without failing.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
@@ -78,7 +82,8 @@ if [ "$payload" = 1 ]; then
     fi
 fi
 
-for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py; do
+for helper in initramfs-list.py pam-auth-check.py check_desktop_entries.py \
+        strip-own-size.js strip_own_size.py; do
     sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/$helper" "${USER_NAME}@127.0.0.1:/var/tmp/$helper"
 done
 
@@ -560,6 +565,22 @@ else:
     fi
 fi
 
+echo "Scroll mode"
+# A window that draws its own size after its first configure must be told its
+# column size again, not shown squeezed into the column (tuna-desktop#3698).
+layout=$(gsettings get org.tuna.shell.wm layout-mode)
+gsettings set org.tuna.shell.wm layout-mode scrolling
+sleep 2
+display=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
+WAYLAND_DISPLAY=${display:-wayland-0} GDK_BACKEND=wayland WAYLAND_DEBUG=1 \
+    timeout 30 gjs /var/tmp/strip-own-size.js >/dev/null 2>/var/tmp/strip-own-size.log
+if result=$(python3 -I /var/tmp/strip_own_size.py /var/tmp/strip-own-size.log); then
+    ok "scroll mode: $result"
+else
+    fail "scroll mode: $result"
+fi
+gsettings set org.tuna.shell.wm layout-mode "$layout"
+
 echo "Cloud drive backends"
 # Google Drive is absent on purpose: gvfs is built with -Dgoogle=false because libgdata needs libsoup 2.
 for backend in onedrive; do
@@ -611,18 +632,21 @@ else
     fail "tuna-update.timer is not installed"
 fi
 
+# composefs has no /run/ostree-booted, so the shell has to read the status
+# tuna-update publishes (tuna-os/tuna-desktop#3713).
+if grep -qa 'tuna-update/bootc-status\.json' /usr/bin/runa-tuna 2>/dev/null; then
+    ok "the update indicator reads the published image status"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates the update indicator fix"
+else
+    fail "the update indicator never shows a system image update on composefs"
+fi
+
 # Bugs found on real hardware whose fix is not in the image yet. They are
 # reported, not failed; once one passes, turn it into ok/fail.
 echo "Known issues"
 known() { echo "  KNOWN: $*"; }
 fixed() { echo "  FIXED: $* (make this a failing check)"; }
-# composefs has no /run/ostree-booted, so the shell has to read the status
-# tuna-update publishes (tuna-os/tuna-desktop#3713).
-if grep -qa 'tuna-update/bootc-status\.json' /usr/bin/runa-tuna 2>/dev/null; then
-    fixed "the update indicator reads the published image status"
-else
-    known "the update indicator never shows a system image update on composefs"
-fi
 # Read Aloud's voice is set on GNOME Settings' Speech page only, which the
 # default session does not show.
 if grep -qa 'org\.tuna\.speech' /usr/bin/tuna-settings 2>/dev/null; then
