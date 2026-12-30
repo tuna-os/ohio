@@ -49,12 +49,16 @@ wake() { monitor "sendkey ctrl"; }
 # tesseract reads nothing from that dark dialog as it is (run 51659164810), so
 # look for it on a thresholded, inverted copy. That text is only for finding the
 # prompt: fastfetch is never matched against it.
-KEYRING_TYPED=0
-dismiss_keyring_prompt() {
-    timeout 60 convert "${1:-$OUT}" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
+keyring_prompt_up() {
+    timeout 60 convert "$1" -colorspace gray -threshold 50% -negate "${WORK}/keyring.png"
     timeout 60 tesseract "${WORK}/keyring.png" stdout 2>/dev/null > "${WORK}/keyring.txt" || true
     grep -qi 'keyring' "${WORK}/keyring.txt" &&
-        grep -qiE 'is locked|Authentication required' "${WORK}/keyring.txt" || return 0
+        grep -qiE 'is locked|Authentication required' "${WORK}/keyring.txt"
+}
+
+KEYRING_TYPED=0
+dismiss_keyring_prompt() {
+    keyring_prompt_up "${1:-$OUT}" || return 0
     if [ "$KEYRING_TYPED" = 0 ]; then
         echo "the locked login keyring's prompt covers the desktop: typing the password"
         local i
@@ -67,13 +71,21 @@ dismiss_keyring_prompt() {
     fi
 }
 
-# The keyring prompt, if it is up, would dim and cover the dock.
+# The keyring prompt, if it is up, would dim and cover the dock: look again
+# after each dismissal, so that one the password does not unlock is cancelled.
 clear_keyring_prompt() {
-    wake && monitor "screendump ${WORK}/dock.ppm" || return 1
-    sleep 2
-    [ -r "${WORK}/dock.ppm" ] || timeout 10 sudo chown "$(id -u):$(id -g)" "${WORK}/dock.ppm" || return 1
-    dismiss_keyring_prompt "${WORK}/dock.ppm"
-    sleep 2
+    local attempt
+    for attempt in 1 2 3 4; do
+        rm -f "${WORK}/dock.ppm"
+        wake && monitor "screendump ${WORK}/dock.ppm" || return 1
+        sleep 2
+        [ -r "${WORK}/dock.ppm" ] || timeout 10 sudo chown "$(id -u):$(id -g)" "${WORK}/dock.ppm" || return 1
+        keyring_prompt_up "${WORK}/dock.ppm" || return 0
+        [ "$attempt" = 4 ] || dismiss_keyring_prompt "${WORK}/dock.ppm"
+        # Unlocking takes a moment.
+        sleep 5
+    done
+    echo "::warning::Show Apps evidence: the keyring prompt is still up after $(( attempt - 1 )) attempts to dismiss it"
 }
 
 # After a failed read-back: is the session locked, crashed or only blank?
@@ -122,6 +134,13 @@ clear_keyring_prompt || echo "::warning::Show Apps evidence: could not look for 
 timeout 420 bash "${OHIO_SHOW_APPS_EVIDENCE:-$HERE/show-apps-evidence.sh}" \
     "$PORT" "$MONITOR" "$USER_NAME" "$PASSWORD" "$(dirname "$OUT")" "$BOOT_SHOT" ||
     echo "::warning::Show Apps evidence: the collection failed or timed out"
+# It may also come up late, or stay: judge the frame that was taken.
+HOVER_SHOT="$(dirname "$OUT")/show-apps-hover.png"
+if [ -e "$HOVER_SHOT" ] && keyring_prompt_up "$HOVER_SHOT"; then
+    covered="the keyring prompt covers the hovered frame: it does not show the dock"
+    echo "::warning::Show Apps evidence: $covered"
+    echo "warning: $covered" >>"$(dirname "$OUT")/show-apps-evidence.log" || true
+fi
 
 APP=org.tunaos.blueshell
 BLUESHELL=0

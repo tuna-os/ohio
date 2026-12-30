@@ -89,17 +89,32 @@ hover() {
 # The installed image was squashed into the ISO and never pushed, so its own
 # digest is in no registry: ask for the payload the ISO was built from.
 payload() {
-    local ref revision
+    local ref revision error="${WORK}/revision.err"
     echo >>"$LOG"
     log "== Published payload"
     ref=$(tr -d '[:space:]' 2>/dev/null <"${OHIO_PAYLOAD_REF_FILE:-}")
     [[ "$ref" == *@sha256:* ]] || { warn "no pinned payload reference: image revision unknown"; return; }
     log "payload: $ref"
-    revision=$(timeout 90 skopeo inspect --no-tags "docker://$ref" 2>>"$LOG" |
-        python3 -c 'import json, sys; print(json.load(sys.stdin)["Labels"]["org.opencontainers.image.revision"])' 2>>"$LOG") ||
-        { warn "no revision label read from the payload"; return; }
+    # As root, like iso.justfile: the job's registry login is root's, and skopeo
+    # fails on an auth.json it cannot read.
+    revision=$(timeout 90 sudo -n skopeo inspect --no-tags "docker://$ref" 2>"$error" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["Labels"]["org.opencontainers.image.revision"])' 2>>"$error") || {
+        cat "$error" >>"$LOG"
+        # The first line is the cause; python's traceback may follow it.
+        warn "no revision label read from the payload: $(head -n 1 "$error")"
+        return
+    }
     log "org.opencontainers.image.revision: $revision"
     log "Runa and Rune revisions: the image does not expose them; see https://github.com/tuna-os/ohio/blob/${revision}/elements/tuna/runa.bst"
+}
+
+# guest_failed <status>: name the failed steps or, when ssh or the guest shell
+# gave up before any of them, the last thing it said.
+guest_failed() {
+    local why
+    why=$(grep -o '^(failed: [^)]*)' "$LOG" | tr '\n' ' ')
+    [ -n "$why" ] || why="exit $1: $(tail -n 1 "$LOG")"
+    warn "could not collect everything from the installed system: $why"
 }
 
 hover
@@ -108,7 +123,7 @@ payload
 # Older payloads must do too, so nothing here needs more than they have, and
 # runa-tuna is not run: an old one starts a second shell for --version.
 # shellcheck disable=SC2016 # expanded by the guest shell
-timeout 150 "${SSH[@]}" 'bash -s' >>"$LOG" 2>&1 <<'GUEST' || warn "could not collect everything from the installed system: $(grep -o '^(failed: [^)]*)' "$LOG" | tr '\n' ' ')"
+timeout 150 "${SSH[@]}" 'bash -s' >>"$LOG" 2>&1 <<'GUEST' || guest_failed $?
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 failed=0

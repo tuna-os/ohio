@@ -25,6 +25,7 @@ while [ $# -gt 0 ]; do case "$1" in *@127.0.0.1) shift; break ;; *) shift ;; esa
 case "$*" in
     "test -e /usr/share/flatpak/preinstall.d/org.tunaos.blueshell.preinstall")
         [ "$FAKE_DECLARED" = 1 ]; exit ;;
+    "bash -s") [ -z "${FAKE_GUEST_FAILS:-}" ] || { echo "Connection reset by peer" >&2; exit 255; } ;;
 esac
 exec bash -c "$*"
 ''',
@@ -78,6 +79,9 @@ case "$FAKE_DISPLAY" in
     off) lit=0 ;;
     keyring) key=ret ;;
     stuck-keyring) key=esc ;;
+    dead-keyring) key=never ;;
+    # Comes up only once the pointer moves, after the proof looked for it.
+    late-keyring) ! grep -q '^qmp ' "$FAKE_DIR/calls" || key=ret ;;
 esac
 if [ -n "${key:-}" ] && ! grep -qx "monitor sendkey $key" "$FAKE_DIR/calls"; then
     grep -qs -- -threshold "$1" &&
@@ -90,7 +94,7 @@ fi
     "identify": 'echo "Geometry: stub image state"\n',
     "loginctl": 'echo "LockedHint=no"\n',
     "coredumpctl": 'echo "no coredumps"\n',
-    "sudo": '[ "$1" != -n ] || shift\nexec "$@"\n',
+    "sudo": '[ "$1" != -n ] || shift\nFAKE_ROOT=1 exec "$@"\n',
     "journalctl": 'echo "runa-tuna: preinstall journal"\n',
     "bootc": r'''
 [ -z "${FAKE_BOOTC_FAILS:-}" ] || exit 1
@@ -98,8 +102,11 @@ echo '{"status": {"booted": {"image": {"image": {"image": "ghcr.io/tuna-os/ohio:
 ''',
     # Only the published payload is in a registry: the installed system's own
     # digest is of an image the ISO build squashed and never pushed.
+    # The job's `sudo podman login` leaves an auth.json only root can read, and
+    # skopeo does not fall back to anonymous access from one it cannot open.
     "skopeo": r'''
-[ "${*: -1}" = "docker://$FAKE_PUBLISHED" ] || exit 1
+[ -n "${FAKE_ROOT:-}" ] || { echo "open auth.json: permission denied" >&2; exit 1; }
+[ "${*: -1}" = "docker://$FAKE_PUBLISHED" ] || { echo "manifest unknown" >&2; exit 1; }
 echo '{"Labels": {"org.opencontainers.image.revision": "0123abc"}}'
 ''',
     # A directory it may not read, or that is not there, fails a find that found things.
@@ -216,6 +223,21 @@ class DesktopFastfetchProof(unittest.TestCase):
         r = self.run_proof(display="stuck-keyring")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.typed(), ["p", "ret", "esc"])
+        # Both before the hovered frame, or the prompt would cover the dock in it.
+        first_move = next(i for i, c in enumerate(self.calls) if c.startswith("qmp "))
+        self.assertLess(self.calls.index("monitor sendkey esc"), first_move)
+        self.assertNotIn("covers the hovered frame", self.evidence)
+
+    def test_a_keyring_prompt_that_stays_up_is_named_in_the_evidence(self):
+        r = self.run_proof(display="dead-keyring")
+        self.assertIn("::warning::Show Apps evidence: the keyring prompt covers the hovered frame",
+                      r.stdout)
+        self.assertIn("warning: the keyring prompt covers the hovered frame", self.evidence)
+
+    def test_a_keyring_prompt_that_comes_up_late_is_named_in_the_evidence(self):
+        r = self.run_proof(display="late-keyring")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("warning: the keyring prompt covers the hovered frame", self.evidence)
 
     def test_failure_leaves_the_session_state_beside_the_screenshot(self):
         r = self.run_proof(display="off")
@@ -333,6 +355,16 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("::warning::Show Apps evidence: no pinned payload reference", r.stdout)
         self.assertIn("digest of the locally prepared image: sha256:abc", self.evidence)
+
+    def test_a_failed_revision_lookup_says_why_in_the_job_log(self):
+        r = self.run_proof(fake={"FAKE_PUBLISHED": "ghcr.io/other@sha256:0"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"::warning::.*no revision label read from the payload: .*manifest unknown")
+
+    def test_an_unreachable_guest_says_why_in_the_job_log(self):
+        r = self.run_proof(fake={"FAKE_GUEST_FAILS": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"::warning::.*could not collect .*Connection reset by peer")
 
     def test_a_failing_collection_warns_without_failing(self):
         r = self.run_proof(fake={"FAKE_QMP_FAILS": "1", "FAKE_BOOTC_FAILS": "1"})
