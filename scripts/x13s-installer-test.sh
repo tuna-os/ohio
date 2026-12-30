@@ -55,7 +55,7 @@ boot() {
         sleep 60
         echo "--- $(date -u +%T) ${log##*/}"
         sudo tail -n 3 "$log" || true
-        if grep -q X13S_TEST_FAILED "$log"; then break; fi
+        if grep -aq "^X13S_TEST_FAILED" "$log"; then break; fi
         minutes=$((minutes + 1))
         if [ "$minutes" -eq 10 ] && ! grep -aq 'BdsDxe: starting' "$log"; then
             echo "::error::the firmware started no boot entry in 10 minutes"
