@@ -34,7 +34,9 @@
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
 #   - gvfs ships the OneDrive backend (.mount file and its daemon);
-#   - automatic updates run from tuna-update's timers, and uupd's is off.
+#   - automatic updates run from tuna-update's timers, and uupd's is off;
+#   - the shell's update indicator reads the image status tuna-update
+#     publishes.
 # Known issues (KNOWN lines) are reported without failing.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
@@ -613,18 +615,21 @@ else
     fail "tuna-update.timer is not installed"
 fi
 
+# composefs has no /run/ostree-booted, so the shell has to read the status
+# tuna-update publishes (tuna-os/tuna-desktop#3713).
+if grep -qa 'tuna-update/bootc-status\.json' /usr/bin/runa-tuna 2>/dev/null; then
+    ok "the update indicator reads the published image status"
+elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates the update indicator fix"
+else
+    fail "the update indicator never shows a system image update on composefs"
+fi
+
 # Bugs found on real hardware whose fix is not in the image yet. They are
 # reported, not failed; once one passes, turn it into ok/fail.
 echo "Known issues"
 known() { echo "  KNOWN: $*"; }
 fixed() { echo "  FIXED: $* (make this a failing check)"; }
-# composefs has no /run/ostree-booted, so the shell has to read the status
-# tuna-update publishes (tuna-os/tuna-desktop#3713).
-if grep -qa 'tuna-update/bootc-status\.json' /usr/bin/runa-tuna 2>/dev/null; then
-    fixed "the update indicator reads the published image status"
-else
-    known "the update indicator never shows a system image update on composefs"
-fi
 # Read Aloud's voice is set on GNOME Settings' Speech page only, which the
 # default session does not show.
 if grep -qa 'org\.tuna\.speech' /usr/bin/tuna-settings 2>/dev/null; then
