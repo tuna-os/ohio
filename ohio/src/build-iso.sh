@@ -102,9 +102,11 @@ EOF
 # live session, because loading it resets USB under the running system.
 # systemd.tpm2_wait=0: Linux sees no TPM on the X13s, so do not hold the boot
 # for one (dev-tpm0, dev-tpmrm0). A TPM that does appear still works.
+# systemd.mask: that unit waits for a partition labelled "persist", which the
+# X13s does not have. scripts/x13s-image.sh sets both on the installed system.
 ARCH_KARGS=""
 if [[ "${BOOT_EFI_DEST}" == *AA64* ]]; then
-    ARCH_KARGS=" arm64.nopauth clk_ignore_unused pd_ignore_unused modprobe.blacklist=qcom_q6v5_pas rd.driver.blacklist=qcom_q6v5_pas systemd.tpm2_wait=0"
+    ARCH_KARGS=" arm64.nopauth clk_ignore_unused pd_ignore_unused modprobe.blacklist=qcom_q6v5_pas rd.driver.blacklist=qcom_q6v5_pas systemd.tpm2_wait=0 systemd.mask=tqftpserv-populate-readwrite.service"
 fi
 cat > "${ESP_STAGING}/loader/entries/ohio-live.conf" << EOF
 title   ${SIBLING_NAME} (live)

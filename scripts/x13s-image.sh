@@ -105,7 +105,7 @@ assert b".dtbauto" in sections, "no .dtbauto section"
 assert b"lenovo,thinkpad-x13s" in sections.get(b".hwids", b""), "no X13s entry in .hwids"
 PY
 
-printf 'kargs = ["arm64.nopauth", "clk_ignore_unused", "pd_ignore_unused"]\n' \
+printf 'kargs = ["arm64.nopauth", "clk_ignore_unused", "pd_ignore_unused", "systemd.tpm2_wait=0", "systemd.mask=tqftpserv-populate-readwrite.service"]\n' \
     >"$work/context/10-x13s.toml"
 cat >"$work/context/Containerfile" <<EOT
 FROM $base

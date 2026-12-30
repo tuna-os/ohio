@@ -31,7 +31,11 @@ _spec.loader.exec_module(aurora)
 BOARD = b"lenovo,thinkpad-x13s"
 DTB = "dtbs/qcom/sc8280xp-lenovo-thinkpad-x13s.dtb"
 KARGS_FILE = "usr/lib/bootc/kargs.d/10-x13s.toml"
-KARGS = ["arm64.nopauth", "clk_ignore_unused", "pd_ignore_unused"]
+KARGS = [
+    "arm64.nopauth", "clk_ignore_unused", "pd_ignore_unused",
+    # No TPM Linux can use and no "persist" partition: do not wait for either.
+    "systemd.tpm2_wait=0", "systemd.mask=tqftpserv-populate-readwrite.service",
+]
 TUNING = "usr/share/libcamera/ipa/softisp/ov5675.yaml"
 
 # What tunaOS requires of its X13s images ([hardware.x13s.require] in its
