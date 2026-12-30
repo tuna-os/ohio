@@ -178,6 +178,7 @@ validate:
     python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
     python3 -m unittest scripts.test_launcher_icons
+    python3 -m unittest scripts.test_boot_tmpfiles
     python3 -m unittest scripts.test_show_apps_icon
     python3 -m unittest scripts.test_sudoers
     just bst show --deps all oci/bluefin.bst
