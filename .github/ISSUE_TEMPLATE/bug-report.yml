@@ -18,7 +18,7 @@ body:
         |---|---|---|
         | Specific report | "Screen blanks on suspend on AMD ZBook, `journalctl` shows `amdgpu: failed to idle ring`" | Goes to **Ready** — an agent can pick this up today |
 
-        **Start from `ujust report`** (or **Report a Problem** from the app grid). It opens this form, and `ujust report` also prints a system summary (image, kernel, state, failed units) to paste below. The summary is collected locally and nothing is uploaded. Bluefin's reporter app can't file issues for Ohio yet, so please use this form.
+        **Start from Report a Problem** in the app grid. It opens this form. Bluefin's reporter app can't file issues for Ohio yet, so please use this form.
 
   - type: markdown
     attributes:
@@ -103,5 +103,5 @@ body:
         filed → approved → queued → claimed → done
         ```
 
-        When a fix ships in nightly, confirm it worked on your hardware with `ujust verify <issue-number>`.
+        When a fix ships in nightly, confirm it worked on your hardware in a comment on the issue.
         Your confirmation is what closes the loop.
