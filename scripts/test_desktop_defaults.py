@@ -471,12 +471,12 @@ class AgentFeatureDefaultsTests(unittest.TestCase):
             if not path.is_file():
                 continue
             text = path.read_text(errors="ignore")
-            # Dictation is never an input source, the quota meter never an
+            # Dictation is never an input source (its key is on, see
+            # test_dictation_is_on_and_hex_is_preinstalled), the quota meter never an
             # enabled extension or given a server, tuna-mcp never configured.
             self.assertNotIn("tuna-dictation')", text, path)
             self.assertNotRegex(text, r"enabled-extensions=.*AgentQuota", path)
             self.assertNotRegex(text, r"(?m)^\[org/tuna/extensions/agent-quota\]", path)
-            self.assertNotRegex(text, r"(?m)^\[org/tuna/dictation\]", path)
             self.assertNotRegex(text, r"enable\s+tuna-crash-agent", path)
 
     def test_tuna_desktop_installs_the_features(self) -> None:
@@ -504,6 +504,17 @@ class AgentFeatureDefaultsTests(unittest.TestCase):
         self.assertEqual(dict(parser["Flatpak Preinstall org.tunaos.Agents"]),
                          {"Branch": "stable", "IsRuntime": "false"})
         self.assertFalse(list((ROOT / "files/tuna/agents").glob("*.flatpakrepo")))
+
+    def test_dictation_is_on_and_hex_is_preinstalled(self) -> None:
+        files = ROOT / "files/tuna/dictation"
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        parser.read_string((files / "io.github.anomalyco.Hex.preinstall").read_text())
+        self.assertEqual(parser.sections(), ["Flatpak Preinstall io.github.anomalyco.Hex"])
+        parser.clear()
+        parser.read_string((files / "16-tuna-dictation").read_text())
+        self.assertEqual(dict(parser["org/tuna/dictation"]), {"enabled": "true"})
+        self.assertIn("  - tuna/dictation.bst\n", (ROOT / "elements/bluefin/deps.bst").read_text())
 
     def test_omp_is_the_pinned_release_binary(self) -> None:
         element = (ROOT / "elements/tuna/omp.bst").read_text()

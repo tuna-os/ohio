@@ -1,0 +1,6 @@
+# Dictation is on: F9 dictates into any text field, with nothing to set up.
+# The session starts Hex without a window and Hex downloads its speech model
+# the first time (several hundred MB). Settings > Accessibility > Speech turns
+# it off, which also gives F9 back to applications.
+[org/tuna/dictation]
+enabled=true
