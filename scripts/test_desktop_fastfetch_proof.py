@@ -42,8 +42,22 @@ case "$1" in
 esac
 ''',
     "systemctl": r'''
-[ "$*" != reboot ] || echo reboot >>"$FAKE_DIR/calls"
-[ "$*" = "--user show-environment" ] && printf '%s\n' WAYLAND_DISPLAY=tuna-nested-1 XDG_CURRENT_DESKTOP=Tuna:GNOME
+# The running session holds a shutdown inhibitor: only a reboot that ignores
+# it happens (password-login-proof.sh).
+case "$*" in reboot*)
+    [ "$*" = "reboot --check-inhibitors=no" ] && [ -z "${FAKE_REBOOT_REFUSED:-}" ] ||
+        { echo "Operation inhibited" >&2; exit 1; }
+    echo reboot >>"$FAKE_DIR/calls" ;;
+esac
+[ "$*" = "--user show-environment" ] || exit 0
+# After the reboot back, SSH answers before GDM has logged the user in: the
+# session exports its socket from poll number FAKE_SESSION_AFTER on.
+if [ -n "${FAKE_SESSION_AFTER:-}" ] && [ "$(grep -c '^reboot$' "$FAKE_DIR/calls")" -ge 2 ]; then
+    echo >>"$FAKE_DIR/polls"
+    [ "$(wc -l <"$FAKE_DIR/polls")" -ge "$FAKE_SESSION_AFTER" ] || exit 0
+    echo "session up" >>"$FAKE_DIR/calls"
+fi
+printf '%s\n' WAYLAND_DISPLAY=tuna-nested-1 XDG_CURRENT_DESKTOP=Tuna:GNOME
 exit 0
 ''',
     "systemd-run": 'printf "%s\\n" "$@" >"$FAKE_DIR/launch"\n',
@@ -87,6 +101,10 @@ case "$FAKE_DISPLAY" in
     late-keyring) ! grep -q '^qmp ' "$FAKE_DIR/calls" || key=ret ;;
     # No key closes it: only a click (run 52770073595's last frame).
     click-keyring) grep -q '^qmp .*"btn"' "$FAKE_DIR/calls" || key=never ;;
+    # Locked again by the reboot back: up until an Escape after it.
+    reboot-keyring)
+        [ "$(grep -c '^reboot$' "$FAKE_DIR/calls")" -lt 2 ] ||
+            awk '/^reboot$/ { n++ } n >= 2' "$FAKE_DIR/calls" | grep -qx "monitor sendkey esc" || key=never ;;
 esac
 # Where the words are, for the click on Cancel.
 if [ "${*: -1}" = tsv ]; then
@@ -302,6 +320,33 @@ class DesktopFastfetchProof(unittest.TestCase):
         self.assertEqual(self.calls.count("reboot"), 2)
         self.assertIn("::warning::Show Apps evidence: runa-tuna is not running", r.stdout)
         self.assertIn("runa-tuna is NOT running", self.evidence)
+
+    def test_waits_for_the_default_session_after_the_reboot_back(self):
+        r = self.run_proof(fake={"FAKE_RUNA": "1", "FAKE_SESSION_AFTER": "5"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # The speech proof runs next and does not wait for a Wayland socket.
+        self.assertIn("session up", self.calls)
+        self.assertNotIn("default session did not come up", r.stdout)
+
+    def test_a_default_session_that_never_comes_back_is_reported(self):
+        r = self.run_proof(fake={"FAKE_RUNA": "1", "FAKE_SESSION_AFTER": "1000"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::Show Apps evidence: the default session did not come up", r.stdout)
+
+    def test_dismisses_the_keyring_prompt_of_the_reboot_back(self):
+        r = self.run_proof(display="reboot-keyring", fake={"FAKE_RUNA": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        last = len(self.calls) - 1 - self.calls[::-1].index("reboot")
+        self.assertIn("monitor sendkey esc", self.calls[last:])
+
+    def test_a_refused_reboot_is_named_in_the_evidence(self):
+        r = self.run_proof(fake={"FAKE_RUNA": "1", "FAKE_REBOOT_REFUSED": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for session in ("Runa", "default"):
+            warning = (f"could not log in to the {session} session: "
+                       "no new boot within 5 minutes; the reboot said: Operation inhibited")
+            self.assertIn(f"::warning::Show Apps evidence: {warning}", r.stdout)
+            self.assertIn(f"warning: {warning}", self.evidence)
 
     def test_an_image_without_the_runa_session_is_not_rebooted(self):
         r = self.run_proof(fake={"FAKE_SHELL": "tuna-shell-gtk"})

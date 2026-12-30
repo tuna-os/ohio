@@ -161,15 +161,20 @@ show_apps_evidence() {
 boot_id() { timeout 30 "${SSH[@]}" cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
 
 # login_to <session>: make it the test user's session in AccountsService and
-# reboot, which is when GDM logs in automatically.
+# reboot, which is when GDM logs in automatically. LOGIN_ERROR says why not.
+LOGIN_ERROR=""
 # shellcheck disable=SC2016 # expanded by the guest shell
 ACCOUNT='org.freedesktop.Accounts /org/freedesktop/Accounts/User$(id -u) org.freedesktop.Accounts.User'
 login_to() {
-    local before now
+    local before now said
+    LOGIN_ERROR="could not set the session in AccountsService"
     timeout 60 "${SSH[@]}" "sudo -n busctl call $ACCOUNT SetSession s '$1'" || return 1
+    LOGIN_ERROR="no boot ID over SSH"
     before=$(boot_id) || return 1
-    # The connection may drop before the command returns.
-    timeout 30 "${SSH[@]}" sudo -n systemctl reboot || true
+    # The connection may drop before the command returns. A shutdown inhibitor
+    # the running session holds must not stop the reboot.
+    said=$(timeout 30 "${SSH[@]}" sudo -n systemctl reboot --check-inhibitors=no 2>&1) || true
+    LOGIN_ERROR="no new boot within 5 minutes${said:+; the reboot said: ${said//$'\n'/ }}"
     for _ in $(seq 1 60); do
         sleep 5
         wake
@@ -178,10 +183,24 @@ login_to() {
     return 1
 }
 
+# SSH answers before GDM has logged the user in, and the proofs that follow
+# need the session's Wayland socket (spiel-tts-proof.sh does not wait for it).
+# shellcheck disable=SC2016 # expanded by the guest shell
+wait_for_session() {
+    local env
+    for _ in $(seq 1 36); do
+        env=$(timeout 30 "${SSH[@]}" 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user show-environment' 2>/dev/null)
+        grep -q '^WAYLAND_DISPLAY=.' <<<"$env" && return 0
+        sleep 5
+        wake
+    done
+    return 1
+}
+
 # Before Runa was the default, it was the opt-in session runa.desktop, and the
 # default one draws the GTK shell's dock.
 runa_evidence() {
-    local previous log result
+    local previous log result failed=""
     log="$(dirname "$OUT")/show-apps-evidence.log"
     echo "the payload has the opt-in Runa session: logging ${USER_NAME} in to it for the Show Apps evidence"
     previous=$(timeout 60 "${SSH[@]}" "sudo -n busctl get-property $ACCOUNT Session" | sed -n 's/^s "\([A-Za-z0-9._-]*\)"$/\1/p')
@@ -193,7 +212,8 @@ runa_evidence() {
         # Time for the first frame, and for a keyring prompt to come up.
         sleep 45
     else
-        echo "::warning::Show Apps evidence: could not log in to the Runa session"
+        failed="could not log in to the Runa session: $LOGIN_ERROR"
+        echo "::warning::Show Apps evidence: $failed"
     fi
     # A new boot, with its keyring locked again.
     KEYRING_TYPED=0
@@ -203,8 +223,24 @@ runa_evidence() {
     result=${result##*$'\n'}
     show_apps_evidence "${WORK}/runa.ppm"
     echo "Runa session frame: $result" | tee -a "$log"
+    # The collection starts the log anew, so this goes in after it.
+    [ -z "$failed" ] || echo "warning: $failed" >>"$log"
     # The proofs that follow run on this VM, in its own default session.
-    login_to "$previous" || echo "::warning::Show Apps evidence: could not log back in to the default session"
+    if ! login_to "$previous"; then
+        failed="could not log in to the default session: $LOGIN_ERROR"
+        echo "::warning::Show Apps evidence: $failed"
+        echo "warning: $failed" >>"$log"
+        return
+    fi
+    if ! wait_for_session; then
+        failed="the default session did not come up after the reboot"
+        echo "::warning::Show Apps evidence: $failed"
+        echo "warning: $failed" >>"$log"
+    fi
+    # As above: time to settle, then the prompt of the new boot's locked keyring.
+    sleep 45
+    KEYRING_TYPED=0
+    clear_keyring_prompt || true
 }
 
 # After a failed read-back: is the session locked, crashed or only blank?
