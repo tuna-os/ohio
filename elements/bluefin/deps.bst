@@ -94,8 +94,7 @@ depends:
   - bluefin/udev-groups.bst
   - bluefin/gnome-epub-thumbnailer.bst
   # Papers is preinstalled from Flathub as org.gnome.Papers instead of built
-  # from gnome-build-meta. common.bst grants that Flatpak read access to the
-  # Documentation PDF for the logo menu entry.
+  # from gnome-build-meta.
   # TunaOS wallpaper, fastfetch, accent and default terminal, in place of
   # Bluefin's wallpapers (docs/branding.md).
   - tuna/branding.bst
