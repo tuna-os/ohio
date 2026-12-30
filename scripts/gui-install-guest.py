@@ -769,6 +769,8 @@ def drive_wizard(
     confirmed = False
     welcome_tries = 0
     welcome_last_try: float | None = None
+    # The one Return sent to the welcome page before anything else (#570).
+    unclicked = {"seen": None, "sent": None, "focus": "", "done": False}
     modal_last_try: float | None = None
     row_pages: dict[str, dict] = {}
     choice_state = {
@@ -1050,6 +1052,37 @@ def drive_wizard(
         state["wait"] = min(welcome_settle, WALK_KEY_INTERVAL)
         print(f"[gui-install] Requesting host sendkey: {key}", flush=True)
 
+    def find_welcome_row(win, win_w: int, win_h: int):
+        for node in iter_showing(win, atspi, win_w, win_h=win_h):
+            if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
+                txt = subtree_text(node).strip().lower()
+                if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
+                    return node
+        return None
+
+    def step_unclicked_return(win, win_w: int, win_h: int) -> None:
+        """Report whether Return works on the welcome page left untouched.
+
+        Nothing is clicked or focused first, so a window the compositor gave no
+        keyboard focus shows up as a page that does not advance. Report only:
+        the welcome methods take over either way.
+        """
+        now = time.monotonic()
+        if unclicked["sent"] is None:
+            if now - unclicked["seen"] < welcome_settle:
+                return
+            report = focus_report(win, atspi, win_w, win_h)
+            append_log(atspi_log, "welcome focus before unclicked Return", report)
+            unclicked["focus"] = "; ".join(report.splitlines())
+            unclicked["sent"] = now
+            print("[gui-install] Requesting host sendkey: ret", flush=True)
+        elif now - unclicked["sent"] >= welcome_settle:
+            unclicked["done"] = True
+            result = "advanced" if find_welcome_row(win, win_w, win_h) is None else "did not advance"
+            line = f"welcome unclicked Return: {result} ({unclicked['focus']})"
+            print(f"[gui-install] {line}", flush=True)
+            append_log(atspi_log, "unclicked Return result", line)
+
     while time.monotonic() < deadline:
         win = get_window()
         cur_win = win
@@ -1082,6 +1115,13 @@ def drive_wizard(
         ):
             log_stage("done")
             return {"finished": True, "summary": joined}
+
+        # Until its result is in, the unclicked Return is all that happens.
+        if unclicked["seen"] is not None and not unclicked["done"]:
+            step_unclicked_return(win, win_w, win_h)
+            if not unclicked["done"]:
+                time.sleep(poll_interval)
+                continue
 
         # Confirm page
         if any(marker in lower for marker in CONFIRM_MARKERS):
@@ -1185,55 +1225,56 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Welcome page: the action interface first; when the page does not
-        # change within welcome_settle seconds, focus the row and send Return,
-        # then look for a Next or Install button by name, then request a
-        # host-side QEMU sendkey ret (for Wayland where AT-SPI actions and
-        # keyboard synthesis cannot trigger GtkListBoxRow), and start over.
+        # Welcome page: first the untouched Return above. Then the action
+        # interface; when the page does not change within welcome_settle
+        # seconds, focus the row and send Return, then look for a Next or
+        # Install button by name, then request a host-side QEMU sendkey ret
+        # (for Wayland where AT-SPI actions and keyboard synthesis cannot
+        # trigger GtkListBoxRow), and start over.
         # Only before any later stage: its "Install" match would otherwise
         # click Install on a page that was not recognised, and so not verified.
-        welcome_nodes = (
-            iter_showing(win, atspi, win_w, win_h=win_h)
+        node = (
+            find_welcome_row(win, win_w, win_h)
             if last_stage in ("", "welcome")
-            else ()
+            else None
         )
-        for node in welcome_nodes:
-            if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
-                txt = subtree_text(node).strip().lower()
-                if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
-                    log_stage("welcome")
-                    now = time.monotonic()
-                    if welcome_last_try is None or now - welcome_last_try >= welcome_settle:
-                        method = ("action", "keyboard", "button", "host-sendkey")[welcome_tries % 4]
-                        # Two rounds of the four methods, plus the state after
-                        # the last one. Each report shows what the method before
-                        # it left behind.
-                        if welcome_tries < 9:
-                            append_log(
-                                atspi_log,
-                                f"welcome before {method}",
-                                focus_report(win, atspi, win_w, win_h),
-                            )
-                        # A whole round changed nothing: have the host picture
-                        # the screen now, before it can blank.
-                        if welcome_tries == 4:
-                            print("[gui-install] Requesting host screendump", flush=True)
-                        welcome_tries += 1
-                        welcome_last_try = now
-                        print(f"[gui-install] Welcome: trying {method}", flush=True)
-                        if method == "action":
-                            activate(node)
-                        elif method == "keyboard":
-                            focus_and_press_return(node, atspi)
-                        elif method == "button":
-                            for label in ("Next", "Install"):
-                                btn = find_button(win, atspi, win_w, label, require_sensitive=True, win_h=win_h)
-                                if btn is not None:
-                                    activate(btn)
-                                    break
-                        else:
-                            print("[gui-install] Requesting host sendkey: ret", flush=True)
-                    break
+        if node is not None:
+            log_stage("welcome")
+            now = time.monotonic()
+            if unclicked["seen"] is None:
+                unclicked["seen"] = now
+                time.sleep(poll_interval)
+                continue
+            if welcome_last_try is None or now - welcome_last_try >= welcome_settle:
+                method = ("action", "keyboard", "button", "host-sendkey")[welcome_tries % 4]
+                # Two rounds of the four methods, plus the state after
+                # the last one. Each report shows what the method before
+                # it left behind.
+                if welcome_tries < 9:
+                    append_log(
+                        atspi_log,
+                        f"welcome before {method}",
+                        focus_report(win, atspi, win_w, win_h),
+                    )
+                # A whole round changed nothing: have the host picture
+                # the screen now, before it can blank.
+                if welcome_tries == 4:
+                    print("[gui-install] Requesting host screendump", flush=True)
+                welcome_tries += 1
+                welcome_last_try = now
+                print(f"[gui-install] Welcome: trying {method}", flush=True)
+                if method == "action":
+                    activate(node)
+                elif method == "keyboard":
+                    focus_and_press_return(node, atspi)
+                elif method == "button":
+                    for label in ("Next", "Install"):
+                        btn = find_button(win, atspi, win_w, label, require_sensitive=True, win_h=win_h)
+                        if btn is not None:
+                            activate(btn)
+                            break
+                else:
+                    print("[gui-install] Requesting host sendkey: ret", flush=True)
 
         # Generic header Next fallback
         btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
