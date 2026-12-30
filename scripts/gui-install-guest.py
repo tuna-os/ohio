@@ -4,7 +4,7 @@
 Runs inside the live QEMU guest as liveuser over SSH. Verifies the installer
 picks Ohio's catalog configuration (btrfs, not XFS, with the embedded Ohio
 image), drives a plain install with the requested user account, and waits for
-the Done page ("Finished!") without clicking Reboot Now so the caller can patch
+the Done page ("Ohio is installed") without clicking Restart now so the caller can patch
 serial console args and prepare desktop proofs before shutting down.
 """
 
@@ -975,7 +975,16 @@ def drive_wizard(
         if "installation failed" in lower or find_button(win, atspi, win_w, "Try Again", win_h=win_h) is not None:
             raise RuntimeError(f"GUI installer reported installation failed:\n{joined}")
 
-        if "finished!" in lower or find_button(win, atspi, win_w, "Reboot Now", win_h=win_h) is not None:
+        # bootc-installer 3.0.0 renames the template's "Finished!" / "Reboot
+        # Now" to "Ohio is installed" / "Restart now" when it shows the page.
+        if (
+            "finished!" in lower
+            or find_button(win, atspi, win_w, "Reboot Now", win_h=win_h) is not None
+            or (
+                "is installed" in lower
+                and find_button(win, atspi, win_w, "Restart now", win_h=win_h) is not None
+            )
+        ):
             log_stage("done")
             return {"finished": True, "summary": joined}
 
