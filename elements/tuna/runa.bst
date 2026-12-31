@@ -19,11 +19,11 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
-  ref: 46b5f88225ebe366641b0bb88793a5366ed99f72
+  ref: e704b4e14c9cfbb6c0266855ec3d95dae8d5c64a
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   directory: runa/.deps/rune-adwaita
-  ref: b81fef8c3520626c77a8040803e30175f326f899
+  ref: a34aef8e28b60156f28313b7de3963abde058afd
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: runa/.deps/rune
@@ -72,6 +72,10 @@ sources:
     name: async-channel
     version: 2.5.0
     sha: 924ed96dd52d1b75e9c1a3e6275715fd320f5f9439fb5a4a11fa51f4221158d2
+  - kind: registry
+    name: async-io
+    version: 2.7.0
+    sha: a2e652d45e3db18e801f4895dee115f87caeffee0b3b991606756c2c8a950087
   - kind: registry
     name: async-trait
     version: 0.1.92
@@ -465,6 +469,10 @@ sources:
     version: 0.5.0
     sha: 2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea
   - kind: registry
+    name: hermit-abi
+    version: 0.5.3
+    sha: e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284
+  - kind: registry
     name: hex
     version: 0.4.3
     sha: 7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70
@@ -768,6 +776,10 @@ sources:
     name: png
     version: 0.18.1
     sha: 60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61
+  - kind: registry
+    name: polling
+    version: 3.12.0
+    sha: 7ef68681b8567f8908e84dbaf3e0ca8d6200671d9c4b6b791b6ced20341465bb
   - kind: registry
     name: polycool
     version: 0.4.0
@@ -1318,6 +1330,12 @@ depends:
 - freedesktop-sdk.bst:components/wayland.bst
 - freedesktop-sdk.bst:components/fontconfig.bst
 - freedesktop-sdk.bst:components/vulkan-icd-loader.bst
+# What Settings' Webcam panel runs: v4l2-ctl for the camera's controls, and
+# gst-launch-1.0 (v4l2src) for the preview.
+- freedesktop-sdk.bst:components/v4l-utils.bst
+- freedesktop-sdk.bst:components/gstreamer.bst
+- freedesktop-sdk.bst:components/gstreamer-plugins-base.bst
+- freedesktop-sdk.bst:components/gstreamer-plugins-good.bst
 
 config:
   build-commands:
@@ -1330,7 +1348,12 @@ config:
     for patch in .deps/rune-adwaita/patches/rune-*.patch; do
       patch -d .deps/rune -p1 < "$patch"
     done
-    cargo build --offline --frozen --release
+    # runa/Cargo.toml asks for fat LTO in one codegen unit, and linking
+    # even one program that way runs a build runner out of memory. Thin LTO
+    # fits; one program at a time keeps the peak down.
+    export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    cargo build --offline --frozen --release --bin runa-tuna
+    cargo build --offline --frozen --release --bin tuna-settings
 
   install-commands:
   - |
@@ -1346,3 +1369,15 @@ config:
     echo 'OnlyShowIn=Runa;' >> "%{install-root}%{datadir}/applications/org.tunaos.Settings.desktop"
     install -Dm0644 LICENSE "%{install-root}%{datadir}/licenses/runa-tuna/LICENSE"
     install -Dm0644 $settings/NOTICE.md "%{install-root}%{datadir}/licenses/runa-tuna/NOTICE.tuna-settings.md"
+    # What polkit asks before the Disk Encryption page changes anything. The
+    # condition goes once every pinned rune-adwaita has the file.
+    policy=$settings/data/org.tunaos.settings.disk.policy
+    if [ -f "$policy" ]; then
+      install -Dm0644 "$policy" "%{install-root}%{datadir}/polkit-1/actions/org.tunaos.settings.disk.policy"
+    fi
+    # Sets cameras up again as they are connected, in Runa's session. Same
+    # condition, for the Webcam panel.
+    camera=$settings/data/org.tunaos.Settings.Camera.desktop
+    if [ -f "$camera" ]; then
+      install -Dm0644 "$camera" "%{install-root}%{sysconfdir}/xdg/autostart/org.tunaos.Settings.Camera.desktop"
+    fi

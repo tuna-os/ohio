@@ -18,6 +18,8 @@
 #     authenticates (scripts/pam-auth-check.py runs that stack);
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
+#   - fc-match picks the JP, SC, TC or HK Noto CJK family for ja, zh-cn, zh-tw
+#     and zh-hk (#585);
 #   - the default session runs Runa, and the GTK fallback session is installed;
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
@@ -34,19 +36,25 @@
 #     hook and unit instead. That proves the move and the single greeting
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
+#   - ipp-usb, its unit and its udev rule are installed;
+#   - systemd-tmpfiles logs no error for the /srv link or the read-only /;
 #   - gvfs ships the OneDrive backend (.mount file and its daemon);
 #   - automatic updates run from tuna-update's timers, and uupd's is off;
 #   - the shell's update indicator reads the image status tuna-update
 #     publishes;
 #   - in scroll mode, a window that draws its own size is told its column
-#     size again.
+#     size again;
+#   - `ujust toggle-virtualisation`, answered on a real terminal, enables and
+#     starts libvirt's local sockets, system libvirt then answers virsh, and a
+#     second run disables them again (#597). A payload without the recipe runs
+#     this checkout's system.just instead.
 # Known issues (KNOWN lines) are reported without failing.
 #
 #   system-proof.sh <ssh_port> <user> <password> <log>
 #
 # OHIO_SYSTEM_PROOF=optional skips it, with a warning, when the installed
 # payload predates these fixes (a pull request installs :testing). The
-# bluefin-cli check is the exception described above.
+# bluefin-cli and virtualisation checks are the exceptions described above.
 # Needs sshpass on the host; the user has passwordless sudo
 # (desktop-proof-prepare.sh).
 set -euo pipefail
@@ -95,6 +103,10 @@ for file in ohio-bluefin-cli-migrate ohio-bluefin-cli-migrate.service; do
         "${USER_NAME}@127.0.0.1:/var/tmp/$file" || echo "::warning::could not copy $file to the installed system"
 done
 
+# Used when the installed payload has no toggle-virtualisation recipe.
+sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/../files/just-overrides/system.just" \
+    "${USER_NAME}@127.0.0.1:/var/tmp/system.just" || echo "::warning::could not copy system.just to the installed system"
+
 # shellcheck disable=SC2016 # expanded by the guest shell
 "${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} OHIO_TARGETS_PROOF=${OHIO_TARGETS_PROOF:-required} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
 set -uo pipefail
@@ -104,6 +116,21 @@ fails=0
 ok() { echo "  ok: $*"; }
 fail() { echo "  FAIL: $*"; fails=$((fails + 1)); }
 journal() { sudo -n journalctl -b --no-pager -o cat "$@"; }
+
+echo "Boot tmpfiles"
+# bluefin-stack.bst overrides the stock home.conf and root.conf (#593).
+if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ] && grep -q '^q /srv ' /usr/lib/tmpfiles.d/home.conf; then
+    echo "  skipped: the installed payload predates the tmpfiles.d override"
+elif ! log=$(journal -t systemd-tmpfiles); then
+    fail "could not read systemd-tmpfiles' journal"
+else
+    errors=$(printf '%s\n' "$log" | grep -E 'already exists and is not a directory|fchmod\(\) of / failed|Duplicate line for path "/var/srv"')
+    if [ -z "$errors" ]; then
+        ok "systemd-tmpfiles logged no error for /srv or /"
+    else
+        fail "systemd-tmpfiles errors this boot: $(printf '%s' "$errors" | tr '\n' ' ')"
+    fi
+fi
 
 echo "LocalSearch"
 start=$(date +%s)
@@ -198,6 +225,13 @@ else
         printf '%s\n' "$stacks" | sed 's/^/    | /'
     else
         ok "avahi detected no other mDNS stack this boot"
+    fi
+    # The machine's own name resolves even with systemd's stock file
+    # (tuna-os/ohio#594), so check the line itself.
+    if grep -Eq '^hosts:[^#]*[[:space:]]mdns4_minimal[[:space:]][^#]*resolve' /etc/nsswitch.conf; then
+        ok "the hosts line asks mdns4_minimal before resolve"
+    else
+        fail "the hosts line lacks mdns4_minimal before resolve: $(grep '^hosts:' /etc/nsswitch.conf)"
     fi
     resolved=$(timeout 10 resolvectl mdns 2>&1 || true)
     if printf '%s\n' "$resolved" | grep -Eq '^Global: no[[:space:]]*$' &&
@@ -421,6 +455,19 @@ for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwait
     got=$(fc-match -f '%{family[0]}' "$generic")
     if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
 done
+# CJK fonts (#585): each language gets its own Noto CJK family, not KR.
+if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ] && grep -q 'CJK JA<' /etc/fonts/conf.d/65-noto-cjk.conf; then
+    echo "  skipped: the installed payload predates the Noto CJK family names fix"
+else
+    for pair in ja:JP zh-cn:SC zh-tw:TC zh-hk:HK; do
+        lang=${pair%%:*}; region=${pair#*:}
+        for family in "sans-serif:Sans" "serif:Serif" "monospace:Sans Mono"; do
+            generic=${family%%:*}; want="Noto ${family#*:} CJK $region"
+            got=$(fc-match -f '%{family[0]}' "$generic:lang=$lang")
+            if [ "$got" = "$want" ]; then ok "fc-match $generic:lang=$lang = $got"; else fail "fc-match $generic:lang=$lang = $got, not $want"; fi
+        done
+    done
+fi
 
 echo "Tuna dock"
 # Ohio ships Tuna's built-in Dash to Dock on (files/dconf/09-tuna-dock), as
@@ -489,6 +536,19 @@ else
     else
         fail "unguarded desktop entry has an unresolved launch command"
     fi
+fi
+
+echo "IPP over USB"
+# elements/bluefin/ipp-usb.bst: udev starts ipp-usb.service, which runs
+# /sbin/ipp-usb, when an IPP-over-USB printer or scanner is plugged in. The VM
+# has none, so only the files are checked.
+if [ ! -e /usr/lib/udev/rules.d/71-ipp-usb.rules ] && [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates ipp-usb"
+else
+    if [ -x /sbin/ipp-usb ]; then ok "/sbin/ipp-usb is installed"; else fail "/sbin/ipp-usb is missing"; fi
+    for file in /usr/lib/systemd/system/ipp-usb.service /usr/lib/udev/rules.d/71-ipp-usb.rules; do
+        if [ -e "$file" ]; then ok "$file is installed"; else fail "$file is missing"; fi
+    done
 fi
 
 echo "seatd"
@@ -654,6 +714,98 @@ elif [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
     echo "  skipped: the installed payload predates the update indicator fix"
 else
     fail "the update indicator never shows a system image update on composefs"
+fi
+
+echo "System virtualisation (#597)"
+# The sockets toggle-virtualisation enables (files/just-overrides/system.just).
+virt_sockets=()
+virt_services=()
+for driver in qemu interface network nodedev nwfilter secret storage; do
+    virt_sockets+=("virt${driver}d.socket" "virt${driver}d-ro.socket" "virt${driver}d-admin.socket")
+    virt_services+=("virt${driver}d.service")
+done
+virt_sockets+=(virtlogd.socket virtlogd-admin.socket virtlockd.socket virtlockd-admin.socket)
+virt_services+=(virtlogd.service virtlockd.service)
+virt_state() { echo "$(systemctl is-enabled "$1" 2>/dev/null)/$(systemctl is-active "$1" 2>/dev/null)"; }
+# The sockets that are on: enabled, or active.
+virt_on() {
+    local unit
+    for unit in "${virt_sockets[@]}"; do
+        case "$(virt_state "$unit")" in enabled/*|*/active) printf '%s ' "$unit" ;; esac
+    done
+}
+# Run the recipe on a real terminal and answer its gum confirm.
+virt_toggle() {
+    local status
+    # Repeat `y`: gum's terminal queries may swallow one.
+    for _ in $(seq 1 60); do sleep 2; printf y; done 2>/dev/null |
+        TERM=xterm-256color timeout 120 python3 -I -c '
+import os, pty, sys
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))
+' "${virt_recipe[@]}" toggle-virtualisation >/var/tmp/toggle-virtualisation.log 2>&1
+    status=${PIPESTATUS[1]}
+    tr -d '\r' </var/tmp/toggle-virtualisation.log | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/^/    | /'
+    return "$status"
+}
+virt_recipe=()
+if ujust --summary 2>/dev/null | tr ' ' '\n' | grep -qx toggle-virtualisation; then
+    virt_recipe=(ujust)
+    echo "  note: running toggle-virtualisation with the image's ujust"
+elif [ -s /var/tmp/system.just ]; then
+    virt_recipe=(just --justfile /var/tmp/system.just)
+    echo "  note: the image's ujust has no toggle-virtualisation; running this checkout's system.just"
+fi
+on=$(virt_on)
+if [ "${#virt_recipe[@]}" = 0 ]; then
+    fail "the image has no toggle-virtualisation, and this checkout's system.just could not be copied to /var/tmp"
+elif [ -n "$on" ]; then
+    fail "enabled or active before the recipe ran: $on"
+else
+    if virt_toggle; then
+        ok "toggle-virtualisation exited 0"
+    else
+        fail "toggle-virtualisation exited $? when enabling"
+    fi
+    wrong=""
+    for unit in "${virt_sockets[@]}"; do
+        state=$(virt_state "$unit")
+        [ "$state" = enabled/active ] || wrong="$wrong $unit=$state"
+    done
+    if [ -z "$wrong" ]; then ok "all ${#virt_sockets[@]} sockets are enabled and active"; else fail "not enabled and active:$wrong"; fi
+    for command in list "net-list --all"; do
+        # shellcheck disable=SC2086 # the command and its option
+        if reply=$(timeout 60 sudo -n virsh -c qemu:///system $command 2>&1); then
+            ok "virsh -c qemu:///system $command succeeded"
+        else
+            fail "virsh -c qemu:///system $command: $(printf '%s' "$reply" | tr '\n' ' ')"
+        fi
+        printf '%s\n' "$reply" | sed 's/^/    | /'
+    done
+    # virtnetworkd autostarts libvirt's default network, which outlives it.
+    timeout 60 sudo -n virsh -c qemu:///system net-destroy default >/dev/null 2>&1 || true
+    # A second run disables only a fully enabled set; otherwise it would offer
+    # to enable the rest.
+    if [ -z "$wrong" ]; then
+        if virt_toggle; then
+            ok "toggle-virtualisation, run again, exited 0"
+        else
+            fail "toggle-virtualisation exited $? when disabling"
+        fi
+        wrong=""
+        for unit in "${virt_sockets[@]}"; do
+            state=$(virt_state "$unit")
+            [ "$state" = disabled/inactive ] || wrong="$wrong $unit=$state"
+        done
+        if [ -z "$wrong" ]; then ok "all ${#virt_sockets[@]} sockets are disabled and inactive"; else fail "not disabled and inactive:$wrong"; fi
+    fi
+    # Whatever failed above, leave the guest as it was found.
+    if [ -n "$(virt_on)" ]; then
+        for unit in "${virt_sockets[@]}" "${virt_services[@]}"; do
+            sudo -n systemctl disable --now "$unit" >/dev/null 2>&1 || true
+        done
+        on=$(virt_on)
+        [ -z "$on" ] || fail "could not disable: $on"
+    fi
 fi
 
 # Bugs found on real hardware whose fix is not in the image yet. They are

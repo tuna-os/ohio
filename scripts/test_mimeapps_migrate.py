@@ -54,7 +54,7 @@ WAREHOUSE_DESKTOP = "io.github.flattool.Warehouse.desktop"
 
 
 def apply_patch_0008(bluefin_text: str) -> str:
-    """Apply the five added lines from patches/common/0008 to Bluefin's mimeapps.list."""
+    """Apply the added lines from patches/common/0008 to Bluefin's mimeapps.list."""
     patch = (ROOT / "patches/common/0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch").read_text()
     added = [
         line[1:] + "\n"
@@ -147,8 +147,11 @@ class MimeappsMigrationTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(bluefin_bytes).hexdigest(), entries)
 
         ohio_bytes = apply_patch_0008(BLUEFIN_STOCK_MIMEAPPS).encode("utf-8")
-        self.assertEqual(len(ohio_bytes), 1306)
+        self.assertEqual(len(ohio_bytes), 1409)
         self.assertIn(hashlib.sha256(ohio_bytes).hexdigest(), entries)
+
+        # Ohio images before the .flatpakrepo and audio/flac defaults.
+        self.assertIn("b82c8ddad8ebdb5a50861528fcce5f1bfac6975f08430a867e9346f5d3de5f09", entries)
 
         # Earlier projectbluefin/common commits (initial import + appimage addition).
         self.assertIn("70fcf9ed3326efe27240faa1d1e9af45f9724713e10fea6dcb626b1f2812b92a", entries)

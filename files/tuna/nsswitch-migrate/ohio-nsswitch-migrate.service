@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore Ohio's nsswitch.conf when systemd's stock file replaced it
+Documentation=https://github.com/tuna-os/ohio/issues/594
+After=local-fs.target systemd-tmpfiles-setup.service
+# Directory users must resolve before anyone can log in.
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-nsswitch-migrate boot
+
+[Install]
+WantedBy=multi-user.target

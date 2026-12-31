@@ -40,4 +40,12 @@ install() {
         rm -f "${initdir}$themes/default.plymouth"
         ln -sf "$theme/$theme.plymouth" "${initdir}$themes/default.plymouth"
     fi
+    # Say on the splash that a live boot is slow. Only Ohio's own theme is a
+    # script this can be added to. The copy in the initramfs is changed, never
+    # the theme of the system that gets installed.
+    if [[ -f "${initdir}$themes/ohio/ohio.script" ]]; then
+        # shellcheck disable=SC2154  # dracut provides moddir.
+        cat "$moddir/live-notice.script" >>"${initdir}$themes/ohio/ohio.script"
+        cp "$moddir/live-notice.png" "${initdir}$themes/ohio/live-notice.png"
+    fi
 }

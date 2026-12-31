@@ -32,15 +32,19 @@ debug ISO → fisherman install over SSH → reboot → (LUKS: Plymouth prompt, 
    Ohio's own `00-defaults.toml` (files/bootc-install) is kept.
 2. `just container ohio` builds `ohio/Containerfile`: a Debian stage builds a
    dmsquash-live initramfs from Ohio's kernel modules (with the
-   `95ohio-isofile` Ventoy module and Ohio's bgrt Plymouth theme), then the
+   `95ohio-isofile` Ventoy module and Ohio's Plymouth theme), then the
    final stage installs the installer Flatpak (`ohio/src/install-flatpaks.sh`)
    and the live session (`ohio/src/configure-live.sh`).
-3. `scripts/embed-oci-payload.sh` exports the prepared image as a gzip OCI
+3. `scripts/embed-oci-payload.sh` exports the prepared image as a zstd OCI
    layout at `/usr/lib/tunaos/payload` and writes
    `/etc/bootc-installer/media-input.json` from its manifest and config.
    `usr-lib-tunaos-payload.mount` binds it read-only in the live session.
 4. `ohio/src/build-iso.sh` assembles a systemd-boot UEFI ISO, volume
-   `OHIO_LIVE`. The live command line has `splash` and no `quiet`.
+   `OHIO_LIVE`. The live command line has `splash` and no `quiet`. The live
+   splash also says that starting from a USB drive can take a few minutes
+   (`96ohio-plymouth` adds it to the initramfs copy of the theme, so an
+   installed system does not show it). It is only seen where Plymouth draws
+   its graphical splash.
 
 The live session:
 
@@ -73,6 +77,29 @@ The live session:
 - `live-ready.service` prints `OHIO_LIVE_READY` on ttyS0 after GDM starts and
   the payload is mounted. It is not proof of a rendered desktop:
   `ohio/src/luks-unlock.py wait-live` waits for a bright, stable frame.
+
+## Decision: which apps the ISO carries
+
+The ISO carries the installer and every app the image declares in
+`flatpak preinstall.d`, so an offline install has them
+(tuna-os/ohio#630). `ohio/src/install-flatpaks.sh` reads the list from the
+image, so there is no second copy of it; `ohio/src/flatpaks` names only what
+the live session needs itself. fisherman copies the live system's whole
+Flatpak installation to the target.
+
+The ISO holds the OS twice, as the live system and as the offline payload. To
+keep it under GHCR's 10 GB limit for one layer, the published build uses
+`compression=release` and the payload layers are zstd.
+
+Moving Ohio to a `fishermand` medium (tuna-os/tunaOS#4907), which is the
+installed system copied to disk, removes the second copy
+(tuna-os/ohio#654). Settle these first:
+
+- An arm64 medium, with the X13s device tree and kernel arguments tested.
+- The USB disk dropping out when the live session runs from it
+  (tuna-os/tunaOS#3368); running from memory avoided it.
+- `systemd.tpm2_wait=0` in the installed boot entry for encrypted installs
+  (tuna-os/ohio#629).
 
 ## Publication (`build-iso.yml`)
 

@@ -10,8 +10,11 @@ from __future__ import annotations
 import configparser
 import importlib.util
 import json
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,6 +40,15 @@ class LiveIsoInvariants(unittest.TestCase):
             self.assertIn('installer-app-id")', body, script)
             self.assertNotIn(app_id, body, f"{script} hardcodes {app_id}")
         self.assertNotIn(app_id, text(SRC / "flatpaks"))
+
+    def test_live_hostname_is_written_into_the_squashfs_tree(self):
+        # #495: a tmpfiles "f" line never replaced the empty /etc/hostname, so
+        # the live system took its name from the network.
+        recipe = text(ROOT / "iso.justfile")
+        write = recipe.index('> \\"\\${SQUASHFS_ROOT}/etc/hostname')
+        self.assertIn("SIBLING_LIVE_HOSTNAME", recipe[write - 120 : write])
+        self.assertLess(write, recipe.index('mksquashfs \\"'))
+        self.assertNotIn("/etc/hostname", text(SRC / "configure-live.sh"))
 
     def test_installer_is_built_in_without_a_flatpak_remote(self):
         # The installer comes from the digest-pinned OCI bundle, never from
@@ -199,6 +211,30 @@ class LiveIsoInvariants(unittest.TestCase):
         for module in ("95ohio-isofile", "96ohio-plymouth"):
             self.assertIn(f"COPY src/dracut/{module}", body)
             self.assertTrue((SRC / "dracut" / module / "module-setup.sh").is_file())
+
+    def test_slow_boot_notice_is_in_the_live_initramfs_only(self):
+        # A USB boot shows the splash for minutes; without a word it reads as a
+        # hang. The notice goes into the initramfs copy of the theme, never the
+        # theme that the installed system uses.
+        module = SRC / "dracut" / "96ohio-plymouth"
+        theme = ROOT / "files" / "plymouth" / "ohio"
+        with tempfile.TemporaryDirectory() as tmp:
+            sysroot, initdir = Path(tmp, "sysroot"), Path(tmp, "initrd")
+            themes = Path("usr/share/plymouth/themes/ohio")
+            shutil.copytree(theme, sysroot / themes)
+            (initdir / themes).mkdir(parents=True)
+            (sysroot / "usr/share/plymouth/plymouthd.defaults").write_text("Theme=ohio\n")
+            subprocess.run(
+                ["bash", "-ec",
+                 'inst() { cp "$dracutsysrootdir$1" "$initdir$1"; }; . "$moddir/module-setup.sh"; install'],
+                env={**os.environ, "dracutsysrootdir": str(sysroot),
+                     "initdir": str(initdir), "moddir": str(module)},
+                check=True)
+            live = text(initdir / themes / "ohio.script")
+            self.assertTrue(live.startswith(text(theme / "ohio.script")))
+            self.assertIn('Image("live-notice.png")', live)
+            self.assertTrue((initdir / themes / "live-notice.png").is_file())
+            self.assertEqual(text(sysroot / themes / "ohio.script"), text(theme / "ohio.script"))
 
     def test_payload_keeps_ohio_install_defaults(self):
         # Ohio ships its own 00-defaults.toml (files/bootc-install); the

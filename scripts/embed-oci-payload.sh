@@ -12,12 +12,15 @@ LAYOUT_PATH=/usr/lib/tunaos/payload
 LAYOUT="${ROOT}${LAYOUT_PATH}"
 
 mkdir -p "$LAYOUT" "${ROOT}/etc/bootc-installer" "${ROOT}/etc/tuna-installer"
-skopeo copy --dest-compress-format gzip \
+# zstd, not gzip: the ISO also carries the default Flatpaks, and it has to stay
+# under GHCR's 10 GB limit for one layer.
+skopeo copy --dest-compress-format zstd --dest-compress-level 15 \
     "$SOURCE" "oci:${LAYOUT}:payload"
 MANIFEST=$(jq -er '.manifests | select(length == 1) | .[0].digest' "${LAYOUT}/index.json")
 [[ "$MANIFEST" =~ ^sha256:[0-9a-f]{64}$ ]]
 CONFIG=$(jq -er '.config.digest' "${LAYOUT}/blobs/sha256/${MANIFEST#sha256:}")
 [[ "$CONFIG" =~ ^sha256:[0-9a-f]{64}$ ]]
+du -sh "$LAYOUT"
 PLATFORM=$(jq -er '.os + "/" + .architecture' "${LAYOUT}/blobs/sha256/${CONFIG#sha256:}")
 jq -n --arg image "$UPDATE_REF" --arg layout "$LAYOUT_PATH" \
     --arg manifest "$MANIFEST" --arg config "$CONFIG" --arg platform "$PLATFORM" \

@@ -142,6 +142,9 @@ class NsswitchSssTests(unittest.TestCase):
                 installed,
             )
             self.assertIn("netgroup: nis\n", installed)
+            # The copy tmpfiles.d restores from is the same file (#594).
+            restored = install_root / str(factory).lstrip("/")
+            self.assertEqual(restored.read_text(), installed)
 
 
 if __name__ == "__main__":

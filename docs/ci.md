@@ -14,7 +14,7 @@ disagrees with this page.
 | `vulnerability-scan.yml` | Weekly, manual | Trivy over `ghcr.io/tuna-os/ohio:testing` and `ghcr.io/tuna-os/ohio-nvidia:testing`, uploaded to code scanning |
 | `build-ohio.yml` | Daily, manual | The multi-runner build on tuna-os/bst-ci; publishes and signs `ghcr.io/tuna-os/ohio` and `ghcr.io/tuna-os/ohio-nvidia` in lockstep |
 | `build-iso.yml` | After each build, PRs, manual, called by promotion | The live ISO and its boot gate |
-| `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system; the plain install uses the recipe the installer GUI builds. `test-plain-install.yml` also has a GUI install proof (`gui_install_proof`) that drives the installer over AT-SPI; it runs on dispatch and in promotion's plain gate |
+| `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system; the plain install uses the recipe the installer GUI builds. `test-plain-install.yml` also has a GUI install proof (`gui_install_proof`) that drives the installer over AT-SPI; it runs on dispatch and in promotion's plain gate. The GUI proof reports in the job summary whether Return works on the untouched welcome screen |
 | `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` in lockstep on `ohio` and `ohio-nvidia` by digest after both ISO and install gates |
 | `merge-dakota.yml` | Daily, manual | One pull request that merges Dakota's newest green `testing` build ([rules](../scripts/merge_dakota.py)). Merge it with a merge commit, never a squash. It leaves Ohio's workflows and signing files alone, and fails with a list of files when a conflict needs a person |
 | `track-bst-sources.yml`, `track-tuna-desktop.yml`, `follow-dakota.yml` | Daily | Pull requests that update `.bst` sources, Tuna Desktop and the Dakota junctions |
@@ -120,6 +120,25 @@ To stop automatic promotion, set the repository variable
 rollback pauses automatic promotion until the next manual promotion.
 `python3 -m unittest scripts.test_auto_promote` covers the decision rules
 offline and runs in `just validate`.
+
+## Changelogs
+
+`changelog.yml` gives each image on `:testing` and `:stable` a GitHub release:
+`testing-YYYYMMDD-<commit>` (a pre-release) and `stable-YYYYMMDD` (the latest
+release). It compares with the channel's previous release, so a stable release
+covers everything since the last stable one.
+
+`scripts/release_notes.py` takes the notes that the range added to
+`changelog.d/`, Ohio's `feat`, `fix` and `perf` commits that added none, and
+Tuna Desktop's between the two commits pinned in
+`elements/tuna/tuna-desktop.bst`. Add a `changelog.d/<kind>-<name>.md` note
+(`added`, `changed`, `fixed`, `removed` or `security`) for a change that a
+person using Ohio should read about.
+
+It runs after each build and promotion and hourly, publishes only a signed
+image whose commit has no release yet, and changes nothing in the registry.
+To preview, run it by hand (`dry_run` defaults to true) or locally:
+`python3 scripts/release_notes.py --desktop <tuna-desktop clone> render <old> <new>`.
 
 ## Operating rules
 

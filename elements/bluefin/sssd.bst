@@ -90,5 +90,16 @@ config:
   install-commands:
     (>):
     - install -Dm644 COPYING "%{install-root}%{datadir}/licenses/sssd/COPYING"
+    # sssd.service is skipped until a domain is configured, and the responder
+    # sockets are bound to it, so each one failed on every boot
+    # (tuna-os/ohio#584). Give them the service's own conditions.
+    - |
+      for unit in nss pam pam-priv ssh; do
+        dropin="%{install-root}%{indep-libdir}/systemd/system/sssd-$unit.socket.d"
+        mkdir -p "$dropin"
+        printf '%s\n' '[Unit]' \
+          'ConditionPathExists=|/etc/sssd/sssd.conf' \
+          'ConditionDirectoryNotEmpty=|/etc/sssd/conf.d/' > "$dropin/50-ohio-configured.conf"
+      done
     # Runtime state (/var/lib/sss, /var/log/sssd) is created by the units; BuildStream stages /etc as defaults.
     - rm -rf "%{install-root}/var" "%{install-root}/run"

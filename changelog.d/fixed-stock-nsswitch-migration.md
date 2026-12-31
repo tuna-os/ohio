@@ -1,0 +1,1 @@
+A machine that was switched or migrated to Ohio could be left with systemd's stock `/etc/nsswitch.conf`, so other machines' `.local` names and SSSD users did not resolve. A boot-time service now replaces that file, only when it is unedited, with Ohio's version after a backup.

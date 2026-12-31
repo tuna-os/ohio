@@ -50,6 +50,13 @@ sources:
 # Logo menu: Documentation opens tunaos.org/docs, and no Ask Bluefin (#605).
 - kind: patch
   path: patches/common/0015-logo-menu-tunaos-docs.patch
+# zsh: append Homebrew to PATH, behind the system tools, as brew.sh does (#588).
+- kind: patch
+  path: patches/common/0016-zshrc-append-brew-path.patch
+# toggle-tpm2: with Secure Boot off, ask again before enrolling without a PIN
+# (tuna-os/ohio#590).
+- kind: patch
+  path: patches/common/0017-toggle-tpm2-secure-boot-off.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -63,6 +70,10 @@ sources:
 - kind: local
   path: files/tuna/signing
   directory: ohio-signing
+# Ohio's stable and testing streams, for Control Center's stream switch.
+- kind: local
+  path: files/tuna/chairlift
+  directory: ohio-chairlift
 # The image's os-release (rendered from tunaos.toml), for the OS name in
 # Bazaar's hook dialogs.
 - kind: local
@@ -215,6 +226,8 @@ config:
     fi
     install -Dm644 ohio-signing/tuna-os.pub "%{install-root}%{prefix}/lib/pki/containers/tuna-os.pub"
     install -Dm644 ohio-signing/tuna-os.yaml "%{install-root}%{sysconfdir}/containers/registries.d/tuna-os.yaml"
+
+    install -Dm644 ohio-chairlift/channels.yml "%{install-root}%{datadir}/chairlift/channels.yml"
 
     # common ships Firefox defaults in /usr/share/ublue-os/firefox-config, but
     # Flatpak Firefox only reads system prefs from its systemconfig extension

@@ -365,18 +365,17 @@ class OfficeSuitePreinstallTests(unittest.TestCase):
         deps = (ROOT / "elements/bluefin/deps.bst").read_text()
         self.assertIn("  - tuna/office-suite.bst\n", deps)
 
-    def test_thumbnailer_entry_reaches_suite_convert_in_the_letters_flatpak(self) -> None:
-        # Flatpak does not export thumbnailers/, so the entry is host-side
-        # and its Exec goes through the preinstalled Letters app, whose
-        # package exposes suite-convert in /app/bin.
+    def test_thumbnailer_runs_the_host_converter(self) -> None:
+        # GnomeDesktop's thumbnailer sandbox cannot run a Flatpak (#601).
         entry = self.parse(self.SOURCE / "org.tunaos.suite.thumbnailer")[
             "Thumbnailer Entry"
         ]
-        self.assertEqual(entry["TryExec"], "flatpak")
-        self.assertEqual(
-            entry["Exec"],
-            "flatpak run --command=suite-convert org.tunaos.letters "
-            "--to png --size %s --page 1 %i %o",
+        self.assertEqual(entry["TryExec"], "suite-convert")
+        self.assertEqual(entry["Exec"], "suite-convert --to png --size %s --page 1 %i %o")
+        converter = (ROOT / "elements/tuna/suite-convert.bst").read_text()
+        self.assertIn('"%{install-root}%{bindir}/suite-convert"', converter)
+        self.assertIn(
+            "- tuna/suite-convert.bst\n", (ROOT / "elements/tuna/office-suite.bst").read_text()
         )
         self.assertEqual(
             set(entry["MimeType"].rstrip(";").split(";")),
@@ -725,6 +724,12 @@ class BazaarDefaultsTests(unittest.TestCase):
             },
         )
         self.assertIn("0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch", (ROOT / "elements/bluefin/common.bst").read_text())
+
+    def test_defaults_a_competing_app_would_take(self) -> None:
+        patch = (ROOT / "patches/common/0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch").read_text()
+        # Warehouse claims .flatpakrepo (#602), and Firefox audio/flac (#587).
+        self.assertIn("+application/vnd.flatpak.repo=org.tunaos.ohio.FlatpakRepo.desktop\n", patch)
+        self.assertIn("+audio/flac=org.gnome.Decibels.desktop\n", patch)
 
     def test_the_hook_answers_every_stage(self) -> None:
         script = ROOT / "files/tuna/bazaar/tuna-hooks.sh"

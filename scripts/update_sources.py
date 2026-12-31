@@ -75,6 +75,7 @@ TRACKED = [
     ("bluefin/hyperv-daemons.bst", "Hyper-V daemons",
      "review: tools/hv from the core/linux-fdsdk.bst tree"),
     ("bluefin/brlaser.bst", "brlaser", ""),
+    ("bluefin/ipp-usb.bst", "ipp-usb", ""),
     ("bluefin/fastfetch.bst", "fastfetch", ""),
     ("bluefin/gnome-epub-thumbnailer.bst", "gnome-epub-thumbnailer", ""),
     ("bluefin/kanata.bst", "kanata", ""),
@@ -221,6 +222,8 @@ PINNED = {
     "tuna/gnome-initial-setup.bst": "the release gnome-build-meta's core/gnome-initial-setup.bst "
                                     "builds, plus a patch queue: rebase the patch and move it "
                                     "with each junction bump",
+    "tuna/suite-convert.bst": "moved by hand with the gtk-office-suite release it was tried "
+                              "with; both checksums come from that release",
     "tuna/bazaar.bst": "the curated page's banner is the albacore wallpaper tuna/branding.bst "
                        "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "

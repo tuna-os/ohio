@@ -11,13 +11,16 @@
 #   makes Text Editor the text/plain default, since Letters claims it too.
 # - org.tunaos.suite.thumbnailer is the host-side thumbnailer entry:
 #   Flatpak does not export thumbnailers/, so Files would otherwise show
-#   no previews for suite documents. Its Exec reaches suite-convert in
-#   the preinstalled Letters Flatpak.
+#   no previews for suite documents. Its Exec runs the host suite-convert
+#   (tuna/suite-convert.bst).
 kind: manual
 
 sources:
 - kind: local
   path: files/tuna/office-suite
+
+depends:
+- tuna/suite-convert.bst
 
 build-depends:
 - core/sandbox-tools.bst

@@ -146,21 +146,23 @@ update-sources *FLAGS:
 [group('dev')]
 validate:
     python3 -m unittest scripts.test_adcli_build
+    python3 -m unittest scripts.test_find_in_software
     python3 -m unittest scripts.test_tuna_updates
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_merge_dakota scripts.test_update_sources scripts.test_sbom_diff
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_eds_override scripts.test_gtk_override scripts.test_gvfs_google_drive scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_runa_pin scripts.test_incus_packaging scripts.test_tuna_setup scripts.test_tuna_setup_proof_prepare scripts.test_initial_setup_walk scripts.test_initial_setup_offline scripts.test_initial_setup_summary
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_eds_override scripts.test_gtk_override scripts.test_gvfs_google_drive scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_runa_pin scripts.test_incus_packaging scripts.test_tuna_setup scripts.test_tuna_setup_proof_prepare scripts.test_initial_setup_walk scripts.test_first_login_proof scripts.test_initial_setup_offline scripts.test_initial_setup_summary scripts.test_tailscale_setup
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_tuna_live_iso scripts.test_gui_install scripts.test_initramfs_list scripts.test_gdm_custom_migrate
     python3 -m unittest scripts.test_luks_unlock
     python3 -m unittest scripts.test_blueshell_sources
     python3 -m unittest scripts.test_oci_labels
     python3 -m unittest scripts.test_signing_migrate
+    python3 -m unittest scripts.test_nsswitch_migrate
     python3 -m unittest scripts.test_bst_progress
     python3 -m unittest scripts.test_cas_restore_stream
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow scripts.test_image_installer_workflow
     python3 -m unittest scripts.test_image_signing scripts.test_ghcr_push scripts.test_patched_sources
-    python3 -m unittest scripts.test_nsswitch_sss scripts.test_mdns scripts.test_sssd_build scripts.test_fstrim
+    python3 -m unittest scripts.test_nsswitch_sss scripts.test_mdns scripts.test_sssd_build scripts.test_ipp_usb scripts.test_fstrim
     python3 -m unittest scripts.test_migrate_common scripts.test_system_proof_targets scripts.test_password_login_proof scripts.test_strip_own_size
     python3 -m unittest scripts.test_pam_migrate
     python3 -m unittest scripts.test_etc_labels_migrate
@@ -178,8 +180,14 @@ validate:
     python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
     python3 -m unittest scripts.test_launcher_icons
+    python3 -m unittest scripts.test_chairlift_channels
+    python3 -m unittest scripts.test_boot_tmpfiles
     python3 -m unittest scripts.test_show_apps_icon
+    python3 -m unittest scripts.test_zsh_brew_path
     python3 -m unittest scripts.test_sudoers
+    python3 -m unittest scripts.test_extract_modules
+    python3 -m unittest scripts.test_noto_cjk
+    python3 -m unittest scripts.test_release_notes
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
@@ -1155,6 +1163,11 @@ lint:
         bootc container lint
 
     BUILD_IMAGE_NAME="{{image_name}}" BUILD_IMAGE_TAG="{{image_tag}}" just desktop-audit
+
+    echo "==> Checking LocalSearch extractor modules in {{image_name}}:{{image_tag}}..."
+    $SUDO_CMD podman run --rm -i --pull=never \
+        "{{image_name}}:{{image_tag}}" \
+        python3 - --root / < "{{justfile_directory()}}/scripts/check_extract_modules.py"
 
 # ── Desktop entry audit ──────────────────────────────────────────────
 # Assert no unguarded .desktop entry has an unresolved Exec= launch command

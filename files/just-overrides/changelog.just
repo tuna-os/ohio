@@ -17,7 +17,7 @@ changelogs:
     if [[ "$BOOTED_REF" == *:* && "$TAG" == "stable" ]]; then
         DATE="$(. /usr/lib/os-release && echo "${IMAGE_VERSION:-}")"
         if [[ "$DATE" =~ ^[0-9]{8}$ ]]; then
-            CONTENT="$(curl -Ls "https://api.github.com/repos/projectbluefin/dakota/releases/tags/stable-${DATE}" | jq -r '.body // empty')"
+            CONTENT="$(curl -Ls "https://api.github.com/repos/tuna-os/ohio/releases/tags/stable-${DATE}" | jq -r '.body // empty')"
         fi
     fi
 
@@ -32,5 +32,11 @@ changelogs:
         echo "$CONTENT" | "${RENDER[@]}"
     else
         echo "WARN: Could not find a release specific to your image"
-        curl -Ls "https://api.github.com/repos/projectbluefin/dakota/releases/latest" | jq -r ".body" | "${RENDER[@]}"
+        LATEST="$(curl -Ls "https://api.github.com/repos/tuna-os/ohio/releases/latest" | jq -r '.body // empty')"
+        if [[ -n "$LATEST" ]]; then
+            echo "$LATEST" | "${RENDER[@]}"
+        else
+            echo "No release notes are published yet. Recent changes:"
+            echo "  https://github.com/tuna-os/ohio/commits/testing"
+        fi
     fi
