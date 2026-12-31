@@ -23,6 +23,13 @@ build-depends:
 depends:
 - freedesktop-sdk.bst:components/geoclue.bst
 - freedesktop-sdk.bst:components/fontconfig.bst
+# Workaround: localsearch's mediainfo extractor needs libmediainfo at run time,
+# but on gnome-51 localsearch.bst only build-depends on it (#586). Listed here
+# rather than patched into the junction, which would give localsearch and
+# everything above it keys no cache has. Remove once the junction's
+# localsearch.bst depends on it, as on master:
+# https://gitlab.gnome.org/GNOME/gnome-build-meta/-/merge_requests/5076
+- gnome-build-meta.bst:core-deps/libmediainfo.bst
 - gnome-build-meta.bst:core-deps/localsearch.bst
 - gnome-build-meta.bst:sdk/adwaita-fonts.bst
 

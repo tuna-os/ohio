@@ -1337,7 +1337,7 @@ class GdmFallbackSessionTests(unittest.TestCase):
 
 
 class RunaSessionTests(unittest.TestCase):
-    """Runa is the default session; the GTK shell is a named fallback."""
+    """Runa is the only shell."""
 
     def test_the_default_session_runs_runa(self) -> None:
         runa = (ROOT / "elements/tuna/runa.bst").read_text()
@@ -1348,25 +1348,12 @@ class RunaSessionTests(unittest.TestCase):
         self.assertNotIn("wayland-sessions/runa.desktop", runa)
         self.assertIn("- tuna/runa.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
 
-    def test_gtk_shell_stays_as_a_named_fallback_session(self) -> None:
+    def test_no_gtk_shell_is_built_or_offered(self) -> None:
         element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
+        self.assertNotIn("tuna-shell-gtk", element)
+        self.assertNotIn("tuna-gtk", element)
         # Two elements must not install the same file.
         self.assertNotIn('wayland-sessions/tuna.desktop"', element)
-        self.assertNotIn("tuna-gtk", (ROOT / "elements/tuna/runa.bst").read_text())
-        command = re.search(r"  - \|\n(    install -d [^\n]*wayland-sessions.*?\n)(?=  [-#])", element, re.S)
-        self.assertIsNotNone(command)
-        with tempfile.TemporaryDirectory() as directory:
-            temp = Path(directory)
-            source = temp / "share/wayland-sessions/tuna.desktop"
-            source.parent.mkdir(parents=True)
-            source.write_text("[Desktop Entry]\nName=Tuna Desktop\nExec=tuna-session\n")
-            script = (command.group(1)
-                      .replace("%{install-root}", str(temp / "root"))
-                      .replace("%{datadir}", "/usr/share"))
-            subprocess.run(["sh", "-ec", script], cwd=temp, check=True)
-            built = (temp / "root/usr/share/wayland-sessions/tuna-gtk.desktop").read_text()
-        self.assertEqual(
-            built, "[Desktop Entry]\nName=Tuna Desktop (GTK fallback)\nExec=tuna-session\n")
 
 
 class DockFavouritesTests(unittest.TestCase):
@@ -1439,6 +1426,8 @@ class CommonLeftoversTests(unittest.TestCase):
     COMMON = ROOT / "elements/bluefin/common.bst"
     UWELCOME_PATCH = ROOT / "patches/common/0013-uwelcome-ohio-links.patch"
     KEYBINDINGS_PATCH = ROOT / "patches/common/0014-keybindings-drop-goose-desktop.patch"
+    MENU_PATCH = ROOT / "patches/common/0015-logo-menu-tunaos-docs.patch"
+    CHAIRLIFT_PATCH = ROOT / "patches/common/0011-chairlift-tuna-config.patch"
 
     def test_uwelcome_links_point_to_ohio_and_tunaos(self) -> None:
         self.assertIn("path: patches/common/0013-uwelcome-ohio-links.patch", self.COMMON.read_text())
@@ -1448,7 +1437,25 @@ class CommonLeftoversTests(unittest.TestCase):
         self.assertIn('-url = "https://issues.projectbluefin.io/"', patch)
         self.assertIn('-url = "https://docs.projectbluefin.io/"', patch)
         self.assertIn('+url = "https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml"', patch)
-        self.assertIn('+url = "https://docs.tunaos.org/"', patch)
+        self.assertIn('+url = "https://tunaos.org/docs/"', patch)
+
+    def test_chairlift_documentation_link_is_tunaos_docs(self) -> None:
+        patch = self.CHAIRLIFT_PATCH.read_text()
+        self.assertIn("+    chat: https://tunaos.org/docs/\n", patch)
+
+    def test_logo_menu_opens_tunaos_docs_and_has_no_ask_bluefin(self) -> None:
+        common = self.COMMON.read_text()
+        self.assertIn("path: patches/common/0015-logo-menu-tunaos-docs.patch", common)
+        # The patch replaces the old guard, which required Bluefin's PDF entry.
+        self.assertNotIn("/usr/share/doc/bluefin/bluefin\\.pdf", common)
+        patch = self.MENU_PATCH.read_text()
+        self.assertRegex(patch, r"^Upstream-Status:\s*Inappropriate")
+        self.assertIn("--- a/system_files/bluefin/etc/dconf/db/distro.d/04-bluefin-custom-command-menu", patch)
+        # The menu as the patch leaves it: context and added lines.
+        after = [line[1:] for line in patch.split("\n@@", 1)[1].splitlines() if line.startswith((" ", "+"))]
+        self.assertIn("command10=('Documentation', 'xdg-open https://tunaos.org/docs/', '', true)", after)
+        self.assertNotIn("Ask Bluefin", "\n".join(after))
+        self.assertIn("command-order=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]", after)
 
     def test_goose_desktop_keybindings_are_dropped(self) -> None:
         self.assertIn("path: patches/common/0014-keybindings-drop-goose-desktop.patch", self.COMMON.read_text())
@@ -1472,6 +1479,17 @@ class CommonLeftoversTests(unittest.TestCase):
             self.assertIn(kept, added)
         self.assertNotIn("goose-desktop", (ROOT / "files/dconf/06-dakota-keybindings").read_text())
         self.assertIn("open-agent=['<Shift><Control><Super>a']", (ROOT / "files/dconf/15-tuna-agents").read_text())
+
+
+class GnomeTourTests(unittest.TestCase):
+    def test_no_element_ships_gnome_tour(self) -> None:
+        # Its pages teach GNOME Shell's gestures; Tuna Desktop has its own tour.
+        users = [
+            str(element.relative_to(ROOT))
+            for element in sorted((ROOT / "elements").rglob("*.bst"))
+            if re.search(r"^\s*-.*\bgnome-tour\.bst", element.read_text(), re.MULTILINE)
+        ]
+        self.assertEqual(users, [])
 
 
 if __name__ == "__main__":

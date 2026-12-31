@@ -34,6 +34,16 @@ sendkey_live() {
 	echo "sendkey ${key}" | $socat_prefix socat - "UNIX-CONNECT:${MONITOR_LIVE}" >/dev/null || true
 }
 
+# What the live VM's display shows, for a GUI proof that stops advancing.
+screendump_live() {
+	local out socat_prefix=""
+	out=$(realpath -m "${GUI_SCREEN_OUT:-output/gui-installer-screen.png}")
+	mkdir -p "$(dirname "${out}")"
+	if ! test -w "${MONITOR_LIVE}" 2>/dev/null; then socat_prefix="sudo"; fi
+	echo "[gui-install-host] Saving a screendump to ${out}"
+	echo "screendump ${out} -f png" | $socat_prefix socat - "UNIX-CONNECT:${MONITOR_LIVE}" >/dev/null || true
+}
+
 if [[ "${GUI_INSTALL:-0}" == 1 ]]; then
 	echo "GUI install mode: driving autostarted org.bootcinstaller.Installer..."
 	$SCP "${SCRIPT_DIR}/gui-install-guest.py" liveuser@127.0.0.1:/tmp/gui-install-guest.py
@@ -45,6 +55,8 @@ if [[ "${GUI_INSTALL:-0}" == 1 ]]; then
 		printf '%s\n' "$line"
 		if [[ "$line" == "[gui-install] Requesting host sendkey: "* ]]; then
 			sendkey_live "${line#"[gui-install] Requesting host sendkey: "}"
+		elif [[ "$line" == "[gui-install] Requesting host screendump" ]]; then
+			screendump_live
 		fi
 	done || GUI_RC=${PIPESTATUS[0]}
 

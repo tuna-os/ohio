@@ -205,8 +205,13 @@ class LargeTextUnit(unittest.TestCase):
         serial = self.record / "ttyS0"
         script = (self.etc / "ohio-e2e/initial-setup-diagnostics.sh").read_text()
         script = script.replace("/dev/ttyS0", str(serial))
+        script = script.replace("/run/ohio-e2e-", f"{self.record}/")
+        script = script.replace('"/proc/', '"$RECORD/proc/')
+        (self.record / "proc/42").mkdir(parents=True)
+        (self.record / "proc/42/environ").write_bytes(b"A=b\0")
         stubs = """
         sleep() { echo "$1" > "$RECORD/slept"; }
+        setpriv() { :; }
         systemctl() { echo "broken.service loaded failed"; }
         coredumpctl() { echo "coredump of tuna-compositor"; }
         ps() { case "$*" in *uid=*) echo 977 ;; *) echo "42 gnome-initial-setup /usr/libexec/x" ;; esac; }
@@ -229,11 +234,56 @@ class LargeTextUnit(unittest.TestCase):
         self.assertLess(len(dump.splitlines()), 800)
         self.assertTrue(60 <= int((self.record / "slept").read_text()) <= 90)
 
+    def test_boot_logs_the_window_from_both_sides(self):
+        units = self.etc / "systemd/user"
+        client = (units / "gnome-initial-setup.service.d/ohio-e2e.conf").read_text()
+        self.assertIn("Environment=WAYLAND_DEBUG=1\n", client)
+        self.assertIn("LogRateLimitIntervalSec=0\n", client)
+        compositor = (units / "tuna-initial-setup.service.d/ohio-e2e.conf").read_text()
+        self.assertIn("Environment=TUNA_INTROSPECT_UNRESTRICTED=1\n", compositor)
+
+    def test_dump_says_what_became_of_the_window(self):
+        serial = self.record / "ttyS0"
+        environ = self.record / "proc/42/environ"
+        environ.parent.mkdir(parents=True)
+        environ.write_bytes(b"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/977/bus\0")
+        script = (self.etc / "ohio-e2e/initial-setup-diagnostics.sh").read_text()
+        script = script.replace("/dev/ttyS0", str(serial)).replace('"/proc/', '"$RECORD/proc/')
+        script = script.replace("/run/ohio-e2e-", f"{self.record}/")
+        prefix = "host gnome-initial-setup[42]:"
+        stubs = f"""
+        sleep() {{ :; }}; systemctl() {{ :; }}; coredumpctl() {{ :; }}; pgrep() {{ echo 42; }}
+        ps() {{ case "$*" in *uid=*|*gid=*) echo 977 ;; *-L*) echo "42 Sl do_poll gis-main" ;; esac; }}
+        setpriv() {{ while [[ "$1" == --* ]]; do shift; done; "$@"; }}
+        env() {{ shift; while [[ "$1" == *=* ]]; do echo "env $1"; shift; done; "$@"; }}
+        gdbus() {{ echo "windows from $*"; }}
+        journalctl() {{
+            case "$*" in *gdm.service*) return ;; esac
+            echo "{prefix} Starting gnome-initial-setup"
+            echo "{prefix} [ 1.000]  -> xdg_surface#30.get_toplevel(new id xdg_toplevel#31)"
+            echo "{prefix} [ 2.000] {{Default Queue}} xdg_toplevel@31.configure(1280, 768, array[4])"
+            for i in $(seq 1 3000); do echo "{prefix} [ 3.000]  -> wl_surface#20.commit()"; done
+            echo "{prefix} [ 4.000]  -> wl_surface#20.attach(wl_buffer#40, 0, 0)"
+        }}
+        """
+        subprocess.run(["bash", "-c", stubs + script], env=self.env, check=True, timeout=60)
+        dump = serial.read_text()
+        for text in ("xdg_surface#30.get_toplevel", "xdg_toplevel@31.configure(1280, 768",
+                     "wl_surface#20.attach(wl_buffer#40", "commits: 3000",
+                     "env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/977/bus",
+                     "org.gnome.Shell.Introspect.GetWindows", "42 Sl do_poll gis-main"):
+            self.assertIn(text, dump)
+        # The protocol log must not push the other journal lines out.
+        journal = dump.split("== session of uid 977\n")[1].split("== initial setup threads")[0]
+        self.assertIn("Starting gnome-initial-setup", journal)
+        self.assertNotIn(".commit()", journal)
+        self.assertLess(len(dump.splitlines()), 200)
+
 
 class FailedProof(unittest.TestCase):
     """plain-test-qemu with the VM steps stubbed: what a failed proof prints."""
 
-    def harness(self, proof):
+    def harness(self, proof, serial=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.fake = fake = pathlib.Path(tmp.name)
@@ -244,6 +294,7 @@ class FailedProof(unittest.TestCase):
             # which leaves a serial log and a last screendump behind.
             "just": '[[ " $* " == *" plain-wait-boot "* ]] || exit 0\n'
                     'seq -f "serial line %g" 1 500 > "$FAKE/serial.log"\n'
+                    'cat "$FAKE/extra.log" >> "$FAKE/serial.log"\n'
                     'echo "black frame" > "$FAKE/snap.ppm"\nexit 1\n',
             # The guest's journal dump arrives while the host waits.
             "sleep": 'echo OHIO_INITIAL_SETUP_DIAG_END >> "$FAKE/serial.log"\n',
@@ -253,6 +304,7 @@ class FailedProof(unittest.TestCase):
             (fake / name).write_text("#!/usr/bin/bash\n" + body)
             (fake / name).chmod(0o755)
         (fake / "snap.ppm").write_text("live environment frame\n")
+        (fake / "extra.log").write_text("".join(f"{line}\n" for line in serial))
         env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", FAKE=str(fake),
                    INITIAL_SETUP_PROOF=proof, INITIAL_SETUP_PROOF_OUT=str(fake / "out"))
         return subprocess.run(
@@ -279,6 +331,14 @@ class FailedProof(unittest.TestCase):
         result = self.harness("1")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.fake / "out/last-screendump.png").read_text(), "black frame\n")
+
+    @unittest.skipUnless(shutil.which("just"), "just is not installed")
+    def test_prints_the_markers_and_the_whole_journal_dump(self):
+        dump = ["OHIO_INITIAL_SETUP_DIAG_BEGIN", *(f"journal {i}" for i in range(200))]
+        result = self.harness("1", serial=["OHIO_INITIAL_SETUP_OK", *dump])
+        output = result.stdout + result.stderr
+        self.assertIn("OHIO_INITIAL_SETUP_OK\n", output)
+        self.assertIn("journal 0\n", output)
 
     @unittest.skipUnless(shutil.which("just"), "just is not installed")
     def test_other_runs_print_no_tail(self):

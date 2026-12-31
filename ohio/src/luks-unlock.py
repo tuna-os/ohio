@@ -265,8 +265,11 @@ def read_ppm(path: str):
     return (width, height, pixels) if len(pixels) == width * height * 3 else None
 
 
-def watermark_shown(screen_path: str, watermark_path: str) -> bool:
-    """True when the screendump shows the watermark where two-step draws it."""
+def watermark_shown(screen_path: str, watermark_path: str, place=None) -> bool:
+    """True when the screendump shows the watermark where two-step draws it.
+
+    `place(sw, sh, mw, mh)` looks for another image at another position.
+    """
     screen, mark = read_ppm(screen_path), read_ppm(watermark_path)
     if not screen or not mark:
         return False
@@ -280,7 +283,7 @@ def watermark_shown(screen_path: str, watermark_path: str) -> bool:
             if sum(mpx[(y * mw + x) * 3:(y * mw + x) * 3 + 3]) > 120]
     if not logo:
         return False
-    x0, y0 = round(0.5 * (sw - mw)), round(0.96 * (sh - mh))
+    x0, y0 = place(sw, sh, mw, mh) if place else (round(0.5 * (sw - mw)), round(0.96 * (sh - mh)))
     for dy in range(-WATERMARK_SEARCH, WATERMARK_SEARCH + 1):
         for dx in range(-WATERMARK_SEARCH, WATERMARK_SEARCH + 1):
             ox, oy = x0 + dx, y0 + dy
@@ -300,6 +303,19 @@ def watermark_shown(screen_path: str, watermark_path: str) -> bool:
 def any_watermark_shown(screen_path: str, watermarks: str) -> bool:
     """watermark_shown for any reference in an os.pathsep-separated list."""
     return any(watermark_shown(screen_path, mark) for mark in watermarks.split(os.pathsep) if mark)
+
+
+LOCK_WIDTH = 44  # files/plymouth/ohio/lock.png
+
+
+def entry_box_shown(screen_path: str, entry_path: str) -> bool:
+    """True when the screendump shows the `ohio` theme's passphrase box.
+
+    ohio.script draws it only while asking, after the lock, the two centred
+    as one row. A plain light screen matches too, so check the watermark as well.
+    """
+    return watermark_shown(screen_path, entry_path, lambda sw, sh, mw, mh: (
+        (sw - LOCK_WIDTH - mw) // 2 + LOCK_WIDTH, (sh - mh) // 2))
 
 
 def serial_text(serial_log: str) -> str:
@@ -420,13 +436,15 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
         # the prompt to serial.  Input still comes from tty0, so sendkey works.
         # Graphical splash: Plymouth ignores the serial console
         # (plymouth.ignore-serial-consoles), so the prompt is not on serial.
-        # systemd still logs the cryptsetup unit there; once it has started
-        # and the watermark is on screen, Plymouth is asking.
+        # The `ohio` theme's fireflies never stop, so no two frames match:
+        # its passphrase box on screen says it is asking. Failing that, the
+        # watermark once systemd has logged the cryptsetup unit.
         watermark = os.environ.get("OHIO_PLYMOUTH_WATERMARK", "")
-        if (watermark and "Starting systemd-cryptsetup@" in serial_text(serial_log)
-                and qemu_screendump(monitor_sock, snap)[0] >= 0
-                and any_watermark_shown(snap, watermark)):
-            print("[luks-unlock] Plymouth splash with the passphrase unit running", flush=True)
+        if (watermark and qemu_screendump(monitor_sock, snap)[0] >= 0
+                and any_watermark_shown(snap, watermark)
+                and (entry_box_shown(snap, os.environ.get("OHIO_PLYMOUTH_ENTRY", ""))
+                     or "Starting systemd-cryptsetup@" in serial_text(serial_log))):
+            print("[luks-unlock] Plymouth splash asking for the passphrase", flush=True)
             print(f"[luks-unlock] Waiting {PLYMOUTH_WAIT}s for the prompt to draw...", flush=True)
             time.sleep(PLYMOUTH_WAIT)
             qemu_screendump(monitor_sock, "/tmp/luks-screenshot-plymouth.ppm")
@@ -504,13 +522,17 @@ def run_qemu(monitor_sock: str, passphrase: str, serial_log: str):
     sys.exit(0)
 
 
-def run_wait_live(monitor_sock: str, screenshot_path: str):
+def run_wait_live(monitor_sock: str, screenshot_path: str, serial_log: str = ""):
     """Wait for the live boot screen to become bright and stable.
 
     This ensures that when we capture the live-boot screenshot for CI/PR
     diagnostics, the installer GUI (or at least a fully rendered desktop)
     is actually loaded and visible, rather than just a black screen or
     a transitional boot logo.
+
+    Once serial_log says GNOME Initial Setup is running, bright frames need
+    not be identical: its welcome page changes language every 5 s, so three
+    identical polls never happen there (#489).
     """
     print(f"[luks-unlock] wait-live mode — watching monitor {monitor_sock}...", flush=True)
 
@@ -534,22 +556,24 @@ def run_wait_live(monitor_sock: str, screenshot_path: str):
             time.sleep(POLL_INTERVAL)
             continue
 
+        # Preserve the latest captured frame (even dark frames below
+        # CONTENT_THRESHOLD) for timeout diagnostics. A failed capture must
+        # not pass the gate.
+        import shutil
+        shutil.copy2(snap, screenshot_path)
+
         # Is the screen bright enough?
         if brightness >= CONTENT_THRESHOLD:
             # Yes! Save the md5 and let's check stability.
-            if md5 == prev_hash:
+            animated = bool(serial_log) and "OHIO_INITIAL_SETUP_OK" in serial_text(serial_log)
+            if prev_hash and (animated or md5 == prev_hash):
                 stable_count += 1
             else:
                 stable_count = 0
             prev_hash = md5
 
-            # Preserve the latest bright frame for diagnostics, even if
-            # stability times out. A failed capture must not pass the gate.
-            import shutil
-            shutil.copy2(snap, screenshot_path)
-
             if stable_count >= STABLE_POLLS:
-                print(f"[luks-unlock] Live boot GUI stable (brightness={brightness:.2f}, {stable_count} identical polls)", flush=True)
+                print(f"[luks-unlock] Live boot GUI stable (brightness={brightness:.2f}, {stable_count + 1} polls)", flush=True)
                 return
         else:
             # Screen is dark/black (boot splash, blank screen, or screen saver)
@@ -576,7 +600,7 @@ def run_wait_boot(monitor_sock: str, screenshot_path: str, serial_log: str):
             sys.exit(1)
         if state in ("gdm", "sddm", "gnome-initial-setup", "login", "initial-setup-proof"):
             print(f"[luks-unlock] Boot marker {state!r}; requiring a stable GUI...", flush=True)
-            run_wait_live(monitor_sock, screenshot_path)
+            run_wait_live(monitor_sock, screenshot_path, serial_log)
             print("[luks-unlock] Installed system booted successfully", flush=True)
             return
         time.sleep(POLL_INTERVAL)
