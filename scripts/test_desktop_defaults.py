@@ -726,6 +726,12 @@ class BazaarDefaultsTests(unittest.TestCase):
         )
         self.assertIn("0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch", (ROOT / "elements/bluefin/common.bst").read_text())
 
+    def test_defaults_a_competing_app_would_take(self) -> None:
+        patch = (ROOT / "patches/common/0008-mimeapps-bazaar-handles-flatpak-and-appstream.patch").read_text()
+        # Warehouse claims .flatpakrepo (#602), and Firefox audio/flac (#587).
+        self.assertIn("+application/vnd.flatpak.repo=org.tunaos.ohio.FlatpakRepo.desktop\n", patch)
+        self.assertIn("+audio/flac=org.gnome.Decibels.desktop\n", patch)
+
     def test_the_hook_answers_every_stage(self) -> None:
         script = ROOT / "files/tuna/bazaar/tuna-hooks.sh"
 
