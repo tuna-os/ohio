@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>TunaOS</vendor>
+  <vendor_url>https://tunaos.org</vendor_url>
+  <!--
+    Changing whether sessions can be switched without a password always asks
+    for an administrator, and never remembers the answer. The warning is in
+    the message because the password prompt is where a person reads it.
+  -->
+  <action id="io.tunaos.ohio.session-switch.allow">
+    <description>Allow switching between Gaming Mode and the desktop without a password</description>
+    <message>Anyone using this computer in Gaming Mode will be able to reach your desktop without a password. Your keyring stays locked. Authentication is required to allow this</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/ohio-session-switch-allow</annotate>
+  </action>
+
+  <action id="io.tunaos.ohio.session-switch.require-password">
+    <description>Require a password to switch between Gaming Mode and the desktop</description>
+    <message>Authentication is required to ask for a password when switching sessions</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/ohio-session-switch-require-password</annotate>
+  </action>
+</policyconfig>

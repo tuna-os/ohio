@@ -1,0 +1,7 @@
+    actions:
+      - title: Switch between Gaming Mode and desktop without a password
+        script: /usr/libexec/ohio-session-switch-allow
+        sudo: true
+      - title: Require a password to switch between Gaming Mode and desktop
+        script: /usr/libexec/ohio-session-switch-require-password
+        sudo: true

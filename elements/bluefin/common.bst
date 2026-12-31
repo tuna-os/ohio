@@ -108,7 +108,14 @@ public:
     - /usr/share/pixmaps/gnome-boot-logo.png
 
 variables:
+  # Set for -o gaming true, which adds Control Center tasks below.
+  chairlift-gaming: 'false'
   strip-binaries: ""
+
+(?):
+- gaming == true:
+    variables:
+      chairlift-gaming: 'true'
 
 config:
   install-commands:
@@ -224,6 +231,23 @@ config:
     install -Dm644 ohio-signing/tuna-os.yaml "%{install-root}%{sysconfdir}/containers/registries.d/tuna-os.yaml"
 
     install -Dm644 ohio-chairlift/channels.yml "%{install-root}%{datadir}/chairlift/channels.yml"
+
+    # Gaming images only: Control Center offers password-free session switching
+    # as two tasks on its Maintenance page (gaming/session-integration.bst has
+    # the scripts). Listing actions also replaces ChairLift's default one.
+    if [ "%{chairlift-gaming}" = true ]; then
+      config="%{install-root}%{datadir}/chairlift/config.yml"
+      sed -i '/^  maintenance_cleanup_group:$/{
+        n
+        s/^    enabled: false$/    enabled: true/
+        r ohio-chairlift/session-switch-actions.yml
+      }' "${config}"
+      if ! grep -A1 '^  maintenance_cleanup_group:$' "${config}" | grep -qx '    enabled: true' ||
+        ! grep -q ohio-session-switch-allow "${config}"; then
+        echo "ERROR: common's ChairLift maintenance_cleanup_group changed upstream; re-fit the gaming tasks" >&2
+        exit 1
+      fi
+    fi
 
     # common ships Firefox defaults in /usr/share/ublue-os/firefox-config, but
     # Flatpak Firefox only reads system prefs from its systemconfig extension
