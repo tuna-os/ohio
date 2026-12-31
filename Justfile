@@ -146,6 +146,7 @@ update-sources *FLAGS:
 [group('dev')]
 validate:
     python3 -m unittest scripts.test_adcli_build
+    python3 -m unittest scripts.test_find_in_software
     python3 -m unittest scripts.test_tuna_updates
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_merge_dakota scripts.test_update_sources scripts.test_sbom_diff

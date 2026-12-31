@@ -1,0 +1,56 @@
+#!/usr/bin/python3 -I
+"""`gnome-software`, answered by Bazaar: Ohio has no GNOME Software.
+
+GNOME's "Open With" window (xdg-desktop-portal-gnome, and GTK's app chooser)
+runs `gnome-software --search=<content type>` from "Find More in Software".
+Bazaar searches text only, so the content type becomes words for it.
+"""
+
+import os
+import sys
+
+BAZAAR = [
+    "/usr/bin/flatpak",
+    "run",
+    "--command=bazaar-daemon",
+    "io.github.kolunmi.Bazaar",
+]
+TYPES = {
+    "x-scheme-handler/http": "web browser",
+    "x-scheme-handler/https": "web browser",
+    "text/html": "web browser",
+    "x-scheme-handler/mailto": "email",
+    "application/pdf": "pdf",
+}
+FAMILIES = {
+    "audio": "music",
+    "image": "image",
+    "text": "text editor",
+    "video": "video",
+}
+
+
+def term(query):
+    """Search words for a content type; anything else is searched as it is."""
+    if query in TYPES:
+        return TYPES[query]
+    family, slash, subtype = query.partition("/")
+    if not slash:
+        return query
+    if family in FAMILIES:
+        return FAMILIES[family]
+    return subtype.removeprefix("x-").removeprefix("vnd.")
+
+
+def command(args):
+    for arg in args:
+        name, _, value = arg.partition("=")
+        if name == "--search" and value:
+            return BAZAAR + [f"--search-for={term(value)}"]
+    # --mode=overview and everything else: open the store.
+    return BAZAAR
+
+
+if __name__ == "__main__":
+    argv = command(sys.argv[1:])
+    os.execv(argv[0], argv)

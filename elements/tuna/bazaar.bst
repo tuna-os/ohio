@@ -11,6 +11,7 @@
 # - /usr/libexec/ohio-bazaar-migrate + ohio-bazaar-migrate.service: reconciles
 #   inherited /etc/bazaar stock files after bootc switch/upgrade while
 #   preserving intentional local edits and reporting conflicts;
+# - /usr/bin/gnome-software: opens Bazaar where GNOME would open Software;
 # - a user preset that enables bazaar.service, so the store stays warm, and a
 #   drop-in that skips it in GDM greeter sessions (no display there).
 #
@@ -41,6 +42,8 @@ variables:
 
 config:
   install-commands:
+  # "Find More in Software" in GNOME's Open With window runs this.
+  - install -Dm0755 gnome-software "%{install-root}%{bindir}/gnome-software"
   - install -Dm0755 tuna-hooks.sh "%{install-root}%{sysconfdir}/bazaar/tuna-hooks.sh"
   - install -Dm0644 tuna-curated.yaml "%{install-root}%{sysconfdir}/bazaar/tuna-curated.yaml"
   - install -Dm0644 albacore.jpg "%{install-root}%{sysconfdir}/bazaar/tuna-banner.jpg"
