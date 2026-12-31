@@ -241,10 +241,12 @@ config:
     # the scripts). Listing actions also replaces ChairLift's default one.
     if [ "%{chairlift-gaming}" = true ]; then
       config="%{install-root}%{datadir}/chairlift/config.yml"
+      # Below the group, which is itself indented.
+      sed 's/^/    /' ohio-chairlift/session-switch-actions.yml > session-switch-actions.indented
       sed -i '/^  maintenance_cleanup_group:$/{
         n
         s/^    enabled: false$/    enabled: true/
-        r ohio-chairlift/session-switch-actions.yml
+        r session-switch-actions.indented
       }' "${config}"
       if ! grep -A1 '^  maintenance_cleanup_group:$' "${config}" | grep -qx '    enabled: true' ||
         ! grep -q ohio-session-switch-allow "${config}"; then
