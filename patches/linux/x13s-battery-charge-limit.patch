@@ -1,0 +1,305 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] power: supply: qcom_battmgr: emulate charge thresholds on the X13s
+
+The ThinkPad X13s battery firmware has no handler for the charge limit
+command (0x48), so there are no charge_control_* attributes. It does take
+"set charge rate" (0x06): a rate of 0 stops charging and 100 resumes it.
+
+On this machine only, offer the start and end thresholds and enforce them in
+the driver, polling every 30 seconds while a limit is set. Nothing is sent
+until a limit is written. Charging is allowed again on removal and shutdown.
+The level is not checked while the laptop sleeps, so it can then charge past
+the limit.
+
+The command and its behaviour were reported, with a tested RFC, in
+https://github.com/omacom/omarchy-pkgs/issues/6708 . This is a separate
+implementation of that description.
+
+Assisted-by: Claude Sonnet 5.6
+
+Upstream-Status: Pending
+Why here: James asked for a charge limit before there is an upstream one.
+Exit: drop when the stable kernel Ohio builds offers thresholds on SC8280XP.
+---
+ drivers/power/supply/qcom_battmgr.c | 174 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 173 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 636d6f6ac..96235b05d 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -9,6 +9,7 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/power_supply.h>
+ #include <linux/property.h>
+@@ -16,6 +17,7 @@
+ #include <linux/soc/qcom/pmic_glink.h>
+ #include <linux/math.h>
+ #include <linux/units.h>
++#include <linux/workqueue.h>
+ 
+ #define BATTMGR_CHEMISTRY_LEN	4
+ #define BATTMGR_STRING_LEN	128
+@@ -30,6 +32,7 @@ enum qcom_battmgr_variant {
+ #define BATTMGR_BAT_STATUS		0x1
+ 
+ #define BATTMGR_REQUEST_NOTIFICATION	0x4
++#define BATTMGR_BAT_SET_CHARGE_RATE	0x6
+ 
+ #define BATTMGR_NOTIFICATION		0x7
+ #define NOTIF_BAT_PROPERTY		0x30
+@@ -104,6 +107,7 @@ enum qcom_battmgr_variant {
+ #define CHARGE_CTRL_END_THR_MIN		55
+ #define CHARGE_CTRL_END_THR_MAX		100
+ #define CHARGE_CTRL_DELTA_SOC		5
++#define CHARGE_CTRL_POLL_SECS		30
+ 
+ struct qcom_battmgr_enable_request {
+ 	struct pmic_glink_hdr hdr;
+@@ -146,6 +150,12 @@ struct qcom_battmgr_charge_ctrl_request {
+ 	__le32 delta_soc;
+ };
+ 
++struct qcom_battmgr_charge_rate_request {
++	struct pmic_glink_hdr hdr;
++	__le32 battery_id;
++	__le32 percent; /* 0 stops charging, 100 is full rate */
++};
++
+ struct qcom_battmgr_message {
+ 	struct pmic_glink_hdr hdr;
+ 	union {
+@@ -232,6 +242,7 @@ struct qcom_battmgr_message {
+ 			__le32 temperature;
+ 		} status;
+ 		__le32 time;
++		__le32 result;
+ 		__le32 notification;
+ 	};
+ };
+@@ -334,6 +345,16 @@ struct qcom_battmgr {
+ 
+ 	struct work_struct enable_work;
+ 
++	/*
++	 * Charge thresholds enforced by the driver, for firmware that has no
++	 * command for them. @limit_lock protects the thresholds and
++	 * @charge_stopped, and is taken before @lock.
++	 */
++	bool emulate_charge_ctrl;
++	bool charge_stopped;
++	struct delayed_work limit_work;
++	struct mutex limit_lock;
++
+ 	/*
+ 	 * @lock is used to prevent concurrent power supply requests to the
+ 	 * firmware, as it then stops responding.
+@@ -757,6 +778,119 @@ static int qcom_battmgr_charge_control_thresholds_init(struct qcom_battmgr *batt
+ 	return 0;
+ }
+ 
++static int qcom_battmgr_set_charge_rate(struct qcom_battmgr *battmgr, u32 percent)
++{
++	struct qcom_battmgr_charge_rate_request request = {
++		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
++		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
++		.hdr.opcode = cpu_to_le32(BATTMGR_BAT_SET_CHARGE_RATE),
++		.battery_id = cpu_to_le32(0),
++		.percent = cpu_to_le32(percent),
++	};
++	int ret;
++
++	mutex_lock(&battmgr->lock);
++	ret = qcom_battmgr_request(battmgr, &request, sizeof(request));
++	mutex_unlock(&battmgr->lock);
++
++	return ret;
++}
++
++/* Let the firmware charge again if the driver has stopped it. */
++static void qcom_battmgr_release_charge(struct qcom_battmgr *battmgr)
++{
++	if (!battmgr->charge_stopped || !battmgr->service_up)
++		return;
++
++	if (qcom_battmgr_set_charge_rate(battmgr, 100))
++		dev_err(battmgr->dev, "failed to resume charging\n");
++	else
++		battmgr->charge_stopped = false;
++}
++
++/*
++ * Stop charging at the end threshold and resume at the start threshold. The
++ * command is repeated on every poll outside that band, so a lost reply or a
++ * firmware restart is corrected by the next one.
++ */
++static void qcom_battmgr_limit_worker(struct work_struct *work)
++{
++	struct qcom_battmgr *battmgr = container_of(to_delayed_work(work),
++						    struct qcom_battmgr, limit_work);
++	unsigned int start, end, percent;
++
++	mutex_lock(&battmgr->limit_lock);
++
++	end = battmgr->info.charge_ctrl_end;
++	if (end >= CHARGE_CTRL_END_THR_MAX) {
++		qcom_battmgr_release_charge(battmgr);
++		/* Keep trying while charging is still stopped. */
++		if (!battmgr->charge_stopped)
++			goto out_unlock;
++		goto out_again;
++	}
++
++	if (!battmgr->service_up ||
++	    qcom_battmgr_bat_sc8280xp_update(battmgr, POWER_SUPPLY_PROP_CAPACITY))
++		goto out_again;
++
++	percent = battmgr->status.percent;
++	if (percent == (unsigned int)-1)
++		goto out_again;
++
++	start = battmgr->info.charge_ctrl_start;
++	if (!start || start >= end)
++		start = end - CHARGE_CTRL_DELTA_SOC;
++
++	if (percent >= end) {
++		/* Assume stopped even if the reply is lost. */
++		battmgr->charge_stopped = true;
++		if (qcom_battmgr_set_charge_rate(battmgr, 0))
++			dev_err(battmgr->dev, "failed to stop charging\n");
++	} else if (percent <= start) {
++		qcom_battmgr_release_charge(battmgr);
++	}
++
++out_again:
++	schedule_delayed_work(&battmgr->limit_work,
++			      secs_to_jiffies(CHARGE_CTRL_POLL_SECS));
++out_unlock:
++	mutex_unlock(&battmgr->limit_lock);
++}
++
++/* A value of 0 unsets a threshold, which userspace writes to disable a limit. */
++static int qcom_battmgr_set_emulated_threshold(struct qcom_battmgr *battmgr,
++					       enum power_supply_property psp,
++					       int soc)
++{
++	mutex_lock(&battmgr->limit_lock);
++
++	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD)
++		battmgr->info.charge_ctrl_start = soc <= 0 ? 0 :
++			clamp(soc, CHARGE_CTRL_START_THR_MIN, CHARGE_CTRL_START_THR_MAX);
++	else
++		battmgr->info.charge_ctrl_end = soc <= 0 ? CHARGE_CTRL_END_THR_MAX :
++			clamp(soc, CHARGE_CTRL_END_THR_MIN, CHARGE_CTRL_END_THR_MAX);
++
++	mutex_unlock(&battmgr->limit_lock);
++
++	mod_delayed_work(system_wq, &battmgr->limit_work, 0);
++
++	return 0;
++}
++
++static void qcom_battmgr_stop_charge_limit(struct qcom_battmgr *battmgr)
++{
++	if (!battmgr->emulate_charge_ctrl)
++		return;
++
++	disable_delayed_work_sync(&battmgr->limit_work);
++
++	mutex_lock(&battmgr->limit_lock);
++	qcom_battmgr_release_charge(battmgr);
++	mutex_unlock(&battmgr->limit_lock);
++}
++
+ static int qcom_battmgr_bat_is_writeable(struct power_supply *psy,
+ 					 enum power_supply_property psp)
+ {
+@@ -780,6 +914,11 @@ static int qcom_battmgr_bat_set_property(struct power_supply *psy,
+ 	if (!battmgr->service_up)
+ 		return -EAGAIN;
+ 
++	if (battmgr->emulate_charge_ctrl &&
++	    (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
++	     psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD))
++		return qcom_battmgr_set_emulated_threshold(battmgr, psp, pval->intval);
++
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+ 		return qcom_battmgr_set_charge_start_threshold(battmgr, pval->intval);
+@@ -1383,6 +1522,9 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
+ 	case BATTMGR_CHG_CTRL_LIMIT_EN:
+ 		battmgr->error = 0;
+ 		break;
++	case BATTMGR_BAT_SET_CHARGE_RATE:
++		battmgr->error = le32_to_cpu(resp->result) ? -EIO : 0;
++		break;
+ 	default:
+ 		dev_warn(battmgr->dev, "unknown message %#x\n", opcode);
+ 		break;
+@@ -1677,7 +1819,9 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
+ 	psy_cfg_supply.num_supplicants = 1;
+ 
+ 	mutex_init(&battmgr->lock);
++	mutex_init(&battmgr->limit_lock);
+ 	init_completion(&battmgr->ack);
++	auxiliary_set_drvdata(adev, battmgr);
+ 
+ 	match = of_match_device(qcom_battmgr_of_variants, dev->parent);
+ 	if (match)
+@@ -1690,9 +1834,21 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
+ 		return dev_err_probe(dev, ret,
+ 				     "failed to init battery charge control thresholds\n");
+ 
++	/* Only tried on this machine, whose firmware lacks the limit command. */
++	if (battmgr->variant == QCOM_BATTMGR_SC8280XP &&
++	    of_machine_is_compatible("lenovo,thinkpad-x13s")) {
++		battmgr->emulate_charge_ctrl = true;
++		battmgr->info.charge_ctrl_end = CHARGE_CTRL_END_THR_MAX;
++		ret = devm_delayed_work_autocancel(dev, &battmgr->limit_work,
++						   qcom_battmgr_limit_worker);
++		if (ret)
++			return ret;
++	}
++
+ 	if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
+ 	    battmgr->variant == QCOM_BATTMGR_X1E80100) {
+-		if (battmgr->variant == QCOM_BATTMGR_X1E80100)
++		if (battmgr->variant == QCOM_BATTMGR_X1E80100 ||
++		    battmgr->emulate_charge_ctrl)
+ 			psy_desc = &x1e80100_bat_psy_desc;
+ 		else
+ 			psy_desc = &sc8280xp_bat_psy_desc;
+@@ -1755,6 +1911,20 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
+ 	return 0;
+ }
+ 
++static void qcom_battmgr_remove(struct auxiliary_device *adev)
++{
++	qcom_battmgr_stop_charge_limit(auxiliary_get_drvdata(adev));
++}
++
++static void qcom_battmgr_shutdown(struct auxiliary_device *adev)
++{
++	struct qcom_battmgr *battmgr = auxiliary_get_drvdata(adev);
++
++	/* The drvdata is only there once probe has started. */
++	if (battmgr)
++		qcom_battmgr_stop_charge_limit(battmgr);
++}
++
+ static const struct auxiliary_device_id qcom_battmgr_id_table[] = {
+ 	{ .name = "pmic_glink.power-supply", },
+ 	{},
+@@ -1764,6 +1934,8 @@ MODULE_DEVICE_TABLE(auxiliary, qcom_battmgr_id_table);
+ static struct auxiliary_driver qcom_battmgr_driver = {
+ 	.name = "pmic_glink_power_supply",
+ 	.probe = qcom_battmgr_probe,
++	.remove = qcom_battmgr_remove,
++	.shutdown = qcom_battmgr_shutdown,
+ 	.id_table = qcom_battmgr_id_table,
+ };
+ 
