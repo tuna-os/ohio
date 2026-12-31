@@ -1,0 +1,387 @@
+#!/usr/bin/python3 -I
+"""User-session notifier for first-boot Flatpak preinstall progress.
+
+Watches `flatpak-preinstall.service` on behalf of interactive desktop users and
+displays in-place desktop notifications via `org.freedesktop.Notifications`
+until preinstallation finishes (tuna-os/ohio#458).
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent)):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_flatpak_preinstall import (  # noqa: E402
+    DEFAULT_ETC_PREINSTALL_DIR,
+    DEFAULT_USR_PREINSTALL_DIR,
+    FlatpakCommandError,
+    PreinstallRef,
+    load_declared_refs,
+    matches_ref_set,
+    query_refs,
+    write_json_atomic,
+)
+
+DEFAULT_UNIT = "flatpak-preinstall.service"
+DEFAULT_POLL_INTERVAL = 2.0
+DEFAULT_PENDING_TIMEOUT = 120.0
+DEFAULT_GDBUS_WAIT_TIMEOUT = 30
+NOTIFY_DEST = "org.freedesktop.Notifications"
+NOTIFY_PATH = "/org/freedesktop/Notifications"
+NOTIFY_METHOD = "org.freedesktop.Notifications.Notify"
+APP_NAME = "Ohio"
+APP_ICON = "system-software-install-symbolic"
+UNIT_PROPERTIES = "LoadState,ActiveState,SubState,Result,ExecMainStartTimestampMonotonic"
+
+
+def get_notify_state_file() -> Path:
+    state_root = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state"))
+    return state_root / "ohio/flatpak-preinstall-notify.json"
+
+
+def already_notified(state_file: Path, declared: list[PreinstallRef]) -> bool:
+    if not state_file.is_file():
+        return False
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("status") != "completed":
+        return False
+    recorded = {str(item) for item in data.get("completed", [])}
+    return {entry.key for entry in declared}.issubset(recorded)
+
+
+def query_unit_state(systemctl_bin: str, unit: str) -> dict[str, str] | None:
+    try:
+        proc = subprocess.run(
+            [systemctl_bin, "show", unit, f"--property={UNIT_PROPERTIES}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"ohio-flatpak-preinstall-notify: warning: systemctl show failed: {exc}", file=sys.stderr)
+        return None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        print(
+            f"ohio-flatpak-preinstall-notify: warning: systemctl show failed: {detail or proc.returncode}",
+            file=sys.stderr,
+        )
+        return None
+    props: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if "=" in line:
+            key, val = line.split("=", 1)
+            props[key.strip()] = val.strip()
+    return props
+
+
+def classify_unit_state(props: dict[str, str]) -> str:
+    load_state = props.get("LoadState", "")
+    if load_state != "loaded":
+        return "not-loaded"
+
+    active_state = props.get("ActiveState", "")
+    sub_state = props.get("SubState", "")
+    result = props.get("Result", "")
+    exec_start_ts = props.get("ExecMainStartTimestampMonotonic", "")
+    has_started = exec_start_ts not in ("", "0")
+
+    if active_state == "active" and result == "success":
+        return "succeeded"
+    if active_state == "activating" and sub_state in ("start", "running"):
+        return "installing"
+    if (
+        active_state == "failed"
+        or sub_state in ("auto-restart", "auto-restart-queued")
+        or (active_state == "inactive" and result not in ("", "success") and has_started)
+    ):
+        return "waiting"
+    if active_state == "inactive" and result == "success" and has_started:
+        return "inactive-success"
+    return "pending"
+
+
+def parse_notification_id(stdout: str) -> int | None:
+    text = stdout.strip()
+    match = re.match(r"^\(\s*(?:uint32\s+)?(\d+)\s*,?\s*\)$", text)
+    if not match:
+        match = re.fullmatch(r"\d+", text)
+    if not match:
+        return None
+    value = int(match.group(1) if match.lastindex else match.group(0))
+    return value if value > 0 else None
+
+
+def wait_for_notifications(gdbus_bin: str, timeout_secs: int) -> bool:
+    try:
+        proc = subprocess.run(
+            [gdbus_bin, "wait", "--session", "--timeout", str(timeout_secs), "--", NOTIFY_DEST],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_secs + 5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(
+            f"ohio-flatpak-preinstall-notify: warning: gdbus wait failed: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    return proc.returncode == 0
+
+
+def send_notification(
+    gdbus_bin: str,
+    replaces_id: int,
+    summary: str,
+    body: str,
+    hints: str,
+) -> tuple[bool, int]:
+    try:
+        proc = subprocess.run(
+            [
+                gdbus_bin,
+                "call",
+                "--session",
+                "--dest",
+                NOTIFY_DEST,
+                "--object-path",
+                NOTIFY_PATH,
+                "--method",
+                NOTIFY_METHOD,
+                "--",
+                APP_NAME,
+                str(replaces_id),
+                APP_ICON,
+                summary,
+                body,
+                "[]",
+                hints,
+                "-1",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(
+            f"ohio-flatpak-preinstall-notify: warning: gdbus call failed: {exc}",
+            file=sys.stderr,
+        )
+        return False, replaces_id
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        print(
+            f"ohio-flatpak-preinstall-notify: warning: Notify failed: {detail or proc.returncode}",
+            file=sys.stderr,
+        )
+        return False, replaces_id
+    parsed_id = parse_notification_id(proc.stdout)
+    return True, parsed_id if parsed_id is not None else replaces_id
+
+
+def _parse_nonneg_float(raw: str | None, default: float) -> float:
+    if not raw:
+        return default
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return default
+
+
+def _parse_pos_int(raw: str | None, default: int) -> int:
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def _effective_uid() -> int:
+    raw = os.environ.get("OHIO_FLATPAK_PREINSTALL_NOTIFY_UID")
+    if raw is not None and raw != "":
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return os.getuid()
+
+
+def main() -> int:
+    uid = _effective_uid()
+    if uid < 1000 or uid >= 60000:
+        return 0
+
+    usr_dir = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_USR_DIR", str(DEFAULT_USR_PREINSTALL_DIR)))
+    etc_dir = Path(os.environ.get("OHIO_FLATPAK_PREINSTALL_ETC_DIR", str(DEFAULT_ETC_PREINSTALL_DIR)))
+    declared = load_declared_refs(usr_dir, etc_dir, log_prefix="ohio-flatpak-preinstall-notify")
+    if not declared:
+        return 0
+
+    notify_state_file = get_notify_state_file()
+    if already_notified(notify_state_file, declared):
+        return 0
+
+    systemctl_bin = os.environ.get("OHIO_SYSTEMCTL_BIN") or shutil.which("systemctl") or "/usr/bin/systemctl"
+    flatpak_bin = os.environ.get("OHIO_FLATPAK_BIN") or shutil.which("flatpak") or "/usr/bin/flatpak"
+    gdbus_bin = os.environ.get("OHIO_GDBUS_BIN") or shutil.which("gdbus") or "/usr/bin/gdbus"
+    unit = os.environ.get("OHIO_FLATPAK_PREINSTALL_UNIT") or DEFAULT_UNIT
+    poll_interval = _parse_nonneg_float(
+        os.environ.get("OHIO_FLATPAK_PREINSTALL_NOTIFY_POLL_INTERVAL"),
+        DEFAULT_POLL_INTERVAL,
+    )
+    pending_timeout = _parse_nonneg_float(
+        os.environ.get("OHIO_FLATPAK_PREINSTALL_NOTIFY_PENDING_TIMEOUT"),
+        DEFAULT_PENDING_TIMEOUT,
+    )
+    wait_timeout = _parse_pos_int(
+        os.environ.get("OHIO_GDBUS_WAIT_TIMEOUT"),
+        DEFAULT_GDBUS_WAIT_TIMEOUT,
+    )
+
+    child_env = dict(os.environ)
+    child_env.setdefault("LC_ALL", "C.UTF-8")
+    child_env["FLATPAK_FANCY_OUTPUT"] = "0"
+
+    need_apps = any(not entry.is_runtime for entry in declared)
+    need_runtimes = any(entry.is_runtime for entry in declared)
+    total_count = len(declared)
+
+    observed_work = False
+    pending_deadline: float | None = None
+    notifications_ready = False
+    replaces_id = 0
+    last_phase: str | None = None
+    last_installed_count: int | None = None
+    progress_shown = False
+    systemctl_failures = 0
+
+    while True:
+        props = query_unit_state(systemctl_bin, unit)
+        if props is None:
+            systemctl_failures += 1
+            if systemctl_failures >= 3:
+                return 1
+            time.sleep(poll_interval)
+            continue
+        systemctl_failures = 0
+
+        phase = classify_unit_state(props)
+        if phase == "not-loaded":
+            return 0
+
+        if phase == "inactive-success":
+            if not observed_work:
+                return 0
+            time.sleep(poll_interval)
+            continue
+
+        if phase == "pending":
+            if not observed_work:
+                if pending_deadline is None:
+                    pending_deadline = time.monotonic() + pending_timeout
+                elif time.monotonic() >= pending_deadline:
+                    return 0
+            time.sleep(poll_interval)
+            continue
+        pending_deadline = None
+
+        if phase == "succeeded":
+            if not observed_work:
+                return 0
+            if not notifications_ready:
+                notifications_ready = wait_for_notifications(gdbus_bin, wait_timeout)
+            if notifications_ready:
+                _, replaces_id = send_notification(
+                    gdbus_bin,
+                    replaces_id,
+                    "Your Apps Are Ready",
+                    "All default apps are installed.",
+                    '{"transient": <false>}',
+                )
+            write_json_atomic(
+                notify_state_file,
+                {
+                    "status": "completed",
+                    "unit": unit,
+                    "completed": sorted(entry.key for entry in declared),
+                },
+                ".flatpak-preinstall-notify.",
+                "ohio-flatpak-preinstall-notify",
+            )
+            return 0
+
+        if phase == "installing":
+            observed_work = True
+            installed_count = last_installed_count or 0
+            try:
+                installed_refs = query_refs(flatpak_bin, child_env, "list", need_apps, need_runtimes)
+            except (OSError, FlatpakCommandError, ValueError) as exc:
+                print(
+                    f"ohio-flatpak-preinstall-notify: warning: flatpak list failed: {exc}",
+                    file=sys.stderr,
+                )
+            else:
+                installed_count = sum(1 for entry in declared if matches_ref_set(entry, installed_refs))
+
+            if last_phase != "installing" or last_installed_count != installed_count:
+                if not notifications_ready:
+                    notifications_ready = wait_for_notifications(gdbus_bin, wait_timeout)
+                if notifications_ready:
+                    percentage = min(100, max(0, round(installed_count * 100 / total_count)))
+                    # Persistent, so the count is still there minutes later.
+                    # Updates are low urgency so they do not re-pop banners.
+                    urgency = ', "urgency": <byte 0>' if progress_shown else ""
+                    ok, replaces_id = send_notification(
+                        gdbus_bin,
+                        replaces_id,
+                        "Installing Default Apps",
+                        f"Installed {installed_count} of {total_count} apps ({percentage}%).",
+                        f'{{"value": <int32 {percentage}>, "transient": <false>{urgency}}}',
+                    )
+                    if ok:
+                        progress_shown = True
+                        last_phase = "installing"
+                        last_installed_count = installed_count
+                    else:
+                        notifications_ready = False
+
+        elif phase == "waiting":
+            observed_work = True
+            if last_phase != "waiting":
+                if not notifications_ready:
+                    notifications_ready = wait_for_notifications(gdbus_bin, wait_timeout)
+                if notifications_ready:
+                    ok, replaces_id = send_notification(
+                        gdbus_bin,
+                        replaces_id,
+                        "Waiting for Network Connection",
+                        "Default apps are waiting for a network connection and will install once online.",
+                        '{"transient": <false>}',
+                    )
+                    if ok:
+                        last_phase = "waiting"
+                        last_installed_count = None
+                    else:
+                        notifications_ready = False
+
+        time.sleep(poll_interval)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
