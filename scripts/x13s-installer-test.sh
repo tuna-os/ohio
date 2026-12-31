@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Boot the X13s installer ISO as a USB stick in an arm64 VM, install it to a
-# blank disk with the fisherman on the ISO, then boot that disk. The ISO is not
-# changed: the test's steps reach the guest as systemd credentials in SMBIOS.
+# Boot the X13s installer ISO as a USB stick in an arm64 VM, check that the live
+# session logs in without Initial Setup or a keyring daemon (#578), install it
+# to a blank disk with the fisherman on the ISO, then boot that disk. The ISO is
+# not changed: the test's steps reach the guest as systemd credentials in SMBIOS.
 # A VM is not an X13s; this proves the medium and the install, not the laptop.
 #
 # Usage: scripts/x13s-installer-test.sh <iso> <log-dir>
@@ -75,6 +76,56 @@ echo "$serial" >"$work/install.sh"
 cat >>"$work/install.sh" <<'GUEST'
 set -euxo pipefail
 trap 'echo X13S_TEST_FAILED; sleep 10; systemctl poweroff' ERR
+
+# The live session, before the install. The compositor starts tuna-session.target
+# (which pulls in graphical-session.target) once it is up; the greeter does not.
+user_systemctl() {
+    runuser -u liveuser -- env XDG_RUNTIME_DIR="/run/user/$(id -u liveuser)" systemctl --user "$@"
+}
+session_up() {
+    user_systemctl is-active graphical-session.target &&
+        user_systemctl is-active tuna-session.target
+}
+live_home=
+observe() {
+    echo "--- live session ---"
+    for unit in graphical-session.target tuna-session.target; do
+        echo "$unit: $(user_systemctl is-active "$unit" 2>&1)"
+    done
+    loginctl list-sessions --no-pager || true
+    ps -u liveuser -ww -o pid=,args= || true
+    echo "passwd home: $live_home"
+    ls -la "$live_home/.config" || true
+}
+live_fail() {
+    observe
+    echo "live session: $*"
+    echo X13S_TEST_FAILED
+    sleep 10
+    systemctl poweroff
+    exit 1
+}
+# Up to 30 minutes of waiting: the VM may run under TCG.
+tries=0
+until session_up; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 180 ]; then live_fail "liveuser's Tuna session did not start"; fi
+    sleep 10
+done
+# Time for whatever starts at login to show up.
+sleep 300
+if ! session_up; then live_fail "liveuser's Tuna session did not stay up"; fi
+live_home=$(getent passwd liveuser | cut -d: -f6) || live_fail "liveuser has no passwd entry"
+procs=$(ps -u liveuser -ww -o pid=,args=) || live_fail "cannot list liveuser's processes"
+if grep -E 'gnome-initial-setup|tuna-initial-setup|tuna-setup|oo7-daemon|gnome-keyring-daemon|prompter' <<<"$procs"; then
+    live_fail "Initial Setup or a keyring process is running"
+fi
+for stamp in gnome-initial-setup-done gnome-initial-setup-online-accounts-done; do
+    if [ ! -f "$live_home/.config/$stamp" ]; then live_fail "$live_home/.config/$stamp is missing"; fi
+done
+observe
+echo X13S_LIVE_SESSION_OK
+
 # Show that the install is still moving: sectors written to the target disk.
 (set +x; while sleep 300; do echo "installing: $(awk '{print $7}' /sys/block/vda/stat) sectors written"; done) &
 mkfs.ext4 -qF /dev/vdb
@@ -121,6 +172,11 @@ boot "$logs/install.log" X13S_INSTALL_OK 14400 \
     -drive "if=none,id=scratch,format=raw,cache=unsafe,file=$work/scratch.img" \
     -device virtio-blk-pci,drive=scratch \
     "${creds[@]}"
+# Anchored: the guest's trace of its own echo must not count.
+if ! grep -aq '^X13S_LIVE_SESSION_OK' "$logs/install.log"; then
+    echo "::error::X13S_LIVE_SESSION_OK not found in install.log"
+    exit 1
+fi
 
 mapfile -t creds < <(credentials display-manager.service "$work/booted.sh")
 boot "$logs/installed.log" X13S_BOOT_OK 3600 \
