@@ -35,7 +35,7 @@ debug ISO → fisherman install over SSH → reboot → (LUKS: Plymouth prompt, 
    `95ohio-isofile` Ventoy module and Ohio's bgrt Plymouth theme), then the
    final stage installs the installer Flatpak (`ohio/src/install-flatpaks.sh`)
    and the live session (`ohio/src/configure-live.sh`).
-3. `scripts/embed-oci-payload.sh` exports the prepared image as a gzip OCI
+3. `scripts/embed-oci-payload.sh` exports the prepared image as a zstd OCI
    layout at `/usr/lib/tunaos/payload` and writes
    `/etc/bootc-installer/media-input.json` from its manifest and config.
    `usr-lib-tunaos-payload.mount` binds it read-only in the live session.
@@ -76,15 +76,20 @@ The live session:
 
 ## Decision: which apps the ISO carries
 
-The ISO carries only what the live session needs, plus Bazaar
-(`ohio/src/flatpaks`, and the installer). The other default apps download on
-first boot (`flatpak-preinstall.service`), so an offline install has only
-Firefox and Bazaar. We do not grow the current ISO with more apps: it already
-holds the OS twice, as the live system and as the offline payload.
+The ISO carries the installer and every app the image declares in
+`flatpak preinstall.d`, so an offline install has them
+(tuna-os/ohio#630). `ohio/src/install-flatpaks.sh` reads the list from the
+image, so there is no second copy of it; `ohio/src/flatpaks` names only what
+the live session needs itself. fisherman copies the live system's whole
+Flatpak installation to the target.
 
-Offline default apps are to come from moving Ohio to a `fishermand` medium
-(tuna-os/tunaOS#4907), which is the installed system copied to disk and takes
-its Flatpaks with it (tuna-os/ohio#654). Settle these first:
+The ISO holds the OS twice, as the live system and as the offline payload. To
+keep it under GHCR's 10 GB limit for one layer, the published build uses
+`compression=release` and the payload layers are zstd.
+
+Moving Ohio to a `fishermand` medium (tuna-os/tunaOS#4907), which is the
+installed system copied to disk, removes the second copy
+(tuna-os/ohio#654). Settle these first:
 
 - An arm64 medium, with the X13s device tree and kernel arguments tested.
 - The USB disk dropping out when the live session runs from it

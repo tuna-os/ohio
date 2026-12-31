@@ -198,7 +198,7 @@ jobs:
           fi
           df -h /
           sudo mkdir -p /var/iso-build
-          sudo "$(command -v just)" TUNA_UPDATE_REF="$UPDATE_REF" installer_channel=stable output_dir=/var/iso-build iso-sd-boot ohio
+          sudo "$(command -v just)" TUNA_UPDATE_REF="$UPDATE_REF" installer_channel=stable output_dir=/var/iso-build compression=release iso-sd-boot ohio
           mkdir -p output
           sudo cp /var/iso-build/ohio-live.iso /var/iso-build/ohio-payload-ref output/
           sudo chown -R "$USER:$(id -gn)" output/
