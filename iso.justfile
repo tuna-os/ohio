@@ -587,7 +587,8 @@ plain-test-qemu target installer_channel="stable":
          plain-wait-boot {{target}}
     # DESKTOP_PROOF=1: the install turned on autologin and sshd; prove a
     # terminal on the Tuna desktop runs fastfetch (after projectbluefin/utah).
-    if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+    # Not with TUNA_SETUP_PROOF: Tuna Setup and the welcome cover the terminal.
+    if [[ "${DESKTOP_PROOF:-0}" == 1 && "${TUNA_SETUP_PROOF:-0}" != 1 ]]; then
         # What iso-sd-boot put on the ISO, for the Show Apps evidence.
         OHIO_PAYLOAD_REF_FILE="{{output_dir}}/{{target}}-payload-ref" \
         ./scripts/desktop-fastfetch-proof.sh {{installed-ssh-port}} \
@@ -644,10 +645,10 @@ plain-test-qemu target installer_channel="stable":
             sudo grep -qE 'OHIO_TUNA_SETUP_(OK|FAIL)' "$LOG" 2>/dev/null && break
             sleep 5
         done
-        echo "screendump ${TUNA_SETUP_PROOF_OUT:-/tmp/tuna-setup.ppm}" \
-            | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null 2>&1 || true
         sudo grep -a -A20 -E 'OHIO_TUNA_SETUP_(OK|FAIL)' "$LOG" || true
         sudo grep -aq OHIO_TUNA_SETUP_OK "$LOG"
+        ./scripts/first-login-proof.sh {{installed-ssh-port}} "{{plain-qemu-monitor-installed}}" \
+            ohiotest ohiotest "${TUNA_SETUP_PROOF_OUT:-output/first-login}"
     fi
 
 # Speech proof on the installed system that plain-test-qemu left running

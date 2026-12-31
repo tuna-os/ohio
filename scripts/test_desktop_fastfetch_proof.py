@@ -169,7 +169,7 @@ class DesktopFastfetchProof(unittest.TestCase):
                 stub = bindir / name
                 stub.write_text("#!/usr/bin/bash\n" + body)
                 stub.chmod(0o755)
-            for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh",
+            for name in ("desktop-fastfetch-proof.sh", "fastfetch-ocr-match.sh", "keyring-prompt.sh",
                          "check_show_apps_icon.py", "show-apps-evidence.sh"):
                 shutil.copy(SCRIPTS / name, root / name)
             # The frame plain-wait-boot left. A PGM, so that the checker reads

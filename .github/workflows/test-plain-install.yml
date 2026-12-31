@@ -25,6 +25,8 @@ on:
       - 'scripts/gui-recipe.py'
       - 'scripts/initial-setup-proof-prepare.sh'
       - 'scripts/initial-setup-walk.sh'
+      - 'scripts/first-login-proof.sh'
+      - 'scripts/keyring-prompt.sh'
       - 'scripts/tuna-setup-proof-prepare.sh'
       - 'scripts/desktop-proof-prepare.sh'
       - 'scripts/desktop-fastfetch-proof.sh'
@@ -811,28 +813,25 @@ jobs:
 
       - name: Install with autologin and wait for Tuna Setup at first login
         run: |
-          DESKTOP_PROOF=1 DESKTOP_PROOF_OUT=output/desktop-fastfetch.png \
-          TUNA_SETUP_PROOF=1 TUNA_SETUP_PROOF_OUT=/tmp/tuna-setup.ppm \
+          DESKTOP_PROOF=1 TUNA_SETUP_PROOF=1 TUNA_SETUP_PROOF_OUT=output/first-login \
             just output_dir=output plain-test-qemu "$TARGET" stable
 
-      - name: Screenshot to the step summary
+      - name: Image digest to the step summary
         if: always()
         run: |
-          sudo chmod a+r /tmp/tuna-setup.ppm 2>/dev/null || true
-          [[ -f /tmp/tuna-setup.ppm ]] || exit 0
-          convert /tmp/tuna-setup.ppm output/tuna-setup.png
           {
-            echo "## Tuna Setup proof"
+            echo "## First login proof"
             echo ""
-            echo "Marker: $(sudo grep -aoE 'OHIO_TUNA_SETUP_(OK|FAIL)' /tmp/ohio-qemu-plain-installed-serial.log | head -n1)"
+            echo "Image: $(cat "output/${TARGET}-payload-ref" 2>/dev/null || echo unknown)"
+            echo "Screenshots are in the tuna-setup-proof artifact."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload screenshot
+      - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tuna-setup-proof
-          path: output/tuna-setup.png
+          path: output/first-login/*.png
           if-no-files-found: ignore
           retention-days: 14
 

@@ -25,6 +25,11 @@ etcs=("$ROOT"/state/deploy/*/etc "$ROOT"/@/state/deploy/*/etc)
 for etc in "${etcs[@]}"; do
     mkdir -p "$etc/tuna" "$etc/systemd/system/multi-user.target.wants" "$etc/ohio-e2e"
     echo app=tuna-setup > "$etc/tuna/initial-setup.conf"
+    # first-login-proof.sh records the welcome that desktop-proof-prepare.sh marks as shown.
+    if [[ -f "$etc/dconf/db/distro.d/99-ohio-e2e" ]]; then
+        sed -i '/^welcome-dialog-last-shown-version=/d' "$etc/dconf/db/distro.d/99-ohio-e2e"
+        dconf update "$etc/dconf/db"
+    fi
     rm -f "$etc/systemd/user/gnome-initial-setup-first-login.service"
     cat > "$etc/ohio-e2e/tuna-setup-proof.sh" <<'PROOF'
 #!/usr/bin/bash
