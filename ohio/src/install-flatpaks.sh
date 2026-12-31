@@ -44,6 +44,11 @@ if [ -d "${FLATPAK_CACHE}/repo/refs" ]; then
     # cp, not rsync: GNOME OS images are not known to ship rsync.
     mkdir -p /var/lib/flatpak/repo
     cp -an "${FLATPAK_CACHE}/repo/." /var/lib/flatpak/repo/ || true
+    # A ref listed here counts as removed by the user, so a cached list would
+    # make `flatpak preinstall` below skip every app of the previous build.
+    if [ -f /var/lib/flatpak/repo/config ]; then
+        sed -i '/^xa\.preinstalled=/d' /var/lib/flatpak/repo/config
+    fi
     echo "Cache seed complete"
 fi
 
@@ -73,6 +78,23 @@ if [ "${#WANTED[@]}" -gt 0 ]; then
     flatpak install --system --noninteractive --no-related --or-update flathub "${WANTED[@]}"
 fi
 
+# The image's own default apps (flatpak preinstall.d). fisherman copies the
+# live system's whole Flatpak installation to the target, so an offline install
+# has them and the first boot downloads nothing (tuna-os/ohio#630). The wrapper
+# is the first-boot service's own: it fails when a published app is missing.
+LC_ALL=C.UTF-8 /usr/libexec/ohio-flatpak-preinstall
+
+DECLARED=$(/usr/bin/python3 -I -c '
+import sys
+sys.path.append("/usr/lib/ohio/python")
+from ohio_flatpak_preinstall import DEFAULT_ETC_PREINSTALL_DIR as etc
+from ohio_flatpak_preinstall import DEFAULT_USR_PREINSTALL_DIR as usr
+from ohio_flatpak_preinstall import load_declared_refs
+refs = load_declared_refs(usr, etc)
+assert refs, "the image declares no preinstalled Flatpaks"
+print("\n".join(r.ref_id for r in refs if not r.is_runtime))')
+readarray -t -O "${#WANTED[@]}" WANTED <<<"$DECLARED"
+
 readarray -t INSTALLED < <(flatpak list --app --system --columns=application 2>/dev/null || true)
 for app in "${INSTALLED[@]}"; do
     [[ "$app" == "$INSTALLER_APP_ID" ]] && continue
@@ -85,6 +107,9 @@ for app in "${INSTALLED[@]}"; do
 done
 
 flatpak uninstall --system --noninteractive --unused || true
+
+# How much of the ISO the apps take.
+du -sh /var/lib/flatpak
 
 echo "Saving flatpak repo to build cache..."
 rm -rf "${FLATPAK_CACHE}/repo"
