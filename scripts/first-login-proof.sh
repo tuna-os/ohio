@@ -72,9 +72,20 @@ save() {
     echo "recorded: $1"
 }
 
+# What the guest says about its windows (has-focus), processes and image, for
+# the job output. Best effort: the VM may be what failed.
+guest_report() {
+    echo "== guest at the failure"
+    timeout 60 "${SSH[@]}" 'gdbus call --session --timeout 10 --dest org.gnome.Shell.Introspect \
+            --object-path /org/gnome/Shell/Introspect --method org.gnome.Shell.Introspect.GetWindows
+        ps -eo pid,user,stat,args | grep -E "tuna|runa|initial-setup|keyring|gcr" | grep -v grep
+        sudo -n bootc status' 2>&1 | cut -c1-2000 | head -n 80 || true
+}
+
 die() {
     echo "FAIL: $*" >&2
     [ ! -s "$WORK/shot.ppm" ] || save failure
+    guest_report >&2
     exit 1
 }
 
@@ -179,7 +190,15 @@ while [ "$SCREEN" != welcome ]; do
                 setup-complete) keys=(tab ret) ;;
                 *) keys=(alt-s) ;;
             esac
-            press "${keys[@]}" || die "${keys[*]} did not leave $SCREEN" ;;
+            if ! press "${keys[@]}"; then
+                # Tuna Setup before rune-adwaita #19 drew both and had no Alt+N
+                # or Alt+S: that image has to be rebuilt, not clicked through.
+                why=""
+                if grep -qw Next <<< "$TEXT" && grep -qw Skip <<< "$TEXT"; then
+                    why=": the page offers both Next and Skip, so this image's Tuna Setup predates its keyboard shortcuts"
+                fi
+                die "${keys[*]} did not leave $SCREEN$why"
+            fi ;;
     esac
 done
 for page in online-accounts ai-assistant; do

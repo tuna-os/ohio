@@ -90,6 +90,7 @@ fi
 case "$*" in
 *"pgrep -x runa-tuna"*) [ -e "$FAKE/shell" ] ;;
 *pgrep*) exit 1 ;;
+*GetWindows*) echo "org.tunaos.Setup has-focus true" ;;
 *default-agent*) cat "$FAKE/agent" ;;
 *accounts.conf*) echo 0 ;;
 *boot_id*) cat "$FAKE/boot" ;;
@@ -155,6 +156,18 @@ class FirstLoginProofTests(unittest.TestCase):
             with self.subTest(PAGES[at]):
                 pages = PAGES[:at] + [PAGES[at] + " [Stuck]"] + PAGES[at + 1:]
                 self.assert_fails(message, pages=pages)
+
+    def test_names_a_tuna_setup_without_keyboard_mnemonics(self) -> None:
+        # Run 52975767612: an image older than the pin drew Next and Skip on
+        # every page and had no Alt+N. It must keep failing, and say why.
+        pages = ["Privacy Next Skip [Stuck]"] + PAGES[1:]
+        self.assert_fails("alt-n did not leave privacy: the page offers both Next and Skip",
+                          pages=pages)
+
+    def test_reports_the_guest_when_it_fails(self) -> None:
+        result = self.run_proof(pages=["Privacy [Stuck]"] + PAGES[1:])[0]
+        self.assertIn("org.tunaos.Setup has-focus true", result.stderr)
+        self.assertNotIn("Next and Skip", result.stderr)
 
     def test_fails_when_escape_leaves_the_welcome_up(self) -> None:
         pages = [p.replace(WELCOME, WELCOME + " [Stuck]") for p in PAGES]
