@@ -1,0 +1,50 @@
+From: Xilin Wu <sophon@radxa.com>
+Subject: [PATCH] interconnect: qcom: sc8280xp: Keep CN1 and PCI0 alive in the wake set
+
+When the SoC leaves its deepest system low power state (CX collapse and
+AOSS sleep), the secure firmware (icbuarb_target_d4_exit()) restores the
+QoS and safety registers of the aggregate NoC, including those of the
+PCIe master ports, e.g. the XM_PCIE3_0 QoS generator at 0x1712000. If
+every PCIe controller is in D3cold, Linux holds no vote on the PCIe NoC
+(PCI0) and its configuration path (CN1), so these writes hit an
+unclocked NoC: a fatal NoC error, the secure watchdog expires and the
+board is reset by PS_HOLD during s2idle.
+
+Mark both BCMs keepalive. They then get a minimal vote in the active and
+wake sets but none in the sleep set, so the NoCs are clocked again when
+the firmware runs on wakeup, without keeping the SoC out of CX collapse.
+
+Fixes: f29dabda7917 ("interconnect: qcom: Add SC8280XP interconnect provider")
+Fixes: 2cc0e7454c78 ("PCI: qcom: Add D3cold support")
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+
+Upstream-Status: Submitted
+https://lore.kernel.org/r/20261205-sc8280xp-icc-d3cold-v1-1-931b141891f5@radxa.com
+(also carried by Fedora as kernel-ark commit 45ea5f2174dc).
+Why here: without it a ThinkPad X13s resets on resume unless the NVMe's PCIe
+link is kept powered, which also keeps the SoC out of its deepest sleep.
+Exit: drop when the stable kernel Ohio builds has this commit.
+---
+ drivers/interconnect/qcom/sc8280xp.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/interconnect/qcom/sc8280xp.c b/drivers/interconnect/qcom/sc8280xp.c
+index 15e284fcd89a..9b0221938188 100644
+--- a/drivers/interconnect/qcom/sc8280xp.c
++++ b/drivers/interconnect/qcom/sc8280xp.c
+@@ -1988,6 +1988,7 @@ static struct qcom_icc_bcm bcm_cn0 = {
+ 
+ static struct qcom_icc_bcm bcm_cn1 = {
+ 	.name = "CN1",
++	.keepalive = true,
+ 	.num_nodes = 67,
+ 	.nodes = { &qhs_ahb2phy0,
+ 		   &qhs_ahb2phy1,
+@@ -2141,6 +2142,7 @@ static struct qcom_icc_bcm bcm_nsb1 = {
+ 
+ static struct qcom_icc_bcm bcm_pci0 = {
+ 	.name = "PCI0",
++	.keepalive = true,
+ 	.num_nodes = 1,
+ 	.nodes = { &qns_pcie_gem_noc },
+ };
