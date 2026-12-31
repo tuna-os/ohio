@@ -36,6 +36,9 @@ class ImageInstallerWorkflowTest(unittest.TestCase):
         # c8eb4217 predates tuna-os/tunaOS#6529: its installer medium does
         # not ask for a passphrase with Secure Boot off (ohio#590).
         self.assertNotEqual(uses[0], "c8eb42170503ea21e9f3d93e373df78ec612906f")
+        # f099ac4c has the fix, but its test scripts cannot get ohio:tuna
+        # through that install, so it publishes nothing (tunaOS#6581).
+        self.assertNotEqual(uses[0], "f099ac4c112c30200bef6cd87468b19d109037c5")
 
 
 if __name__ == "__main__":
