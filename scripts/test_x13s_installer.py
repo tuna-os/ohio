@@ -15,7 +15,7 @@ from pathlib import Path
 SCRIPT = (Path(__file__).resolve().parent / "x13s-installer-test.sh").read_text(encoding="utf-8")
 
 STUBS = """
-runuser() { echo "$SESSION"; [ "$SESSION" = active ]; }
+sudo() { echo "$SESSION"; [ "$SESSION" = active ]; }
 getent() { echo "liveuser:x:1000:1000:Live User:$LIVE_HOME:/bin/bash"; }
 id() { echo 1000; }
 ps() { echo "$PROCS"; }

@@ -80,7 +80,8 @@ trap 'echo X13S_TEST_FAILED; sleep 10; systemctl poweroff' ERR
 # The live session, before the install. The compositor starts tuna-session.target
 # (which pulls in graphical-session.target) once it is up; the greeter does not.
 user_systemctl() {
-    runuser -u liveuser -- env XDG_RUNTIME_DIR="/run/user/$(id -u liveuser)" systemctl --user "$@"
+    # sudo, not runuser: the image has no runuser.
+    sudo -u liveuser env XDG_RUNTIME_DIR="/run/user/$(id -u liveuser)" systemctl --user "$@"
 }
 session_up() {
     user_systemctl is-active graphical-session.target &&
