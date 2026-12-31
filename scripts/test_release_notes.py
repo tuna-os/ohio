@@ -76,12 +76,13 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertNotIn("Only a test", body)
         self.assertIn("2 more changes", body)
 
-    def publish(self, revision):
+    def publish(self, revision, released=()):
         info = {"Labels": {"org.opencontainers.image.revision": revision},
                 "Created": "2026-12-30T13:16:14Z", "Digest": "sha256:0"}
         older = {"Labels": {"org.opencontainers.image.revision": self.old}}
         out = io.StringIO()
         with mock.patch.object(notes, "dated_images", return_value=["testing-20261229"]), \
+             mock.patch.object(notes, "release_tags", return_value=list(released)), \
              mock.patch.object(notes, "inspect",
                                side_effect=lambda ref: older if ref.endswith("29") else info), \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -96,11 +97,16 @@ class ReleaseNotesTest(unittest.TestCase):
     def test_later_release_compares_with_the_nearest_release(self):
         self.ohio.git("tag", "testing-20261229-a", self.old)
         self.ohio.git("tag", "testing-20261229-b", self.noted)
-        self.assertIn(f"Changes since [`{self.noted[:9]}`]", self.publish(self.new))
+        out = self.publish(self.new, ["testing-20261229-a", "testing-20261229-b"])
+        self.assertIn(f"Changes since [`{self.noted[:9]}`]", out)
 
     def test_released_commit_is_not_released_again(self):
         self.ohio.git("tag", "testing-20261230-x", self.new)
-        self.assertEqual(self.publish(self.new), "")
+        self.assertEqual(self.publish(self.new, ["testing-20261230-x"]), "")
+
+    def test_a_tag_without_a_release_is_ignored(self):
+        self.ohio.git("tag", "testing-20261201", self.noted)
+        self.assertIn(f"Changes since [`{self.old[:9]}`]", self.publish(self.new))
 
 
 if __name__ == "__main__":
