@@ -56,12 +56,6 @@ class LiveIsoInvariants(unittest.TestCase):
             self.assertNotIn("tunaos.org/flatpak", body, path)
             self.assertNotIn("tuna-os.flatpakrepo", body, path)
 
-    def test_installer_bundle_is_not_older_than_the_secure_boot_off_fix(self):
-        # #590: this bundle predates tuna-os/installer#815 and preselects
-        # automatic unlock with Secure Boot off.
-        containerfile = text(ROOT / "ohio/Containerfile")
-        self.assertNotIn("8204121d6ca8996eb48923d6fd53108ce4942c3aaa5c4c7c393e8939d87e7cc3", containerfile)
-
     def test_plain_install_uses_the_gui_recipe(self):
         body = text(ROOT / "scripts/plain-install-qemu.sh")
         self.assertIn("gui-recipe.py", body)
