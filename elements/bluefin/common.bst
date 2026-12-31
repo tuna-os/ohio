@@ -70,6 +70,10 @@ sources:
 - kind: local
   path: files/tuna/signing
   directory: ohio-signing
+# Ohio's stable and testing streams, for Control Center's stream switch.
+- kind: local
+  path: files/tuna/chairlift
+  directory: ohio-chairlift
 # The image's os-release (rendered from tunaos.toml), for the OS name in
 # Bazaar's hook dialogs.
 - kind: local
@@ -218,6 +222,8 @@ config:
     fi
     install -Dm644 ohio-signing/tuna-os.pub "%{install-root}%{prefix}/lib/pki/containers/tuna-os.pub"
     install -Dm644 ohio-signing/tuna-os.yaml "%{install-root}%{sysconfdir}/containers/registries.d/tuna-os.yaml"
+
+    install -Dm644 ohio-chairlift/channels.yml "%{install-root}%{datadir}/chairlift/channels.yml"
 
     # common ships Firefox defaults in /usr/share/ublue-os/firefox-config, but
     # Flatpak Firefox only reads system prefs from its systemconfig extension
