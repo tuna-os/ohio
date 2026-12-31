@@ -67,7 +67,7 @@ jobs:
           set -euo pipefail
           printf '%s\n' "$IMAGE" > ohio/payload_ref
           sudo mkdir -p /var/iso-build
-          sudo "$(command -v just)" TUNA_UPDATE_REF="$UPDATE_REF" output_dir=/var/iso-build iso-sd-boot ohio
+          sudo "$(command -v just)" TUNA_UPDATE_REF="$UPDATE_REF" output_dir=/var/iso-build compression=release iso-sd-boot ohio
           mkdir -p output
           sudo mv /var/iso-build/ohio-live.iso output/ohio-x13s-installer.iso
           sudo cp /var/iso-build/ohio-payload-ref output/
