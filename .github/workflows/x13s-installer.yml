@@ -62,6 +62,23 @@ jobs:
           sudo ./scripts/x13s-check.sh "$IMAGE"
           sudo podman push --compression-format=zstd "$IMAGE"
 
+      # The ISO needs these from the base image. An image built before #690
+      # does not have them, so say so before the long ISO build.
+      - name: Check the image has the Flatpak preinstall files
+        run: |
+          set -euo pipefail
+          sudo podman run --rm --network=none "$IMAGE" /usr/bin/bash -c '
+            status=0
+            require() {
+              test "$1" "$2" && return
+              echo "::error::$2 is missing or unusable: ghcr.io/tuna-os/ohio:aarch64-experimental must be rebuilt from feat/aarch64-build"
+              status=1
+            }
+            require -x /usr/libexec/ohio-flatpak-preinstall
+            require -f /usr/lib/ohio/python/ohio_flatpak_preinstall.py
+            exit "$status"
+          '
+
       - name: Build the installer ISO
         run: |
           set -euo pipefail
