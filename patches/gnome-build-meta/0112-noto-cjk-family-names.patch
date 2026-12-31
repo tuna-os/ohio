@@ -1,0 +1,41 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta's files/noto-cjk/generate-config.sh asks for CJK JP and KR and tests sans-serif.
+Subject: noto-cjk: ask for the families the fonts have, and test sans-serif
+
+The rules ask for "Noto ... CJK JA" and "... CJK KO", but the font files name
+those families "CJK JP" and "CJK KR". The sans rules test "sans", which
+fontconfig's stock fonts.conf has already rewritten to "sans-serif", so they
+never match. Japanese and Chinese text is then drawn with Korean glyph forms.
+
+diff --git a/files/noto-cjk/generate-config.sh b/files/noto-cjk/generate-config.sh
+index 19170177..d5ef0457 100755
+--- a/files/noto-cjk/generate-config.sh
++++ b/files/noto-cjk/generate-config.sh
+@@ -11,10 +11,10 @@ EOF
+ for lang in ja ko zh-cn zh-tw zh-hk; do
+   case "${lang}" in
+     ja)
+-      lang_name=JA
++      lang_name=JP
+       ;;
+     ko)
+-      lang_name=KO
++      lang_name=KR
+       ;;
+     zh-cn)
+       lang_name=SC
+@@ -26,12 +26,12 @@ for lang in ja ko zh-cn zh-tw zh-hk; do
+       lang_name=HK
+       ;;
+   esac
+-  for family in serif sans monospace; do
++  for family in serif sans-serif monospace; do
+     case "${family}" in
+       serif)
+         family_name=Serif
+         ;;
+-      sans)
++      sans-serif)
+         family_name=Sans
+         ;;
+       monospace)
