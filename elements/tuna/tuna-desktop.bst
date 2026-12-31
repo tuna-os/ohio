@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7353-ge704b4e14c9cfbb6c0266855ec3d95dae8d5c64a
+  ref: v1.0.0-beta.4-7450-gcbd8a15f44317e8c1a90912287dcd438e026eb54
 - kind: cargo2
   url: crates:crates
   ref:
