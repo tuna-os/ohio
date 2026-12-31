@@ -1346,3 +1346,9 @@ config:
     echo 'OnlyShowIn=Runa;' >> "%{install-root}%{datadir}/applications/org.tunaos.Settings.desktop"
     install -Dm0644 LICENSE "%{install-root}%{datadir}/licenses/runa-tuna/LICENSE"
     install -Dm0644 $settings/NOTICE.md "%{install-root}%{datadir}/licenses/runa-tuna/NOTICE.tuna-settings.md"
+    # What polkit asks before the Disk Encryption page changes anything. The
+    # condition goes once every pinned rune-adwaita has the file.
+    policy=$settings/data/org.tunaos.settings.disk.policy
+    if [ -f "$policy" ]; then
+      install -Dm0644 "$policy" "%{install-root}%{datadir}/polkit-1/actions/org.tunaos.settings.disk.policy"
+    fi
