@@ -666,13 +666,15 @@ class InstallerApp(Adw.Application):
         elif state == 'failed':
             self._on_error(message)
 
-    def _set_up_encryption(self, page):
+    def _set_up_encryption(self, page, secure_boot):
         """Encryption, and how the disk opens at startup.
 
         The choice between the security chip and a passphrase is a row of
         its own, right under the switch: someone who does not want the disk
         to unlock by itself must not have to look for it. A computer
-        without a usable chip can still encrypt, with a passphrase.
+        without a usable chip can still encrypt, with a passphrase. With
+        Secure Boot off the chip hands its key to anything started on the
+        computer, so a passphrase is the default there.
         """
         encryption, unlock = page.EncryptionRow, page.UnlockRow
         passphrase, confirm = page.PassphraseRow, page.ConfirmRow
@@ -684,6 +686,8 @@ class InstallerApp(Adw.Application):
             encryption.set_active(False)
             unlock.set_selected(UNLOCK_CHOICES.index('passphrase'))
             encryption.set_subtitle(_("This computer has no usable security chip, so you unlock the disk with a passphrase at every start. You also get a recovery key."))
+        elif not secure_boot:
+            unlock.set_selected(UNLOCK_CHOICES.index('passphrase'))
 
         def update(*args):
             encrypt = encryption.get_active()
@@ -692,8 +696,10 @@ class InstallerApp(Adw.Application):
             unlock.set_visible(encrypt and not no_chip)
             passphrase.set_visible(typed)
             confirm.set_visible(typed)
-            if how == 'tpm':
+            if how == 'tpm' and secure_boot:
                 unlock.set_subtitle(_("This computer's security chip unlocks the disk. Nothing to type."))
+            elif how == 'tpm':
+                unlock.set_subtitle(_("While Secure Boot is off, this does not protect a stolen computer: anything started on it can unlock the disk. Nothing to type."))
             else:
                 unlock.set_subtitle(_("You type it every time the computer starts."))
             first, second = passphrase.get_text(), confirm.get_text()
@@ -802,7 +808,7 @@ class InstallerApp(Adw.Application):
             self.installer.secure_boot = row.get_active()
         row.connect("notify::active", on_sb_toggled)
         self.installer.secure_boot = row.get_active()
-        self._set_up_encryption(self._disk_selector)
+        self._set_up_encryption(self._disk_selector, sb_enabled)
         def on_try():
             # "Install Bluefin" in the app grid opens the installer again.
             self.quit()

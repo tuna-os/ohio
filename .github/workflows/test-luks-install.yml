@@ -161,6 +161,10 @@ jobs:
 
       - name: Run LUKS end-to-end test
         id: luks_test
+        env:
+          # Type the passphrase after systemd's 90 s default device timeout, as
+          # a slow person would; emergency mode meanwhile fails the test (#491).
+          LUKS_PROMPT_WAIT: '120'
         run: |
           START=$(date +%s)
           just output_dir=output luks-test-qemu "$TARGET" ${{ matrix.installer_channel }}

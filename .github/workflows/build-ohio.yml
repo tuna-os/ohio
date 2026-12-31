@@ -514,7 +514,17 @@ jobs:
                 echo "Retry $i..."; sleep 5
               done
               [ "$copied" = true ] || { echo "::error::tagging ${NAME}:${tag} failed three times"; exit 1; }
-              tag_digest=$(sudo skopeo inspect --raw "docker://${IMAGE_REGISTRY}/${NAME}:${tag}" | sha256sum | cut -d' ' -f1)
+              # GHCR can answer "manifest unknown", or the tag's old digest,
+              # just after a copy. In run 52692695847 that stopped the job
+              # after :testing had moved and before sign_final, so :testing
+              # held an unsigned image.
+              tag_digest=
+              for i in 1 2 3 4 5 6; do
+                tag_digest=$(sudo skopeo inspect --raw "docker://${IMAGE_REGISTRY}/${NAME}:${tag}" | sha256sum | cut -d' ' -f1) || tag_digest=unreadable
+                [ "sha256:${tag_digest}" = "$digest" ] && break
+                echo "${NAME}:${tag} does not read back as ${digest} yet (check $i of 6)"
+                [ "$i" = 6 ] || sleep 10
+              done
               if [ "sha256:${tag_digest}" != "$digest" ]; then
                 echo "::error::tag ${NAME}:${tag} is sha256:${tag_digest}, ${first} is ${digest}"
                 exit 1

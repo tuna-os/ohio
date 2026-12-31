@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep update signature checks on when an older policy.json was carried over
+Documentation=https://github.com/tuna-os/ohio/issues/579
+After=local-fs.target
+# Must run before anything pulls an update.
+Before=tuna-update.service
+ConditionPathExists=/etc/containers/policy.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-signing-migrate boot
+
+[Install]
+WantedBy=multi-user.target

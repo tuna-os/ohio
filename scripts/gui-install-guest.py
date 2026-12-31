@@ -452,22 +452,25 @@ def activate_choice_row(root, choice, atspi) -> bool:
     return False
 
 
-def find_encryption_switch(root, atspi, win_w: int):
-    for node in iter_showing(root, atspi, win_w):
-        if "encrypt this disk" in node_own_text(node).lower():
-            stack = [node]
-            while stack:
-                cur = stack.pop()
-                if cur is None:
-                    continue
-                if cur.get_role() in (atspi.Role.SWITCH, atspi.Role.CHECK_BOX, atspi.Role.TOGGLE_BUTTON):
-                    return cur
-                for idx in range(cur.get_child_count() - 1, -1, -1):
-                    stack.append(cur.get_child_at_index(idx))
-            return node
-    for node in iter_showing(root, atspi, win_w):
-        if node.get_role() == atspi.Role.SWITCH:
-            return node
+def find_check_row(root, atspi, win_w: int, wanted: Callable[[list[str]], bool]):
+    """(list row, its CheckButton) for the first row whose texts are wanted.
+
+    The texts are the lowercased own texts of the row and its descendants.
+    """
+    for row in iter_showing(root, atspi, win_w, require_showing=False):
+        if row.get_role() != atspi.Role.LIST_ITEM:
+            continue
+        texts, check, stack = [], None, [row]
+        while stack:
+            cur = stack.pop()
+            if cur is None:
+                continue
+            texts.append(node_own_text(cur).lower())
+            if check is None and cur.get_role() in (atspi.Role.RADIO_BUTTON, atspi.Role.CHECK_BOX):
+                check = cur
+            stack.extend(cur.get_child_at_index(i) for i in range(cur.get_child_count()))
+        if check is not None and wanted(texts):
+            return row, check
     return None
 
 
@@ -536,14 +539,44 @@ def dump_tree(root, max_nodes: int = DUMP_MAX_NODES) -> str:
 def write_dump(path: str | None, reason: str, root) -> str:
     """Append a tree dump under a heading to path (when set); return the dump."""
     dump = dump_tree(root)
-    if path:
-        try:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(f"=== {reason} (t={time.strftime('%H:%M:%S')}) ===\n{dump}\n\n")
-        except OSError as exc:
-            print(f"[gui-install] Cannot write {path}: {exc}", flush=True)
+    append_log(path, reason, dump)
     return dump
+
+
+def focus_report(win, atspi, win_w: int, win_h: int) -> str:
+    """One line per fact on who holds focus: the focused node and every window."""
+    try:
+        focused = find_focused_node(win, atspi, win_w, win_h=win_h)
+        lines = [
+            "focused="
+            + ("none" if focused is None else f"[{_role_name(focused)}] {focused.get_name()!r}")
+        ]
+        desktop = atspi.get_desktop(0)
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app is None:
+                continue
+            for j in range(app.get_child_count()):
+                child = app.get_child_at_index(j)
+                if child is not None:
+                    lines.append(
+                        f"window {app.get_name()!r} {child.get_name()!r} "
+                        f"states={','.join(_state_names(child))}"
+                    )
+    except Exception as exc:
+        return f"(focus report failed: {exc})"
+    return "\n".join(lines)
+
+
+def append_log(path: str | None, heading: str, body: str) -> None:
+    if not path:
+        return
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"=== {heading} (t={time.strftime('%H:%M:%S')}) ===\n{body}\n\n")
+    except OSError as exc:
+        print(f"[gui-install] Cannot write {path}: {exc}", flush=True)
 
 
 def send_return(atspi) -> bool:
@@ -623,6 +656,9 @@ CHOICE_PAGES = (
         ("new york",),
     ),
 )
+
+# What the disk page says when it has no disk to offer.
+NO_DISK_MARKERS = ("no disks detected", "no eligible disks", "could not detect disks")
 
 # Pages whose rows are picked with a CheckButton. Their preferred tokens are
 # exact row titles.
@@ -733,6 +769,10 @@ def drive_wizard(
     confirmed = False
     welcome_tries = 0
     welcome_last_try: float | None = None
+    # The one Return sent to the welcome page before anything else (#570).
+    unclicked = {"seen": None, "sent": None, "focus": "", "done": False}
+    modal_last_try: float | None = None
+    row_pages: dict[str, dict] = {}
     choice_state = {
         "stage": "",
         "initial_next_tried": False,
@@ -955,6 +995,94 @@ def drive_wizard(
             choice_state["downs"] = 0
             send_walk_key("tab")
 
+    def handle_row_then_next(
+        win,
+        win_w: int,
+        win_h: int,
+        stage: str,
+        wanted: Callable[[list[str]], bool],
+    ) -> None:
+        """Check the wanted radio row, then press Next with it checked.
+
+        As on the keyboard page, the rows and their CheckButtons have no
+        AT-SPI actions, so an unchecked one takes a real key from the host.
+        One step per welcome_settle: a second Next on the disk page would
+        stack a second confirmation dialog.
+        """
+        state = row_pages.setdefault(
+            stage, {"last_try": None, "wait": None, "activated": False, "grabbed": False, "walks": 0}
+        )
+        now = time.monotonic()
+        wait = welcome_settle if state["wait"] is None else state["wait"]
+        if state["last_try"] is not None and now - state["last_try"] < wait:
+            return
+        found = find_check_row(win, atspi, win_w, wanted)
+        if found is None:
+            return
+        row, check = found
+        state["last_try"] = now
+        state["wait"] = None
+
+        if is_checked(check, atspi):
+            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
+            if btn_next is not None:
+                activate(btn_next)
+            return
+        if _has_action(check) and not state["activated"]:
+            state["activated"] = True
+            activate(check)
+            return
+        if _holds_focus(row, atspi):
+            print("[gui-install] Requesting host sendkey: ret", flush=True)
+            return
+        if not state["grabbed"]:
+            state["grabbed"] = True
+            if _grab_focus(check):
+                return
+
+        key = "tab"
+        focused = find_focused_node(win, atspi, win_w, win_h=win_h)
+        if _is_walkable_list_row(focused, atspi) and state["walks"] < MAX_LIST_DOWNS:
+            state["walks"] += 1
+            # Arrow keys stop at the ends of a list: head towards the row.
+            rows = list(iter_showing(win, atspi, win_w, require_showing=False))
+            key = "up" if focused in rows and rows.index(focused) > rows.index(row) else "down"
+        else:
+            state["walks"] = 0
+        state["wait"] = min(welcome_settle, WALK_KEY_INTERVAL)
+        print(f"[gui-install] Requesting host sendkey: {key}", flush=True)
+
+    def find_welcome_row(win, win_w: int, win_h: int):
+        for node in iter_showing(win, atspi, win_w, win_h=win_h):
+            if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
+                txt = subtree_text(node).strip().lower()
+                if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
+                    return node
+        return None
+
+    def step_unclicked_return(win, win_w: int, win_h: int) -> None:
+        """Report whether Return works on the welcome page left untouched.
+
+        Nothing is clicked or focused first, so a window the compositor gave no
+        keyboard focus shows up as a page that does not advance. Report only:
+        the welcome methods take over either way.
+        """
+        now = time.monotonic()
+        if unclicked["sent"] is None:
+            if now - unclicked["seen"] < welcome_settle:
+                return
+            report = focus_report(win, atspi, win_w, win_h)
+            append_log(atspi_log, "welcome focus before unclicked Return", report)
+            unclicked["focus"] = "; ".join(report.splitlines())
+            unclicked["sent"] = now
+            print("[gui-install] Requesting host sendkey: ret", flush=True)
+        elif now - unclicked["sent"] >= welcome_settle:
+            unclicked["done"] = True
+            result = "advanced" if find_welcome_row(win, win_w, win_h) is None else "did not advance"
+            line = f"welcome unclicked Return: {result} ({unclicked['focus']})"
+            print(f"[gui-install] {line}", flush=True)
+            append_log(atspi_log, "unclicked Return result", line)
+
     while time.monotonic() < deadline:
         win = get_window()
         cur_win = win
@@ -988,6 +1116,13 @@ def drive_wizard(
             log_stage("done")
             return {"finished": True, "summary": joined}
 
+        # Until its result is in, the unclicked Return is all that happens.
+        if unclicked["seen"] is not None and not unclicked["done"]:
+            step_unclicked_return(win, win_w, win_h)
+            if not unclicked["done"]:
+                time.sleep(poll_interval)
+                continue
+
         # Confirm page
         if any(marker in lower for marker in CONFIRM_MARKERS):
             log_stage("confirm")
@@ -1014,26 +1149,29 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Disk confirm modal (if disk page was shown)
+        # Disk confirm dialog, opened by Next on the disk page
         if "confirm changes" in lower:
             log_stage("disk-confirm-modal")
             btn_apply = find_button(win, atspi, win_w, "Confirm Changes", require_sensitive=True, win_h=win_h)
-            if btn_apply is not None:
+            now = time.monotonic()
+            # Once: the dialog stays in the tree while it closes, and each
+            # click moves the wizard one page on.
+            if btn_apply is not None and (
+                modal_last_try is None or now - modal_last_try >= welcome_settle
+            ):
+                modal_last_try = now
                 activate(btn_apply)
             time.sleep(poll_interval)
             continue
 
-        # Disk page (only shown if != 1 eligible disk)
+        # Disk page: always shown. /dev/vda is the only disk ever erased.
         if "install location" in lower:
             log_stage("disk")
-            if "no disks detected" in lower:
+            if any(marker in lower for marker in NO_DISK_MARKERS):
                 raise RuntimeError(f"GUI installer detected no eligible disk:\n{joined}")
-            disk_row = find_choice_row(win, atspi, win_w, ("/dev/vda", "vda"), win_h=win_h)
-            if disk_row is not None and not is_checked(disk_row, atspi):
-                activate_choice_row(win, disk_row, atspi)
-            btn_auto = find_button(win, atspi, win_w, "Use Entire Disk", require_sensitive=True, win_h=win_h)
-            if btn_auto is not None:
-                activate(btn_auto)
+            handle_row_then_next(
+                win, win_w, win_h, "disk", lambda texts: any("/dev/vda" in t for t in texts)
+            )
             time.sleep(poll_interval)
             continue
 
@@ -1058,18 +1196,13 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Disk Encryption page
+        # Disk Encryption page: one radio row per choice, Passphrase
+        # preselected, so a plain install has to pick the unencrypted row.
         if "disk encryption" in lower:
             log_stage("encryption")
-            sw = find_encryption_switch(win, atspi, win_w)
-            if sw is not None and is_checked(sw, atspi):
-                print("[gui-install] Disabling disk encryption for plain install...", flush=True)
-                activate(sw)
-                time.sleep(poll_interval)
-                continue
-            btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)
-            if btn_next is not None:
-                activate(btn_next)
+            handle_row_then_next(
+                win, win_w, win_h, "encryption", lambda texts: "no encryption" in texts
+            )
             time.sleep(poll_interval)
             continue
 
@@ -1092,42 +1225,56 @@ def drive_wizard(
             time.sleep(poll_interval)
             continue
 
-        # Welcome page: the action interface first; when the page does not
-        # change within welcome_settle seconds, focus the row and send Return,
-        # then look for a Next or Install button by name, then request a
-        # host-side QEMU sendkey ret (for Wayland where AT-SPI actions and
-        # keyboard synthesis cannot trigger GtkListBoxRow), and start over.
+        # Welcome page: first the untouched Return above. Then the action
+        # interface; when the page does not change within welcome_settle
+        # seconds, focus the row and send Return, then look for a Next or
+        # Install button by name, then request a host-side QEMU sendkey ret
+        # (for Wayland where AT-SPI actions and keyboard synthesis cannot
+        # trigger GtkListBoxRow), and start over.
         # Only before any later stage: its "Install" match would otherwise
         # click Install on a page that was not recognised, and so not verified.
-        welcome_nodes = (
-            iter_showing(win, atspi, win_w, win_h=win_h)
+        node = (
+            find_welcome_row(win, win_w, win_h)
             if last_stage in ("", "welcome")
-            else ()
+            else None
         )
-        for node in welcome_nodes:
-            if node.get_role() in (atspi.Role.LIST_ITEM, atspi.Role.PUSH_BUTTON):
-                txt = subtree_text(node).strip().lower()
-                if txt.startswith("install") and "install location" not in txt and "confirm installation" not in txt:
-                    log_stage("welcome")
-                    now = time.monotonic()
-                    if welcome_last_try is None or now - welcome_last_try >= welcome_settle:
-                        method = ("action", "keyboard", "button", "host-sendkey")[welcome_tries % 4]
-                        welcome_tries += 1
-                        welcome_last_try = now
-                        print(f"[gui-install] Welcome: trying {method}", flush=True)
-                        if method == "action":
-                            activate(node)
-                        elif method == "keyboard":
-                            focus_and_press_return(node, atspi)
-                        elif method == "button":
-                            for label in ("Next", "Install"):
-                                btn = find_button(win, atspi, win_w, label, require_sensitive=True, win_h=win_h)
-                                if btn is not None:
-                                    activate(btn)
-                                    break
-                        else:
-                            print("[gui-install] Requesting host sendkey: ret", flush=True)
-                    break
+        if node is not None:
+            log_stage("welcome")
+            now = time.monotonic()
+            if unclicked["seen"] is None:
+                unclicked["seen"] = now
+                time.sleep(poll_interval)
+                continue
+            if welcome_last_try is None or now - welcome_last_try >= welcome_settle:
+                method = ("action", "keyboard", "button", "host-sendkey")[welcome_tries % 4]
+                # Two rounds of the four methods, plus the state after
+                # the last one. Each report shows what the method before
+                # it left behind.
+                if welcome_tries < 9:
+                    append_log(
+                        atspi_log,
+                        f"welcome before {method}",
+                        focus_report(win, atspi, win_w, win_h),
+                    )
+                # A whole round changed nothing: have the host picture
+                # the screen now, before it can blank.
+                if welcome_tries == 4:
+                    print("[gui-install] Requesting host screendump", flush=True)
+                welcome_tries += 1
+                welcome_last_try = now
+                print(f"[gui-install] Welcome: trying {method}", flush=True)
+                if method == "action":
+                    activate(node)
+                elif method == "keyboard":
+                    focus_and_press_return(node, atspi)
+                elif method == "button":
+                    for label in ("Next", "Install"):
+                        btn = find_button(win, atspi, win_w, label, require_sensitive=True, win_h=win_h)
+                        if btn is not None:
+                            activate(btn)
+                            break
+                else:
+                    print("[gui-install] Requesting host sendkey: ret", flush=True)
 
         # Generic header Next fallback
         btn_next = find_button(win, atspi, win_w, "Next", require_sensitive=True, win_h=win_h)

@@ -1,0 +1,1 @@
+Setting up a computer with no account now runs Tuna Setup, GNOME Initial Setup remade on Rune with Tuna's additions. `new_account_app=gnome` in `/etc/tuna/initial-setup.conf` brings back GNOME Initial Setup, which also starts when Tuna Setup is missing or quits early.

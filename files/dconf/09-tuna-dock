@@ -10,8 +10,9 @@
 # compiled into the extension's own directory there, so the values in
 # common's zz0-bluefin-modifications.gschema.override (dock-fixed, DOTS)
 # never reach it (see 08-dakota-extension-defaults); what applies is the
-# extension's defaults and disable-overview-on-startup, written out here so
-# the carried-over dock does not depend on Tuna's schema defaults.
+# extension's defaults, written out here so the carried-over dock does not
+# depend on Tuna's schema defaults. disable-overview-on-startup stays unset:
+# a login starts in the overview (the live ISO alone sets it).
 [org/gnome/shell/extensions/dash-to-dock]
 enabled=true
 dock-position='BOTTOM'

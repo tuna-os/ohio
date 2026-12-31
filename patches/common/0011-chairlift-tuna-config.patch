@@ -32,4 +32,4 @@ Exit: never; Ohio-only.
 -    chat: https://docs.projectbluefin.io/
 +    website: https://tunaos.org/
 +    issues: https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml
-+    chat: https://docs.tunaos.org/
++    chat: https://tunaos.org/docs/

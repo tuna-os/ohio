@@ -186,6 +186,12 @@ sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
 sleep-inactive-ac-timeout=0
 sleep-inactive-battery-timeout=0
+
+# Start on the desktop, so the installer has keyboard focus (#523). In the
+# startup overview the Search entry has it and the installer is a preview.
+# Live session only: installed systems keep the overview at login.
+[org/gnome/shell/extensions/dash-to-dock]
+disable-overview-on-startup=true
 DCONFEOF
 grep -q 'system-db:distro' /etc/dconf/profile/user
 dconf update

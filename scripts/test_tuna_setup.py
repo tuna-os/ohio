@@ -30,7 +30,7 @@ class LauncherTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body)
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
-    def launch(self, **env: str) -> subprocess.CompletedProcess[str]:
+    def launch(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         environment = {
             "PATH": f"{self.dir}:/usr/bin:/bin",
             "RECORD": str(self.record),
@@ -39,14 +39,15 @@ class LauncherTests(unittest.TestCase):
             "GNOME_INITIAL_SETUP": str(self.dir / "gnome-initial-setup"),
             **env,
         }
-        return subprocess.run(["/bin/sh", str(FILES / "tuna-initial-setup")],
+        return subprocess.run(["/bin/sh", str(FILES / "tuna-initial-setup"), *args],
                               env=environment, capture_output=True, text=True)
 
     def started(self) -> list[str]:
         return self.record.read_text().splitlines() if self.record.exists() else []
 
     def install_tuna_setup(self, exit_status: int, writes_stamp: bool) -> None:
-        stamp = f"echo yes >{self.config_home}/gnome-initial-setup-done\n" if writes_stamp else ""
+        stamp = "".join(f"echo yes >{self.config_home}/gnome-initial-setup-{name}\n"
+                        for name in ("done", "ai-assistant-done")) if writes_stamp else ""
         self.write_program("tuna-setup", f"echo tuna-setup $@ >>$RECORD\n{stamp}exit {exit_status}\n")
 
     def test_shipped_default_is_tuna_setup(self) -> None:
@@ -54,6 +55,31 @@ class LauncherTests(unittest.TestCase):
         self.install_tuna_setup(0, True)
         self.launch()
         self.assertEqual(self.started(), ["tuna-setup --existing-user"])
+
+    def test_shipped_default_sets_up_a_new_computer_with_tuna_setup(self) -> None:
+        self.conf.write_text((FILES / "initial-setup.conf").read_text())
+        self.install_tuna_setup(0, True)
+        self.launch("--new-user")
+        self.assertEqual(self.started(), ["tuna-setup"])
+
+    def test_new_account_setup_has_its_own_setting(self) -> None:
+        self.conf.write_text("app=tuna-setup\nnew_account_app=gnome\n")
+        self.install_tuna_setup(0, True)
+        self.launch("--new-user")
+        self.assertEqual(self.started(), ["gnome-initial-setup"])
+
+    def test_new_account_setup_that_quits_early_falls_back(self) -> None:
+        self.conf.write_text("new_account_app=tuna-setup\n")
+        self.install_tuna_setup(1, False)
+        self.launch("--new-user")
+        self.assertEqual(self.started(), ["tuna-setup", "gnome-initial-setup"])
+
+    def test_first_login_after_new_account_setup_still_falls_back(self) -> None:
+        self.conf.write_text("app=tuna-setup\n")
+        (self.config_home / "gnome-initial-setup-done").write_text("yes")
+        self.install_tuna_setup(1, False)
+        self.launch()
+        self.assertEqual(self.started(), ["tuna-setup --existing-user", "gnome-initial-setup --existing-user"])
 
     def test_configured_app_runs_in_existing_user_mode(self) -> None:
         self.conf.write_text("app=tuna-setup\n")
@@ -92,6 +118,11 @@ class ElementTests(unittest.TestCase):
         element = ELEMENT.read_text()
         self.assertIn("gnome-initial-setup-first-login.service.d/10-tuna-setup.conf", element)
         self.assertTrue(os.access(FILES / "tuna-initial-setup", os.X_OK))
+
+    def test_drop_in_replaces_the_new_account_command(self) -> None:
+        drop_in = (FILES / "10-tuna-setup-new-user.conf").read_text().splitlines()
+        self.assertEqual(drop_in[-1], "ExecStart=/usr/libexec/tuna-initial-setup --new-user")
+        self.assertIn("/gnome-initial-setup.service.d/10-tuna-setup.conf", ELEMENT.read_text())
 
     def test_image_installs_the_element(self) -> None:
         self.assertIn("- tuna/tuna-setup.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
