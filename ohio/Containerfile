@@ -109,7 +109,7 @@ RUN apt-get update && \
 # the bumped bundle's /app/share/bootc-installer/recipe.json.
 FROM debian:sid@sha256:46e441d513e81eb6c04119061b4abe68a5bae6fa55fd42bf39147e7d2a548bf5 AS installer-flatpak
 ARG INSTALLER_OCI_REPO=ghcr.io/tuna-os/bootc-installer
-ARG INSTALLER_OCI_DIGEST=sha256:bab1ff5922b31021e2c363d63680b3da4f1e2b921bc16fc1193fddea16f7f45c
+ARG INSTALLER_OCI_DIGEST=sha256:8204121d6ca8996eb48923d6fd53108ce4942c3aaa5c4c7c393e8939d87e7cc3
 # The gnome-aarch64 bundle.
 ARG INSTALLER_OCI_DIGEST_ARM64=sha256:570bc75148fde32dada8fac48b532e2341f7feaa92a111d6bc226e7ddf61e9c8
 COPY src/installer-app-id /installer-app-id

@@ -12,9 +12,11 @@ import importlib.util
 import io
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
@@ -238,6 +240,135 @@ class FakeAtspi:
         return True
 
 
+class HostKeys(io.StringIO):
+    """Stands in for plain-install-qemu.sh: hands each requested key on."""
+
+    def __init__(self, on_key):
+        super().__init__()
+        self._on_key = on_key
+        self._seen = 0
+
+    def write(self, s):
+        n = super().write(s)
+        lines = self.getvalue().splitlines()
+        for line in lines[self._seen:]:
+            if line.startswith("[gui-install] Requesting host sendkey: "):
+                self._on_key(line.split(": ", 1)[1])
+        self._seen = len(lines)
+        return n
+
+
+class BundlePages:
+    """The disk and encryption pages as the pinned installer bundle draws them.
+
+    The disk page is always shown and has no button of its own: the header
+    Next opens the "Confirm Changes" dialog. Encryption is one radio row per
+    choice with Passphrase preselected, so Next is insensitive until another
+    row is checked. No row or radio has AT-SPI actions; only Return on the
+    focused one checks it.
+    """
+
+    CHOICES = ("No encryption", "Passphrase")
+
+    def __init__(self, test, *, disks=("/dev/vda",), checked_disk="/dev/vda",
+                 grab_focus_works=True, focus=None):
+        self.test = test
+        self.disks = disks
+        self.checked_disk = checked_disk
+        self.encryption = "Passphrase"
+        self.grab_focus_works = grab_focus_works
+        self.focus = focus
+        self.page = "disk"
+        self.sendkeys = []
+        self.disk_next = 0
+        self.confirmed = []
+        # Polls that still show the old page after a click.
+        self.dialog_delay = 0
+        self.close_delay = 0
+        self._pending = []
+
+    def _go_after(self, polls, page):
+        self._pending = [polls, page]
+
+    def _row(self, title, key, checked, labels=()):
+        base = ("visible", "showing", "enabled", "sensitive")
+        focused = ("focused",) if self.focus == key else ()
+        if self.grab_focus_works:
+            focus = {"on_focus": lambda: setattr(self, "focus", key)}
+        else:
+            focus = {"focus_error": RuntimeError("atspi_error")}
+        radio = FakeNode(
+            "", FakeAtspi.Role.RADIO_BUTTON,
+            states=base + (("checked",) if checked else ()), **focus,
+        )
+        return FakeNode(
+            title, FakeAtspi.Role.LIST_ITEM, states=base + focused,
+            children=[radio, *(FakeNode(t, FakeAtspi.Role.LABEL) for t in (title, *labels))],
+        )
+
+    def window(self):
+        if self._pending:
+            if self._pending[0] <= 0:
+                self.page = self._pending[1]
+                self._pending = []
+            else:
+                self._pending[0] -= 1
+        if self.page in ("disk", "modal"):
+            rows = [
+                self._row("QEMU HARDDISK", ("disk", d), self.checked_disk == d,
+                          (f"64.0 GB \u00b7 {d}",))
+                for d in self.disks
+            ]
+            nodes = [
+                FakeNode("Install Location", FakeAtspi.Role.LABEL),
+                FakeNode("", FakeAtspi.Role.LIST, children=rows),
+            ]
+            if self.page == "modal":
+                nodes += [
+                    FakeNode("Confirm Changes", FakeAtspi.Role.LABEL),
+                    FakeNode("Cancel", FakeAtspi.Role.PUSH_BUTTON, on_activate=lambda: None),
+                    FakeNode("Confirm Changes", FakeAtspi.Role.PUSH_BUTTON, on_activate=self._confirm),
+                ]
+            return self.test._window_with_pages(
+                nodes, next_sensitive=self.checked_disk is not None, on_next=self._disk_next
+            )
+        rows = [
+            self._row(c, ("encryption", i), self.encryption == c)
+            for i, c in enumerate(self.CHOICES)
+        ]
+        return self.test._window_with_pages(
+            [
+                FakeNode("Disk Encryption", FakeAtspi.Role.LABEL),
+                FakeNode("", FakeAtspi.Role.LIST, children=rows),
+            ],
+            next_sensitive=self.encryption == "No encryption",
+            on_next=lambda: setattr(self, "page", "user"),
+        )
+
+    def _disk_next(self):
+        self.disk_next += 1
+        self._go_after(self.dialog_delay, "modal")
+
+    def _confirm(self):
+        self.confirmed.append(self.checked_disk)
+        self._go_after(self.close_delay, "encryption")
+
+    def key(self, key):
+        self.sendkeys.append(key)
+        if self.focus is None:
+            if key == "tab":
+                self.focus = ("disk", self.disks[0]) if self.page == "disk" else ("encryption", 0)
+            return
+        page, which = self.focus
+        if key in ("up", "down") and page == "encryption":
+            step = -1 if key == "up" else 1
+            self.focus = (page, max(0, min(which + step, len(self.CHOICES) - 1)))
+        elif key == "ret" and page == "disk":
+            self.checked_disk = which
+        elif key == "ret":
+            self.encryption = self.CHOICES[which]
+
+
 class GuiInstallTests(unittest.TestCase):
     def setUp(self):
         self.drv = load_gui_driver()
@@ -261,10 +392,16 @@ class GuiInstallTests(unittest.TestCase):
         )
 
     def test_drives_full_wizard_from_welcome_to_done_with_btrfs_summary(self):
-        state = {"page": "welcome", "lang_picked": False, "kb_picked": False, "encrypted": True, "user": {}}
+        state = {"page": "welcome", "lang_picked": False, "kb_picked": False, "user": {}}
+        bundle = BundlePages(self)
 
         def make_page():
             p = state["page"]
+            if p == "bundle":
+                if bundle.page == "user":
+                    p = state["page"] = "user"
+                else:
+                    return bundle.window()
             if p == "welcome":
                 row = FakeNode(
                     "Install Installs to your internal disk",
@@ -313,22 +450,9 @@ class GuiInstallTests(unittest.TestCase):
                 skip = FakeNode(
                     "Skip",
                     FakeAtspi.Role.PUSH_BUTTON,
-                    on_activate=lambda: state.__setitem__("page", "encryption"),
+                    on_activate=lambda: state.__setitem__("page", "bundle"),
                 )
-                return self._window_with_pages([skip], next_sensitive=True, on_next=lambda: state.__setitem__("page", "encryption"))
-            if p == "encryption":
-                sw_states = ("visible", "showing", "enabled", "sensitive", "checked") if state["encrypted"] else ("visible", "showing", "enabled", "sensitive")
-                sw = FakeNode(
-                    "Encrypt this disk",
-                    FakeAtspi.Role.SWITCH,
-                    states=sw_states,
-                    on_activate=lambda: state.__setitem__("encrypted", not state["encrypted"]),
-                )
-                return self._window_with_pages(
-                    [FakeNode("Disk Encryption", FakeAtspi.Role.LABEL), sw],
-                    next_sensitive=True,
-                    on_next=lambda: state.__setitem__("page", "user"),
-                )
+                return self._window_with_pages([skip], next_sensitive=True, on_next=lambda: state.__setitem__("page", "bundle"))
             if p == "user":
                 def setter(field):
                     return lambda val: state["user"].__setitem__(field, val)
@@ -373,21 +497,96 @@ class GuiInstallTests(unittest.TestCase):
                 )
             raise AssertionError(p)
 
-        outcome = self.drv.drive_wizard(
-            get_window=make_page,
-            atspi=FakeAtspi,
-            fullname="Ohio Test",
-            username="ohiotest",
-            password="ohiotest",
-            expected_image="ghcr.io/tuna-os/ohio:stable",
-            poll_interval=0.0,
-            timeout=5.0,
-            welcome_settle=0.0,
-        )
+        with contextlib.redirect_stdout(HostKeys(bundle.key)):
+            outcome = self.drv.drive_wizard(
+                get_window=make_page,
+                atspi=FakeAtspi,
+                fullname="Ohio Test",
+                username="ohiotest",
+                password="ohiotest",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.0,
+                timeout=5.0,
+                stall_timeout=1.0,
+                welcome_settle=0.0,
+            )
         self.assertTrue(outcome["finished"])
-        self.assertFalse(state["encrypted"])
+        self.assertEqual(bundle.confirmed, ["/dev/vda"])
+        self.assertEqual(bundle.encryption, "No encryption")
+        # The untouched welcome Return (#570), then the encryption row.
+        self.assertEqual(bundle.sendkeys, ["ret", "ret"])
         self.assertEqual(state["user"]["user"], "ohiotest")
         self.assertEqual(state["page"], "done")
+
+    def _drive_bundle_pages(self, bundle, *, welcome_settle=0.0):
+        """Run from the disk page until the user page shows."""
+
+        def get_window():
+            win = bundle.window()
+            if bundle.page != "user":
+                return win
+            return self._window_with_pages(
+                [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+            )
+
+        with contextlib.redirect_stdout(HostKeys(bundle.key)):
+            outcome = self._drive_bundle(get_window, welcome_settle)
+        self.assertTrue(outcome["finished"])
+
+    def _drive_bundle(self, get_window, welcome_settle=0.0):
+        return self.drv.drive_wizard(
+            get_window=get_window,
+            atspi=FakeAtspi,
+            fullname="Test",
+            username="tester",
+            password="tester",
+            expected_image="ghcr.io/tuna-os/ohio:stable",
+            poll_interval=0.01,
+            timeout=15.0,
+            stall_timeout=2.0,
+            welcome_settle=welcome_settle,
+        )
+
+    def test_disk_page_checks_vda_before_next_when_another_disk_is_checked(self):
+        bundle = BundlePages(self, disks=("/dev/sda", "/dev/vda"), checked_disk="/dev/sda")
+        self._drive_bundle_pages(bundle)
+        self.assertEqual(bundle.confirmed, ["/dev/vda"])
+
+    def test_disk_page_never_presses_next_without_vda(self):
+        bundle = BundlePages(self, disks=("/dev/sda",), checked_disk="/dev/sda")
+        with self.assertRaisesRegex(RuntimeError, "stalled.*last stage: disk"):
+            self._drive_bundle(bundle.window)
+        self.assertEqual(bundle.disk_next, 0)
+
+    def test_disk_page_fails_fast_without_an_eligible_disk(self):
+        for title in ("No disks detected", "No eligible disks", "Could not detect disks"):
+            with self.subTest(title=title):
+                win = self._window_with_pages(
+                    [
+                        FakeNode("Install Location", FakeAtspi.Role.LABEL),
+                        FakeNode(title, FakeAtspi.Role.LIST_ITEM),
+                    ],
+                    next_sensitive=False,
+                )
+                with self.assertRaisesRegex(RuntimeError, "no eligible disk"):
+                    self._drive_bundle(lambda: win)
+
+    def test_slow_dialog_gets_one_next_and_one_confirm(self):
+        # A second Next would stack a second dialog, and a second Confirm
+        # would move the carousel past the encryption page.
+        bundle = BundlePages(self)
+        bundle.dialog_delay = bundle.close_delay = 5
+        self._drive_bundle_pages(bundle, welcome_settle=0.3)
+        self.assertEqual(bundle.disk_next, 1)
+        self.assertEqual(bundle.confirmed, ["/dev/vda"])
+
+    def test_encryption_page_walks_up_to_no_encryption_when_grab_focus_fails(self):
+        self.drv.WALK_KEY_INTERVAL = 0.0
+        bundle = BundlePages(self, grab_focus_works=False, focus=("encryption", 1))
+        bundle.page = "encryption"
+        self._drive_bundle_pages(bundle)
+        self.assertEqual(bundle.encryption, "No encryption")
+        self.assertEqual(bundle.sendkeys, ["up", "ret"])
 
     def test_confirm_page_rejects_xfs_fallback(self):
         win = self._window_with_pages(
@@ -555,6 +754,106 @@ class GuiInstallTests(unittest.TestCase):
         )
         return self._window_with_pages([row], next_sensitive=False)
 
+    def _drive_unclicked_return(self, *, advances: bool):
+        """Drive a welcome page that does or does not take the untouched Return.
+
+        The page has a sensitive Next, so anything the driver does to the
+        window before that Return shows up in events.
+        """
+        events = []
+        state = {"page": "welcome"}
+
+        def on_key(key):
+            events.append(f"host {key}")
+            if advances:
+                state["page"] = "language"
+
+        welcome = self._window_with_pages(
+            [
+                FakeNode(
+                    "Install Installs to your internal disk",
+                    FakeAtspi.Role.LIST_ITEM,
+                    states=("visible", "showing", "enabled", "sensitive", "focused"),
+                    on_activate=lambda: events.append("action"),
+                    on_focus=lambda: events.append("grab_focus"),
+                )
+            ],
+            on_next=lambda: events.append("next"),
+        )
+        done = self._window_with_pages(
+            [FakeNode("Finished!", FakeAtspi.Role.LABEL)], next_sensitive=False
+        )
+        language = self._window_with_pages(
+            [FakeNode("Select your language", FakeAtspi.Role.LABEL)], next_sensitive=False
+        )
+        desktop = FakeNode(children=[FakeNode("bootc-installer", children=[welcome])])
+
+        class DesktopAtspi(FakeAtspi):
+            key_events: list = []
+
+            @staticmethod
+            def get_desktop(_index):
+                return desktop
+
+        out = HostKeys(on_key)
+
+        def get_window():
+            if state["page"] == "welcome":
+                return welcome
+            # The language page stays until the result is in, then finish.
+            return done if "welcome unclicked Return:" in out.getvalue() else language
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+            log = Path(tmp) / "atspi.log"
+            kwargs = dict(
+                get_window=get_window,
+                atspi=DesktopAtspi,
+                fullname="Test",
+                username="tester",
+                password="tester",
+                expected_image="ghcr.io/tuna-os/ohio:stable",
+                poll_interval=0.01,
+                timeout=10.0,
+                stall_timeout=0.5,
+                welcome_settle=0.05,
+                atspi_log=str(log),
+            )
+            if advances:
+                self.assertTrue(self.drv.drive_wizard(**kwargs)["finished"])
+            else:
+                with self.assertRaisesRegex(RuntimeError, "stalled"):
+                    self.drv.drive_wizard(**kwargs)
+            dump = log.read_text(encoding="utf-8")
+        return events, out.getvalue(), dump
+
+    def _assert_one_result(self, result, out, dump):
+        for text in (out, dump):
+            lines = [l for l in text.splitlines() if "welcome unclicked Return:" in l]
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn(f"welcome unclicked Return: {result}", lines[0])
+            self.assertIn("focused=[list_item]", lines[0])
+
+    def test_unclicked_return_that_advances_is_recorded(self):
+        events, out, dump = self._drive_unclicked_return(advances=True)
+        self.assertEqual(events, ["host ret"])
+        self._assert_one_result("advanced", out, dump)
+
+    def test_unclicked_return_that_does_not_advance_is_recorded_and_report_only(self):
+        events, out, dump = self._drive_unclicked_return(advances=False)
+        self._assert_one_result("did not advance", out, dump)
+        # The existing methods carry on, and their host-sendkey still arrives.
+        self.assertIn("action", events)
+        self.assertIn("grab_focus", events)
+        self.assertGreaterEqual(events.count("host ret"), 2)
+
+    def test_nothing_touches_the_welcome_window_before_the_first_return(self):
+        events, _out, dump = self._drive_unclicked_return(advances=False)
+        self.assertEqual(events[0], "host ret", events)
+        self.assertLess(
+            dump.index("welcome focus before unclicked Return"),
+            dump.index("welcome before action"),
+        )
+
     def test_welcome_falls_back_to_keyboard_when_do_action_has_no_effect(self):
         state = {"page": "welcome", "focused": False}
 
@@ -679,7 +978,9 @@ class GuiInstallTests(unittest.TestCase):
         class HostWatcher(io.StringIO):
             def write(self, s):
                 n = super().write(s)
-                if "[gui-install] Requesting host sendkey: ret" in self.getvalue():
+                # The first request is the untouched one (#570), which this
+                # page ignores; advance on the host-sendkey method's.
+                if self.getvalue().count("[gui-install] Requesting host sendkey: ret") > 1:
                     if "ret" not in state["sendkeys"]:
                         state["sendkeys"].append("ret")
                         state["page"] = "done"
@@ -784,6 +1085,7 @@ case "$cmd" in
     *"gui-install-guest.py"*)
         echo "[gui-install] Stage: welcome"
         echo "[gui-install] Requesting host sendkey: ret"
+        echo "[gui-install] Requesting host screendump"
         exit "${{FAKE_GUI_RC:-0}}"
         ;;
 esac
@@ -825,6 +1127,9 @@ printf '%s\\n' "$line" >> "{calls}"
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
             recorded = calls.read_text(encoding="utf-8").splitlines()
             self.assertIn("sendkey ret", recorded)
+            self.assertIn(
+                f"screendump {root}/output/gui-installer-screen.png -f png", recorded
+            )
 
             # Non-zero exit from gui-install-guest.py must not be masked by the pipe.
             env_fail = dict(env, FAKE_GUI_RC="7")
@@ -837,6 +1142,54 @@ printf '%s\\n' "$line" >> "{calls}"
                 check=False,
             )
             self.assertEqual(res_fail.returncode, 7, msg=res_fail.stdout + res_fail.stderr)
+
+    def test_welcome_that_never_advances_logs_focus_and_asks_for_one_screendump(self):
+        # Run 52647148830: every method was tried, the page never changed, and
+        # the tree dumps could not tell a covered or unfocused window apart from
+        # a Return that never arrived.
+        installer = self._welcome_window()
+        other = FakeNode(
+            "Other window",
+            FakeAtspi.Role.FRAME,
+            states=("visible", "showing", "active"),
+        )
+        desktop = FakeNode(
+            children=[
+                FakeNode("bootc-installer", children=[installer]),
+                FakeNode("other-app", children=[other]),
+            ]
+        )
+
+        class DesktopAtspi(FakeAtspi):
+            key_events: list = []
+
+            @staticmethod
+            def get_desktop(_index):
+                return desktop
+
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+            log = Path(tmp) / "atspi.log"
+            with self.assertRaisesRegex(RuntimeError, "stalled"):
+                self.drv.drive_wizard(
+                    get_window=lambda: installer,
+                    atspi=DesktopAtspi,
+                    fullname="Test",
+                    username="tester",
+                    password="tester",
+                    expected_image="ghcr.io/tuna-os/ohio:stable",
+                    poll_interval=0.01,
+                    timeout=60.0,
+                    stall_timeout=0.5,
+                    welcome_settle=0.01,
+                    atspi_log=str(log),
+                )
+            dump = log.read_text(encoding="utf-8")
+        self.assertRegex(dump, r"=== welcome before keyboard \(t=[0-9:]+\) ===\nfocused=none")
+        self.assertIn("window 'other-app' 'Other window' states=active,showing,visible", dump)
+        self.assertEqual(out.getvalue().count("[gui-install] Requesting host screendump"), 1)
+        # Bounded: a stall must not fill the log with one report per attempt.
+        self.assertEqual(dump.count("welcome before "), 9)
 
     def test_stall_raises_with_tree_dump_before_overall_timeout(self):
         win = self._welcome_window()
@@ -1146,7 +1499,18 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn(in_view, shown)
         self.assertNotIn(off_view, shown)
 
-    def test_gui_install_is_a_dispatch_only_proof(self):
+    def test_gui_install_proof_job_token_is_read_only(self):
+        # It only checks out, builds, pulls from GHCR and uploads artifacts, so
+        # it must not inherit the workflow's write scopes (issue #569). The
+        # pulls need no packages scope: the plain caller grants none.
+        e2e_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
+        proof = e2e_yml.split("\n  gui-install-proof:\n", 1)[1]
+        proof = re.split(r"\n  [a-z0-9-]+:\n", proof)[0]
+        block = re.search(r"\n    permissions:\n((?:      .*\n)+)", proof)
+        self.assertIsNotNone(block, "gui-install-proof has no permissions block of its own")
+        self.assertEqual(block.group(1).split("\n")[:-1], ["      contents: read"])
+
+    def test_gui_install_proof_gates_stable_promotion(self):
         plain_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
         header, jobs = plain_yml.split("\njobs:\n", 1)
         blocks = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", "\n" + jobs)
@@ -1175,14 +1539,33 @@ printf '%s\\n' "$line" >> "{calls}"
         self.assertIn("GUI_INSTALL=1", proof)
         self.assertIn("name: GUI install proof", proof)
         self.assertIn(
-            "if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof",
-            proof,
+            "\n    if: inputs.gui_install_proof\n",
+            proof_non_comment,
         )
         self.assertNotIn("continue-on-error", proof_non_comment)
+        # A promotion tests the candidate commit, as plain-e2e does.
+        checkout = proof.split("- name: Checkout", 1)[1].split("- name:", 1)[0]
+        self.assertIn("ref: ${{ inputs.candidate_sha }}", checkout)
         self.assertIn("name: gui-install-proof-stable", proof)
         self.assertIn("output/gui-installer-debug.log", proof)
         self.assertIn("output/gui-installer-atspi.log", proof)
-        self.assertIn("gui_install_proof:", header)
+        # The screendump is written by the daemonized root QEMU (umask 027):
+        # unreadable to the upload unless chmod'ed, on its own line so neither
+        # missing path hides the other.
+        readable = proof.split("- name: Make logs readable", 1)[1].split("- name:", 1)[0]
+        self.assertIn("if: always()", readable)
+        for path in ("/tmp/ohio-qemu-plain-*.log", "output/gui-installer-screen.png"):
+            self.assertRegex(
+                readable,
+                rf"(?m)^ +sudo chmod a\+r {re.escape(path)} 2>/dev/null \|\| true$",
+            )
+        # Both a dispatch and a caller can ask for it; off unless asked.
+        for trigger, following in (("workflow_call", "workflow_dispatch"), ("workflow_dispatch", "schedule")):
+            block = header.split(f"\n  {trigger}:\n", 1)[1].split(f"\n  {following}:\n", 1)[0]
+            self.assertRegex(
+                block,
+                r"\n      gui_install_proof:\n(?:        .*\n)*?        type: boolean\n        default: false",
+            )
 
         # The required gate still calls fisherman directly.
         self.assertNotIn("GUI_INSTALL", by_name["plain-e2e"])
@@ -1191,12 +1574,148 @@ printf '%s\\n' "$line" >> "{calls}"
         promote_yml = (WORKFLOWS / "promote-stable.yml").read_text(encoding="utf-8")
         self.assertIn("uses: ./.github/workflows/test-plain-install.yml", promote_yml)
         self.assertIn("needs: [candidate, iso, iso-nvidia, plain, plain-nvidia, luks, luks-nvidia]", promote_yml)
-        self.assertNotIn("gui-install-proof", promote_yml)
-        self.assertNotIn("gui_install_proof", promote_yml)
+        promote_jobs = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", promote_yml.split("\njobs:\n", 1)[1])
+        gates = {b.strip().split(":", 1)[0]: b for b in promote_jobs if b.strip()}
+        # The amd64 plain gate alone asks for the proof, and a failure blocks.
+        self.assertIn("gui_install_proof: true", gates["plain"])
+        self.assertEqual(promote_yml.count("gui_install_proof"), 1)
+        self.assertNotIn("continue-on-error", gates["plain"])
 
         plain_sh = (ROOT / "scripts" / "plain-install-qemu.sh").read_text(encoding="utf-8")
         self.assertIn("GUI_INSTALL", plain_sh)
         self.assertIn("gui-install-guest.py", plain_sh)
+
+    def _run_unclicked_return_report(self, atspi_log):
+        """Run the workflow's report step as Actions does, against a log."""
+        e2e_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
+        proof = e2e_yml.split("\n  gui-install-proof:\n", 1)[1]
+        proof = re.split(r"\n  [a-z0-9-]+:\n", proof)[0]
+        names = re.findall(r"(?m)^      - name: (.+)$", proof)
+        after = names.index("Install through the installer GUI") + 1
+        self.assertEqual(names[after], "Report unclicked Return on the welcome screen")
+        step = proof.split(f"- name: {names[after]}\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("if: always()", step)
+        self.assertNotIn("${{", step)
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            if atspi_log is not None:
+                log = Path(tmp) / "output" / "gui-installer-atspi.log"
+                log.parent.mkdir()
+                log.write_bytes(atspi_log)
+            summary = Path(tmp) / "summary.md"
+            run = subprocess.run(
+                ["bash", "-e", "-c", script],
+                cwd=tmp,
+                env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return run.stdout, summary.read_text(encoding="utf-8")
+
+    def test_gui_install_proof_reports_the_unclicked_return(self):
+        out, summary = self._run_unclicked_return_report(
+            b"welcome unclicked Return: did not advance (old)\n\xff\x00\n"
+            b"welcome unclicked Return: advanced (focused=100% $(false) %s)\n"
+            b"=== stage language ===\n"
+        )
+        line = "welcome unclicked Return: advanced (focused=100% $(false) %s)"
+        self.assertIn(f"    {line}\n", summary)
+        self.assertNotIn("did not advance", summary)
+        # "%" is escaped in workflow command data.
+        self.assertEqual(out, f"::notice::{line.replace('%', '%25')}\n")
+
+    def test_gui_install_proof_report_without_a_result_does_not_fail(self):
+        for log in (None, b"=== stage welcome ===\n"):
+            with self.subTest(log=log):
+                out, summary = self._run_unclicked_return_report(log)
+                self.assertIn("no result was recorded", summary)
+                self.assertRegex(out, r"^::notice::.*no result was recorded\n$")
+
+
+# Just enough of the account tools to run configure-live.sh's live-home code
+# under a scratch root.
+ACCOUNT_STUBS = r"""
+set -eu
+useradd() {
+    local home="$ROOT/home/${!#}"
+    while (($#)); do
+        [[ $1 != --home-dir ]] || home=$2
+        shift
+    done
+    command mkdir -p "$home"
+    echo "$home" >"$ROOT/passwd-home"
+}
+usermod() {
+    while (($#)); do
+        [[ $1 != --home ]] || echo "$2" >"$ROOT/passwd-home"
+        shift
+    done
+}
+getent() { echo "liveuser:x:1000:1000::$(cat "$ROOT/passwd-home"):/bin/bash"; }
+install() {
+    local args=()
+    while (($#)); do
+        case $1 in
+            -o | -g) shift 2 ;;
+            *) args+=("$1"); shift ;;
+        esac
+    done
+    command install "${args[@]}"
+}
+id() { :; }
+passwd() { :; }
+chown() { :; }
+"""
+
+
+class LiveHomeSurvivesBootTest(unittest.TestCase):
+    """The GUI proof's Welcome stall (issue #523): a keyring prompt and Initial
+    Setup covered the installer, because the live user's stamps and unit masks
+    sat under /home, which home.mount hides at boot."""
+
+    def test_stamps_and_masks_are_visible_after_home_mount(self):
+        mount = (ROOT / "files" / "bindmounts" / "home.mount").read_text(encoding="utf-8")
+        self.assertIn("What=/var/home\n", mount)
+        self.assertIn("Where=/home\n", mount)
+
+        script = (ROOT / "ohio" / "src" / "configure-live.sh").read_text(encoding="utf-8")
+
+        def section(start: str, end: str) -> str:
+            return start + script.split(start, 1)[1].split(end, 1)[0]
+
+        body = section("LIVE_USER=liveuser", "# Access to DRM devices") + section(
+            "# GNOME Initial Setup's per-user", "# \u2500\u2500 No lock screen"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "home").mkdir()
+            (root / "var" / "home").mkdir(parents=True)
+            body = re.sub(r"(?<![\w}])/(var/home|home)\b", lambda m: f"{root}/{m[1]}", body)
+            subprocess.run(
+                ["bash", "-c", f"ROOT={shlex.quote(tmp)}\n{ACCOUNT_STUBS}\n{body}"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            # The booted system: /var/home is bound over /home.
+            passwd_home = Path((root / "passwd-home").read_text(encoding="utf-8").strip())
+            relative = passwd_home.relative_to(root)
+            if relative.parts[0] == "home":
+                relative = Path("var") / relative
+            config = root / relative / ".config"
+            for stamp in (
+                "gnome-initial-setup-done",
+                "gnome-initial-setup-ai-assistant-done",
+                "gnome-initial-setup-online-accounts-done",
+            ):
+                self.assertTrue((config / stamp).is_file(), f"{stamp} is hidden at boot")
+            for unit in ("oo7-daemon.service", "oo7-portal.service"):
+                mask = config / "systemd" / "user" / unit
+                self.assertTrue(mask.is_symlink(), f"{unit} is not masked at boot")
+                self.assertEqual(os.readlink(mask), "/dev/null")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ disagrees with this page.
 | `vulnerability-scan.yml` | Weekly, manual | Trivy over `ghcr.io/tuna-os/ohio:testing` and `ghcr.io/tuna-os/ohio-nvidia:testing`, uploaded to code scanning |
 | `build-ohio.yml` | Daily, manual | The multi-runner build on tuna-os/bst-ci; publishes and signs `ghcr.io/tuna-os/ohio` and `ghcr.io/tuna-os/ohio-nvidia` in lockstep |
 | `build-iso.yml` | After each build, PRs, manual, called by promotion | The live ISO and its boot gate |
-| `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system; the plain install uses the recipe the installer GUI builds. `test-plain-install.yml` also has a dispatch-only, advisory GUI install proof (`gui_install_proof`) that drives the installer over AT-SPI |
+| `test-plain-install.yml`, `test-luks-install.yml` | PRs, weekly, called by promotion | Install from the ISO with fisherman and boot the installed system; the plain install uses the recipe the installer GUI builds. `test-plain-install.yml` also has a GUI install proof (`gui_install_proof`) that drives the installer over AT-SPI; it runs on dispatch and in promotion's plain gate. The GUI proof reports in the job summary whether Return works on the untouched welcome screen |
 | `promote-stable.yml`, `rollback-stable.yml` | Manual (promotion also through `auto-promote-stable.yml`) | Move `:stable` in lockstep on `ohio` and `ohio-nvidia` by digest after both ISO and install gates |
 | `merge-dakota.yml` | Daily, manual | One pull request that merges Dakota's newest green `testing` build ([rules](../scripts/merge_dakota.py)). Merge it with a merge commit, never a squash. It leaves Ohio's workflows and signing files alone, and fails with a list of files when a conflict needs a person |
 | `track-bst-sources.yml`, `track-tuna-desktop.yml`, `follow-dakota.yml` | Daily | Pull requests that update `.bst` sources, Tuna Desktop and the Dakota junctions |
@@ -42,6 +42,21 @@ Ohio keeps Dakota's `build.yml`, `prow.yml`, `pr-autoupdate.yml`,
 `pr-cleanup.yml` and `renovate-automerge.yml` in the tree, disabled in the
 repository settings. They need projectbluefin's runners, apps and images. Do
 not enable them.
+
+## Show Apps evidence
+
+To see how the dock's Show Apps icon draws
+([tuna-desktop#3727](https://github.com/tuna-os/tuna-desktop/issues/3727)),
+dispatch `test-plain-install.yml`; set `payload_ref` to
+`ghcr.io/tuna-os/ohio@sha256:...` to photograph an older image. The
+`plain-e2e-desktop-stable` artifact (`-nvidia` appended for that variant) holds
+`show-apps-rest.png`, `show-apps-hover.png`, `show-apps-evidence.log`,
+`desktop-wallpaper.png`, `desktop-fastfetch.png`, `branding-proof.log` and,
+after a failed terminal proof, `desktop-session-state.log`. The CI VM has
+`virtio-vga` without virgl: the compositor's OpenGL is llvmpipe and
+`runa-tuna` maps only lavapipe for Vulkan. A correct icon there says nothing
+about faults in hardware GPU drivers (radv, anv, NVK, NVIDIA) or on real
+displays.
 
 ## Stable release
 
@@ -81,7 +96,9 @@ the automation only picks a candidate and leaves all checking to the unchanged
 signatures (`files/tuna/signing/tuna-os.pub`) that installed systems require for
 both `ohio` and `ohio-nvidia`, refuses to move `:stable` backwards on either,
 and runs the full gates on both exact digests: live ISO build and boot, plain
-install, LUKS install. Only when all six gates pass does skopeo copy each
+install, LUKS install. The `ohio` plain install gate also runs the GUI install
+proof (`gui_install_proof`), one install driven through the installer as a
+person does it, and fails if it does. Only when all six gates pass does skopeo copy each
 digest to `:stable` and `:stable-YYYYMMDD`, followed by both stable ISO builds
 (kept as Actions artifacts; nothing goes to R2). A failed gate moves nothing. Each gate
 checks out the candidate's commit, so its scripts and ISO recipes match the

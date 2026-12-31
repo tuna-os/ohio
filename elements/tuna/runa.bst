@@ -2,12 +2,9 @@
 # drawn by Rune instead of GTK. Its session file is the default one, "Tuna
 # Desktop" (wayland-sessions/tuna.desktop, so accounts and GDM's
 # FallbackSession that name `tuna` land on Runa), and it brings Tuna Settings.
-# The GTK shell stays selectable as "Tuna Desktop (GTK fallback)", installed by
-# tuna/tuna-desktop.bst. Compositor, session and services are that element's
-# too.
-#
-# Without a working Vulkan driver, or after three failed starts, runa-tuna
-# starts tuna-shell-gtk in its place.
+# Compositor, session and services are tuna/tuna-desktop.bst's. It is the only
+# shell: the image ships no GTK shell, so a machine where Runa cannot draw has
+# no Tuna session to fall back to (`bootc rollback` returns to the last image).
 #
 # Moved only by tracking tuna/tuna-desktop.bst (scripts/update_sources.py): the
 # shell has to speak the protocol of that element's compositor, so the
@@ -22,11 +19,11 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
-  ref: 6c95d1b7bd43b22e3888b0eb014197c488c5c153
+  ref: 46b5f88225ebe366641b0bb88793a5366ed99f72
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   directory: runa/.deps/rune-adwaita
-  ref: 9238e4bee77e56d57ba2fa52eaf2b8c235010a38
+  ref: b81fef8c3520626c77a8040803e30175f326f899
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: runa/.deps/rune
@@ -1233,16 +1230,16 @@ sources:
     sha: ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71
   - kind: registry
     name: zbus
-    version: 6.8.0
-    sha: 9aefdaeb64fd23280fd64bb0a13426ee68489806517c05b2702156b0c7199882
+    version: 6.11.0
+    sha: 8be2b504253f0d71dd7b6ac3c8e192b8074715b8a1ab368be6701223a8f35788
   - kind: registry
     name: zbus_macros
-    version: 6.8.0
-    sha: 1dfa059ddc1df07102fa4990cce0fa04b784ed11da0633e4ef77b0fdf088b9e8
+    version: 6.11.0
+    sha: 18e51f77d7cf7051b9b5857d3e9b96f441b6465aa7b32c50010ee87b67b9b404
   - kind: registry
     name: zbus_utils
-    version: 6.2.0
-    sha: 7b180774785a9d3ae6695dbf0d0baac91eb4facef62f7be0007d3e3965d86fc6
+    version: 6.2.1
+    sha: a7e8e49bed430910cae6500b5908ba2ed2cecdcf7a1a545a28cf0b7b31bc7434
   - kind: registry
     name: zcheapstr
     version: 1.4.0
@@ -1289,16 +1286,16 @@ sources:
     sha: 29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b
   - kind: registry
     name: zocket
-    version: 0.2.1
-    sha: 5c1011bb7a399425406a26c6f596feccb54832e0aa26faec7281561a5c514cc1
+    version: 0.3.0
+    sha: be8eafa6d56f6eb4297814ce6df32f8a08a4f48a045e6afcc64704ef7c5cb291
   - kind: registry
     name: zoter
-    version: 0.3.0
-    sha: f443372a23cd604c033c0ada0ac496fab76f72d77bc994ab6a25b71a293bb71b
+    version: 0.3.1
+    sha: b726c9307cab4f40398255f35c4fcab7388ab2a842a1833cef0c33d25c7e35b8
   - kind: registry
     name: zruntime
-    version: 0.2.5
-    sha: 48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23
+    version: 0.3.1
+    sha: e2cd8a3fd6e3ebdf7f59450972a15f22d86fb97c6e6b07b574f9c7391ec20e4f
   - kind: registry
     name: zune-core
     version: 0.5.6
@@ -1349,3 +1346,9 @@ config:
     echo 'OnlyShowIn=Runa;' >> "%{install-root}%{datadir}/applications/org.tunaos.Settings.desktop"
     install -Dm0644 LICENSE "%{install-root}%{datadir}/licenses/runa-tuna/LICENSE"
     install -Dm0644 $settings/NOTICE.md "%{install-root}%{datadir}/licenses/runa-tuna/NOTICE.tuna-settings.md"
+    # What polkit asks before the Disk Encryption page changes anything. The
+    # condition goes once every pinned rune-adwaita has the file.
+    policy=$settings/data/org.tunaos.settings.disk.policy
+    if [ -f "$policy" ]; then
+      install -Dm0644 "$policy" "%{install-root}%{datadir}/polkit-1/actions/org.tunaos.settings.disk.policy"
+    fi

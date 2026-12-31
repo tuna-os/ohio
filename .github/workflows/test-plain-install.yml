@@ -30,6 +30,8 @@ on:
       - 'scripts/desktop-fastfetch-proof.sh'
       - 'scripts/valent-proof.sh'
       - 'scripts/fastfetch-ocr-match.sh'
+      - 'scripts/check_show_apps_icon.py'
+      - 'scripts/show-apps-evidence.sh'
       - 'scripts/vte_term.py'
       - 'scripts/spiel-proof.py'
       - 'scripts/orca-spiel-proof.py'
@@ -58,6 +60,10 @@ on:
         description: 'Candidate OCI ref, pinned by digest'
         type: string
         default: ''
+      gui_install_proof:
+        description: 'Also run the GUI install proof (promotion requires it)'
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       payload_ref:
@@ -69,7 +75,7 @@ on:
         type: boolean
         default: false
       gui_install_proof:
-        description: 'Also run the advisory GUI install proof (drives the installer over AT-SPI)'
+        description: 'Also run the GUI install proof (drives the installer over AT-SPI)'
         type: boolean
         default: false
       tuna_setup_proof:
@@ -318,7 +324,8 @@ jobs:
           echo "final_url=https://raw.githubusercontent.com/${REPO}/ci-screenshots/${PATH_IN_REPO}" >> "$GITHUB_OUTPUT"
 
       - name: Upload desktop and branding proof
-        # The bare desktop with its wallpaper, Blueshell running fastfetch,
+        # The bare desktop with its wallpaper, Show Apps at rest and hovered and
+        # what drew it (scripts/show-apps-evidence.sh), Blueshell running fastfetch,
         # the branding proof's log (scripts/branding-proof.sh) and, after a
         # failed terminal proof, the session's state.
         if: always()
@@ -330,6 +337,9 @@ jobs:
             output/desktop-fastfetch.png
             output/branding-proof.log
             output/desktop-session-state.log
+            output/show-apps-rest.png
+            output/show-apps-hover.png
+            output/show-apps-evidence.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -649,17 +659,21 @@ jobs:
           retention-days: 14
 
   gui-install-proof:
-    # Dispatch-only and outside promote-stable.yml until it passes once (a
-    # workflow_call never runs it), while reporting real pass/fail conclusions
-    # when dispatched.
-    if: github.event_name == 'workflow_dispatch' && inputs.gui_install_proof
+    # Runs on a dispatch with the input and when a caller passes it.
+    # promote-stable.yml does on its plain gate, so a failure blocks :stable.
+    if: inputs.gui_install_proof
     name: GUI install proof
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Empty outside a promotion: the event's default commit.
+          ref: ${{ inputs.candidate_sha }}
 
       - name: Select candidate payload
         if: inputs.payload_ref != ''
@@ -709,9 +723,23 @@ jobs:
           GUI_INSTALL=1 GUI_INSTALLER_LOG=output/gui-installer-debug.log \
             just output_dir=output plain-test-qemu "$TARGET" stable
 
+      # Report only: this job gates stable promotion. The guest driver appends
+      # the line to the AT-SPI log; installer-debug.log never gets its stdout.
+      - name: Report unclicked Return on the welcome screen
+        if: always()
+        run: |
+          line=$(grep -aF 'welcome unclicked Return:' output/gui-installer-atspi.log 2>/dev/null | tail -n 1 || true)
+          [ -n "$line" ] || line='welcome unclicked Return: no result was recorded'
+          printf '### Welcome screen\n\n    %s\n' "$line" >> "$GITHUB_STEP_SUMMARY" || true
+          printf '::notice::%s\n' "${line//%/%25}" || true
+
+      # Root QEMU, daemonized (umask 027), writes the serial logs and the
+      # stall screendump; the upload fails on files it cannot read.
       - name: Make logs readable
         if: always()
-        run: sudo chmod a+r /tmp/ohio-qemu-plain-*.log 2>/dev/null || true
+        run: |
+          sudo chmod a+r /tmp/ohio-qemu-plain-*.log 2>/dev/null || true
+          sudo chmod a+r output/gui-installer-screen.png 2>/dev/null || true
 
       - name: Upload GUI install logs
         if: always()
@@ -721,6 +749,7 @@ jobs:
           path: |
             output/gui-installer-debug.log
             output/gui-installer-atspi.log
+            output/gui-installer-screen.png
             /tmp/ohio-qemu-plain-live-serial.log
             /tmp/ohio-qemu-plain-installed-serial.log
           if-no-files-found: ignore

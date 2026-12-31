@@ -12,8 +12,9 @@ ExecStart=/bin/bash -c '\
       flatpak uninstall --system --noninteractive "$app" && removed=1; \
     fi; \
   done; \
-  flatpak uninstall --system --noninteractive --unused 2>/dev/null || true; \
-  mkdir -p /var/lib/ublue-os && touch /var/lib/ublue-os/.installer-removed'
+  mkdir -p /var/lib/ublue-os; \
+  [ "$removed" = 0 ] || touch /var/lib/ublue-os/.unused-runtimes-pending; \
+  touch /var/lib/ublue-os/.installer-removed'
 RemainAfterExit=yes
 
 [Install]

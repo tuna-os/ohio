@@ -7,6 +7,7 @@ modes that drive a VM are replaced by mocks.
 import contextlib
 import importlib.util
 import io
+import itertools
 import os
 import pathlib
 import tempfile
@@ -135,6 +136,7 @@ class CheckSerial(TempFiles):
                         contextlib.redirect_stdout(io.StringIO()):
                     luks.run_wait_boot(self.missing, self.missing, self.write("serial.log", marker))
                 wait_live.assert_called_once()
+        self.assertEqual(self.check(EMERGENCY + "OHIO_INITIAL_SETUP_OK\n"), "emergency")
 
     def test_invalid_utf8(self):
         self.assertEqual(self.check(b"\xff\xfe garbage\n" + GDM.encode()), "gdm")
@@ -320,6 +322,106 @@ class PromptWait(TempFiles):
         self.assertEqual((code, events), (2, []))
 
 
+class AnimatedSplash(TempFiles):
+    """Ohio's own theme never stops moving, so no two frames are identical."""
+
+    def run_qemu(self, box):
+        """Animated frames with the name, and the passphrase box if `box`."""
+        entry_w, entry_h = 20, 8
+        entry = self.write("entry.ppm", ppm(entry_w, entry_h, b"\xf4" * (entry_w * entry_h * 3)))
+        mark = self.write("mark.ppm", ppm(MARK_W, MARK_H, mark_pixels()))
+        # ohio.script: the lock and the box are one row, centred on the screen.
+        left = (SCREEN_W - luks.LOCK_WIDTH - entry_w) // 2 + luks.LOCK_WIDTH
+        top = (SCREEN_H - entry_h) // 2
+        serial = self.write("serial.log", "no cryptsetup status line\n")
+        frames, sent, clock = itertools.count(), [], [0.0]
+
+        def screendump(sock, path):
+            screen = screen_pixels(MARK_X, MARK_Y)
+            screen[next(frames) % 300] = 255  # a firefly
+            if box:
+                for y in range(top, top + entry_h):
+                    i = (y * SCREEN_W + left) * 3
+                    screen[i:i + entry_w * 3] = b"\xf4" * (entry_w * 3)
+            pathlib.Path(path).write_bytes(ppm(SCREEN_W, SCREEN_H, screen))
+            return 19.5, str(bytes(screen).__hash__())
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        env = {"OHIO_PLYMOUTH_WATERMARK": mark, "OHIO_PLYMOUTH_ENTRY": entry}
+        code = 0
+        with mock.patch.dict(luks.os.environ, env, clear=True), \
+                mock.patch.object(luks.time, "time", lambda: clock[0]), \
+                mock.patch.object(luks.time, "sleep", sleep), \
+                mock.patch.object(luks, "qemu_screendump", screendump), \
+                mock.patch.object(luks, "qemu_send_passphrase",
+                                  side_effect=lambda *a: sent.append(clock[0])), \
+                mock.patch.object(luks, "run_wait_boot"), \
+                mock.patch("shutil.copy2"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                luks.run_qemu(self.missing, "secret", serial)
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, len(sent)
+
+    def test_the_passphrase_box_is_the_prompt(self):
+        self.assertEqual(self.run_qemu(box=True), (0, 1))
+
+    def test_the_splash_without_the_box_is_not_a_prompt(self):
+        self.assertEqual(self.run_qemu(box=False), (1, 0))
+
+    def test_the_recipe_passes_the_box(self):
+        recipe = (SCRIPT.parents[2] / "iso.justfile").read_text(encoding="utf-8")
+        self.assertIn("files/plymouth/ohio/entry.png", recipe)
+        self.assertIn('OHIO_PLYMOUTH_ENTRY="$ENTRY"', recipe)
+
+
+class InitialSetupBootWait(TempFiles):
+    """GNOME Initial Setup's welcome page redraws every 5 s (#489)."""
+
+    def wait(self, serial, frame):
+        """run_wait_boot on a fake clock; frame(seconds) is (brightness, hash)."""
+        log = self.write("serial.log", serial.encode())
+        now = [0.0]
+
+        def screendump(sock, path):
+            now[0] += 0.5
+            return frame(now[0])
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with mock.patch.object(luks, "qemu_screendump", screendump), \
+                mock.patch.object(luks.time, "time", lambda: now[0]), \
+                mock.patch.object(luks.time, "sleep", sleep), \
+                mock.patch("shutil.copy2"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            luks.run_wait_boot("monitor.sock", "shot.ppm", log)
+        return now[0]
+
+    @staticmethod
+    def welcome(seconds):
+        return 200.0, f"language-{int(seconds // 5)}"
+
+    def test_a_cycling_welcome_page_is_a_booted_system(self):
+        self.assertLess(self.wait("OHIO_INITIAL_SETUP_OK\n", self.welcome), 30)
+
+    def test_initial_setup_still_has_to_stay_bright(self):
+        def flashing(seconds):
+            return (200.0, "frame") if seconds % 8 < 4 else (0.13, "off")
+
+        with self.assertRaises(SystemExit):
+            self.wait("OHIO_INITIAL_SETUP_OK\n", flashing)
+
+    def test_other_boots_still_need_identical_frames(self):
+        with self.assertRaises(SystemExit):
+            self.wait("Started gdm.service\n", self.welcome)
+
+
 class Main(unittest.TestCase):
     # mode: (function it calls, number of arguments)
     MODES = {
@@ -369,6 +471,59 @@ class Main(unittest.TestCase):
         self.assertIn("Unknown mode: 'bogus'", err)
         for mode in self.MODES:
             self.assertIn(repr(mode), err)
+
+
+class WaitLive(TempFiles):
+    SNAP = pathlib.Path("/tmp/luks-live-boot-snap.ppm")
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(lambda: self.SNAP.unlink(missing_ok=True))
+
+    def _run(self, frames):
+        out_ppm = self.tmp / "out.ppm"
+        it = iter(frames)
+
+        def fake_screendump(_sock, path):
+            data, brightness, md5 = next(it)
+            if data is not None:
+                pathlib.Path(path).write_bytes(data)
+            return brightness, md5
+
+        times = itertools.chain([0.0] + [float(i + 1) for i in range(len(frames))],
+                                itertools.repeat(301.0))
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with (mock.patch.object(luks, "qemu_screendump", side_effect=fake_screendump),
+              mock.patch.object(luks.time, "time", side_effect=times),
+              mock.patch.object(luks.time, "sleep"),
+              contextlib.redirect_stdout(out),
+              contextlib.redirect_stderr(err)):
+            try:
+                luks.run_wait_live("/tmp/nonexistent.sock", str(out_ppm))
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, out_ppm, err.getvalue()
+
+    def test_dark_frame_preserved_on_timeout(self):
+        dark = ppm(2, 2, bytes(12))
+        code, out_ppm, err = self._run([(dark, 0.13, "a1b2c3d4"), (dark, 0.13, "a1b2c3d4")])
+        self.assertEqual(code, 1)
+        self.assertTrue(out_ppm.is_file(), "dark frame should be preserved on timeout")
+        self.assertEqual(out_ppm.read_bytes(), dark)
+        self.assertIn("never reached brightness threshold", err)
+
+    def test_bright_stable_frame_succeeds(self):
+        bright = ppm(2, 2, b"\x80" * 12)
+        frames = [(bright, 10.0, "cafebabe")] * 4
+        code, out_ppm, _ = self._run(frames)
+        self.assertEqual(code, 0)
+        self.assertEqual(out_ppm.read_bytes(), bright)
+
+    def test_failed_screendump_leaves_no_screenshot(self):
+        code, out_ppm, _ = self._run([(None, -1, ""), (None, -1, "")])
+        self.assertEqual(code, 1)
+        self.assertFalse(out_ppm.exists())
 
 
 if __name__ == "__main__":
