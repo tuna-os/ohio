@@ -138,5 +138,27 @@ class UnreachableTests(unittest.TestCase):
         self.assert_unreachable('case "$*" in *" true") exit 0;; esac\nexit 255\n')
 
 
+class DefaultSessionTest(unittest.TestCase):
+    """A pull request installs :testing, which ships no tuna-gtk.desktop (#525)."""
+
+    def test_runa_session_without_the_gtk_fallback_reads_runa(self):
+        text = PROOF.read_text()
+        section = text[text.index('echo "Default session"'):text.index('echo "GeoClue"')]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "tuna.desktop").write_text(
+                "Exec=env TUNA_SHELL_BIN=runa-tuna tuna-session\n")
+            result = subprocess.run(
+                ["bash", "-c",
+                 'ok() { echo "ok: $*"; }\nfail() { echo "FAIL: $*"; }\n'
+                 'pgrep() { :; }\njournal() { :; }\n'
+                 + section.replace("/usr/share/wayland-sessions", tmp)
+                 + 'echo "shell=$shell"\n'],
+                env={**os.environ, "OHIO_SYSTEM_PROOF": "optional"},
+                capture_output=True, text=True, check=True, timeout=30,
+            )
+        self.assertNotIn("FAIL:", result.stdout)
+        self.assertIn("shell=runa-tuna", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

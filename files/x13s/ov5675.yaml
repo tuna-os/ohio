@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: CC0-1.0
+# Soft ISP tuning for the ThinkPad X13s front camera (ov5675), libcamera 0.8.
+# Colour matrix: full-strength solution from tihonove/x13s-camera-tuning
+# (ColorChecker chart, linear light, gamma 2.2). On a fixed-position test with a
+# Fisher-Price "Whose Hat Is That?" cover, against its published cover image:
+#   no matrix 38.5 dE, half strength + warmth 33.8, this matrix 29.2
+# (see README.md in tuna-os/x13s-camera). Exposure and contrast keys are left at
+# the defaults: libcamera 0.8 ignores Adjust keys, and a higher AGC target clips
+# the highlights.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 6500
+          ccm: [1.5796, -0.2433, -0.3363,
+                -0.1089, 1.2359, -0.1269,
+                -0.0867, -0.6429, 1.7296]
+  - Adjust:
+  - Agc:
+...

@@ -1,0 +1,2 @@
+# The person at the screen may use the heap, as with the camera itself.
+SUBSYSTEM=="dma_heap", KERNEL=="system", TAG+="uaccess"

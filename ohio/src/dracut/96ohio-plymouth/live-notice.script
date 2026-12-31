@@ -1,0 +1,26 @@
+
+# ---------------------------- Live boot notice -------------------------------
+# Appended to the theme in the live initramfs only (96ohio-plymouth): an
+# installed system never shows it. Reading the system from a USB drive is slow,
+# and a splash that says nothing about it looks like a hang.
+
+live_notice.image = Image("live-notice.png");
+live_notice.sprite = Sprite(live_notice.image);
+
+fun place_live_notice()
+  {
+    image = global.live_notice.image;
+    if (image.GetWidth() > global.width * 0.94)
+      image = image.Scale(global.width * 0.94, image.GetHeight() * global.width * 0.94 / image.GetWidth());
+    global.live_notice.sprite.SetImage(image);
+    center(global.live_notice.sprite, image, global.height * 0.68, 60);
+  }
+
+fun on_live_hotplug()
+  {
+    on_hotplug();
+    place_live_notice();
+  }
+
+place_live_notice();
+Plymouth.SetDisplayHotplugFunction(on_live_hotplug);

@@ -98,11 +98,21 @@ EOF
 #   console=ttyAMA0,115200n8    serial output on arm64 (PL011/QEMU virt) — validation target; listed
 #                                last so it wins /dev/console on hardware where both UARTs exist
 #   Both consoles listed: Linux silently ignores the one that doesn't exist on the running arch.
+# ThinkPad X13s: the arguments it needs to boot, and no audio DSP driver in the
+# live session, because loading it resets USB under the running system.
+# systemd.tpm2_wait=0: Linux sees no TPM on the X13s, so do not hold the boot
+# for one (dev-tpm0, dev-tpmrm0). A TPM that does appear still works.
+# systemd.mask: that unit waits for a partition labelled "persist", which the
+# X13s does not have. scripts/x13s-image.sh sets both on the installed system.
+ARCH_KARGS=""
+if [[ "${BOOT_EFI_DEST}" == *AA64* ]]; then
+    ARCH_KARGS=" arm64.nopauth clk_ignore_unused pd_ignore_unused modprobe.blacklist=qcom_q6v5_pas rd.driver.blacklist=qcom_q6v5_pas systemd.tpm2_wait=0 systemd.mask=tqftpserv-populate-readwrite.service"
+fi
 cat > "${ESP_STAGING}/loader/entries/ohio-live.conf" << EOF
 title   ${SIBLING_NAME} (live)
 linux   /images/pxeboot/vmlinuz
 initrd  /images/pxeboot/initrd.img
-options root=live:CDLABEL=${LABEL} rd.live.image rd.live.overlay.overlayfs=1 enforcing=0 splash console=ttyS0,115200n8 console=ttyAMA0,115200n8
+options root=live:CDLABEL=${LABEL} rd.live.image rd.live.overlay.overlayfs=1 enforcing=0 splash console=ttyS0,115200n8 console=ttyAMA0,115200n8${ARCH_KARGS}
 EOF
 # ── Create the FAT ESP image ──────────────────────────────────────────────────
 # Size = kernel + initramfs + EFI binary + loader files + 32 MiB headroom
@@ -150,6 +160,16 @@ echo ">>> Assembling ISO..."
 # an alternate section without a primary entry, confusing some UEFI firmware).
 # platform_id=0xef must be set before efi_path= so xorriso records the correct
 # platform in the El Torito validation entry (0xef = EFI, not 0x00 = BIOS).
+# A USB stick on an arm64 laptop needs a partition table: add the ESP as a GPT
+# partition and point El Torito at it. x86_64 media stays as it was.
+EFI_BOOT_PATH="EFI/efi.img"
+HYBRID=()
+if [[ "${BOOT_EFI_DEST}" == *AA64* ]]; then
+    HYBRID=(-boot_image any partition_offset=16
+        -append_partition 2 0xef "${ESP_IMG}"
+        -boot_image any appended_part_as=gpt)
+    EFI_BOOT_PATH="--interval:appended_partition_2:all::"
+fi
 rm -f "${OUTPUT_ISO}"
 touch "${OUTPUT_ISO}"
 xorriso \
@@ -159,7 +179,8 @@ xorriso \
     -joliet on \
     -map "${ISO_ROOT}" / \
     -boot_image any platform_id=0xef \
-    -boot_image any efi_path=EFI/efi.img \
+    "${HYBRID[@]}" \
+    -boot_image any efi_path="${EFI_BOOT_PATH}" \
     -commit
 implantisomd5 "${OUTPUT_ISO}" 2>/dev/null || true
 echo ">>> Done: ${OUTPUT_ISO} ($(du -sh "${OUTPUT_ISO}" | cut -f1))"

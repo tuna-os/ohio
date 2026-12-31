@@ -1,0 +1,54 @@
+name: ThinkPad X13s image (check only)
+
+# Makes the X13s image from the published arm64 one and checks what is in it,
+# as aurora-image.yml does for Apple Silicon. It publishes nothing: no registry
+# login, no artifact, and a token that can only read. A pass is not evidence
+# about the laptop.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/x13s-image.yml"
+      - "files/x13s/**"
+      - "scripts/check-aurora-image.py"
+      - "scripts/check-x13s-image.py"
+      - "scripts/initramfs-list.py"
+      - "scripts/x13s-check.sh"
+      - "scripts/x13s-image.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Make and check the image
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 90
+    env:
+      BASE: ghcr.io/${{ github.repository_owner }}/ohio:aarch64-experimental
+      IMAGE: localhost/ohio-x13s:check
+    steps:
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          swap-storage: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y podman kmod cpio zstd systemd-ukify systemd-boot-efi python3-pefile
+
+      - name: Make the image
+        run: sudo ./scripts/x13s-image.sh "$BASE" "$IMAGE"
+
+      - name: Check the image
+        run: sudo ./scripts/x13s-check.sh "$IMAGE"

@@ -151,7 +151,7 @@ validate:
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_merge_dakota scripts.test_update_sources scripts.test_sbom_diff
     python3 -m unittest scripts.test_desktop_defaults scripts.test_desktop_entries scripts.test_goa_override scripts.test_eds_override scripts.test_gtk_override scripts.test_gvfs_google_drive scripts.test_gcc_override scripts.test_branding scripts.test_bst_wrapper scripts.test_tuna_extensions scripts.test_tuna_desktop_patches scripts.test_runa_pin scripts.test_incus_packaging scripts.test_tuna_setup scripts.test_tuna_setup_proof_prepare scripts.test_initial_setup_walk scripts.test_initial_setup_offline scripts.test_initial_setup_summary
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
-    python3 -m unittest scripts.test_tuna_live_iso scripts.test_gui_install scripts.test_initramfs_list scripts.test_gdm_custom_migrate
+    python3 -m unittest scripts.test_tuna_live_iso scripts.test_x13s_installer scripts.test_gui_install scripts.test_initramfs_list scripts.test_gdm_custom_migrate
     python3 -m unittest scripts.test_luks_unlock
     python3 -m unittest scripts.test_blueshell_sources
     python3 -m unittest scripts.test_oci_labels
@@ -177,6 +177,7 @@ validate:
     python3 -m unittest scripts.test_validate_coverage
     python3 -m unittest scripts.test_aurora
     python3 -m unittest scripts.test_check_aurora_image
+    python3 -m unittest scripts.test_check_x13s_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
     python3 -m unittest scripts.test_launcher_icons
     python3 -m unittest scripts.test_boot_tmpfiles
