@@ -121,6 +121,11 @@ iso-sd-boot target:
         # original layer stack bypasses that required preparation.
         # Never also embed a VFS graphroot: media-input names this OCI layout.
         bash scripts/embed-oci-payload.sh 'containers-storage:${PAYLOAD_PREPARED}' ${UPDATE_REF_Q} \"\${SQUASHFS_ROOT}\"
+        # The live hostname goes into the tree itself. The container build leaves
+        # /etc/hostname empty, and with no static name a DHCP or reverse-DNS
+        # name replaces the default one (#495).
+        . files/branding/generated/branding.env
+        printf '%s\\n' \"\${SIBLING_LIVE_HOSTNAME:?}\" > \"\${SQUASHFS_ROOT}/etc/hostname\"
         mkdir -p \"\${SQUASHFS_ROOT}/proc\" \"\${SQUASHFS_ROOT}/sys\" \"\${SQUASHFS_ROOT}/dev\"
 
         SFS_LEVEL=3; SFS_BLOCK=131072
