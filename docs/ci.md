@@ -121,6 +121,25 @@ rollback pauses automatic promotion until the next manual promotion.
 `python3 -m unittest scripts.test_auto_promote` covers the decision rules
 offline and runs in `just validate`.
 
+## Changelogs
+
+`changelog.yml` gives each image on `:testing` and `:stable` a GitHub release:
+`testing-YYYYMMDD-<commit>` (a pre-release) and `stable-YYYYMMDD` (the latest
+release). It compares with the channel's previous release, so a stable release
+covers everything since the last stable one.
+
+`scripts/release_notes.py` takes the notes that the range added to
+`changelog.d/`, Ohio's `feat`, `fix` and `perf` commits that added none, and
+Tuna Desktop's between the two commits pinned in
+`elements/tuna/tuna-desktop.bst`. Add a `changelog.d/<kind>-<name>.md` note
+(`added`, `changed`, `fixed`, `removed` or `security`) for a change that a
+person using Ohio should read about.
+
+It runs after each build and promotion and hourly, publishes only a signed
+image whose commit has no release yet, and changes nothing in the registry.
+To preview, run it by hand (`dry_run` defaults to true) or locally:
+`python3 scripts/release_notes.py --desktop <tuna-desktop clone> render <old> <new>`.
+
 ## Operating rules
 
 - Read the workflow at the commit that produced a failure.
