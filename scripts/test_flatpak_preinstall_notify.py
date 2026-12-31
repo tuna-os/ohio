@@ -486,12 +486,18 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
             for n, pct in zip(notices[:4], ("0", "33", "67", "100")):
                 self.assertIn(f"<int32 {pct}>", n["hints"])
                 self.assertIn('"value"', n["hints"])
-                self.assertIn('"transient": <true>', n["hints"])
+                self.assertIn('"transient": <false>', n["hints"])
                 self.assertIn(f"{pct}%", n["body"])
+
+            # First progress notice is normal urgency; count updates are low so
+            # they do not keep popping banners.
+            self.assertNotIn('"urgency"', notices[0]["hints"])
+            for n in notices[1:4]:
+                self.assertIn('"urgency": <byte 0>', n["hints"])
 
             done = notices[-1]
             self.assertEqual(done["summary"], "Your Apps Are Ready")
-            self.assertNotIn("<true>", done["hints"])
+            self.assertEqual(done["hints"], '{"transient": <false>}')
 
             self.assertTrue(state_file.is_file())
             self.assertEqual(stat.S_IMODE(state_file.stat().st_mode), 0o600)
@@ -551,6 +557,9 @@ class FlatpakPreinstallNotifyTests(unittest.TestCase):
                 self.assertEqual(n["replaces_id"], "42")
             self.assertIn("0%", notices[1]["body"])
             self.assertIn("67%", notices[2]["body"])
+            self.assertEqual(notices[0]["hints"], '{"transient": <false>}')
+            self.assertNotIn('"urgency"', notices[1]["hints"])
+            self.assertIn('"urgency": <byte 0>', notices[2]["hints"])
             self.assertEqual(notices[3]["summary"], "Your Apps Are Ready")
             self.assertTrue(state_file.is_file())
             self.assertEqual(stat.S_IMODE(state_file.stat().st_mode), 0o600)

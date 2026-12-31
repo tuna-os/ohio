@@ -74,6 +74,24 @@ The live session:
   the payload is mounted. It is not proof of a rendered desktop:
   `ohio/src/luks-unlock.py wait-live` waits for a bright, stable frame.
 
+## Decision: which apps the ISO carries
+
+The ISO carries only what the live session needs, plus Bazaar
+(`ohio/src/flatpaks`, and the installer). The other default apps download on
+first boot (`flatpak-preinstall.service`), so an offline install has only
+Firefox and Bazaar. We do not grow the current ISO with more apps: it already
+holds the OS twice, as the live system and as the offline payload.
+
+Offline default apps are to come from moving Ohio to a `fishermand` medium
+(tuna-os/tunaOS#4907), which is the installed system copied to disk and takes
+its Flatpaks with it (tuna-os/ohio#654). Settle these first:
+
+- An arm64 medium, with the X13s device tree and kernel arguments tested.
+- The USB disk dropping out when the live session runs from it
+  (tuna-os/tunaOS#3368); running from memory avoided it.
+- `systemd.tpm2_wait=0` in the installed boot entry for encrypted installs
+  (tuna-os/ohio#629).
+
 ## Publication (`build-iso.yml`)
 
 Nothing is uploaded to R2 or anywhere outside GitHub. Every run keeps the
