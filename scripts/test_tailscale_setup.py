@@ -39,6 +39,7 @@ class SignInLinkTests(unittest.TestCase):
         app.cancelled = mock.Mock(is_set=mock.Mock(return_value=False))
         for name in ("link", "address", "copy", "message", "spinner", "button"):
             setattr(app, name, mock.Mock(name=name))
+        app.link.get_uri.return_value = URI
         app.show_login(URI)
         return module, app
 
@@ -51,11 +52,21 @@ class SignInLinkTests(unittest.TestCase):
         app.copy.set_visible.assert_called_with(True)
         self.assertIn("No web browser", app.message.set_label.call_args.args[0])
 
-    def test_with_a_browser_the_link_is_opened(self):
+    def test_with_a_browser_the_link_is_opened_and_stays_copyable(self):
         module, app = self.show(object())
         module.Gio.AppInfo.launch_default_for_uri_async.assert_called_once()
         app.link.set_visible.assert_called_with(True)
-        app.address.set_visible.assert_called_with(False)
+        app.address.set_label.assert_called_with(URI)
+        app.address.set_visible.assert_called_with(True)
+        app.copy.set_visible.assert_called_with(True)
+
+    def test_pressing_the_link_starts_the_browser_without_the_portal(self):
+        module, app = self.show(object())
+        launch = module.Gio.AppInfo.launch_default_for_uri_async
+        launch.reset_mock()
+        # True stops LinkButton from also asking the desktop portal.
+        self.assertIs(app.open_link(app.link), True)
+        self.assertEqual(launch.call_args.args[0], URI)
 
 
 if __name__ == "__main__":

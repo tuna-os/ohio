@@ -57,8 +57,9 @@ class Setup(Adw.Application):
         self.link = Gtk.LinkButton(
             uri="https://tailscale.com", label="Open sign-in page", visible=False
         )
+        self.link.connect("activate-link", self.open_link)
         content.append(self.link)
-        # Without a browser the link cannot be opened here, only read or copied.
+        # The address stays readable: opening it can fail even with a browser.
         self.address = Gtk.Label(
             selectable=True, wrap=True, max_width_chars=48, visible=False
         )
@@ -102,27 +103,34 @@ class Setup(Adw.Application):
                 "The sign-in URL is not HTTPS. Ask your tailnet administrator to check the login server."
             )
             return GLib.SOURCE_REMOVE
-        # A new install gets its browser after first start. Opening the link
-        # without one only shows an "Open With" window with no apps in it.
+        self.link.set_uri(uri)
+        self.address.set_label(uri)
+        self.address.set_visible(True)
+        self.copy.set_visible(True)
+        # Opening the link with no browser only shows an "Open With" window
+        # with no apps in it.
         if Gio.AppInfo.get_default_for_uri_scheme("https") is None:
             self.link.set_visible(False)
-            self.address.set_label(uri)
-            self.address.set_visible(True)
-            self.copy.set_visible(True)
             self.update(
-                "No web browser is installed yet. Open this address on your "
-                "phone or another computer to sign in."
+                "No web browser was found. Open this address on your phone or "
+                "another computer to sign in."
             )
             return GLib.SOURCE_REMOVE
-        self.address.set_visible(False)
-        self.copy.set_visible(False)
-        self.link.set_uri(uri)
         self.link.set_visible(True)
         self.update(
-            "Finish signing in in your browser. Your tailnet may also require device approval."
+            "Finish signing in in your browser. You can also open this address "
+            "on another device. Your tailnet may require device approval."
         )
-        Gio.AppInfo.launch_default_for_uri_async(uri, None, None, self.browser_opened)
+        self.open_link(self.link)
         return GLib.SOURCE_REMOVE
+
+    def open_link(self, link):
+        # Start the browser from here. LinkButton's own handler asks the
+        # desktop portal, which can offer no apps although one is installed.
+        Gio.AppInfo.launch_default_for_uri_async(
+            link.get_uri(), None, None, self.browser_opened
+        )
+        return True
 
     def copy_address(self, _button):
         self.window.get_clipboard().set(self.address.get_label())
@@ -131,7 +139,7 @@ class Setup(Adw.Application):
         try:
             Gio.AppInfo.launch_default_for_uri_finish(result)
         except GLib.Error:
-            self.update("Could not open the browser. Use the sign-in link above.")
+            self.update("Could not open the browser. Copy the address below.")
 
     def hide_link(self):
         self.link.set_visible(False)
