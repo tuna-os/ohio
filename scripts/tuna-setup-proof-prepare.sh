@@ -8,7 +8,8 @@
 # gnome-initial-setup. In each deployment's /etc this selects tuna-setup, lifts
 # desktop-proof-prepare.sh's mask on the first-login unit, and installs a oneshot
 # unit that prints OHIO_TUNA_SETUP_OK to /dev/ttyS0 once a tuna-setup process
-# runs, or OHIO_TUNA_SETUP_FAIL with a short process list on timeout.
+# runs, or OHIO_TUNA_SETUP_FAIL with a short process list on timeout. It also
+# lets first-login-proof.sh list the windows when it fails.
 # Only the E2E harness calls this; an installed system never gets it.
 set -euo pipefail
 
@@ -31,6 +32,10 @@ for etc in "${etcs[@]}"; do
         dconf update "$etc/dconf/db"
     fi
     rm -f "$etc/systemd/user/gnome-initial-setup-first-login.service"
+    # The compositor lists its windows only to the desktop portal without this.
+    # GDM starts the session with the user manager's environment.
+    mkdir -p "$etc/environment.d"
+    echo TUNA_INTROSPECT_UNRESTRICTED=1 > "$etc/environment.d/90-ohio-e2e.conf"
     cat > "$etc/ohio-e2e/tuna-setup-proof.sh" <<'PROOF'
 #!/usr/bin/bash
 for _ in $(seq 1 300); do
