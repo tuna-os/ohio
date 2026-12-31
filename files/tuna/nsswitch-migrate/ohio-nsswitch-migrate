@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Give a machine left with systemd's stock nsswitch.conf Ohio's version back.
+
+tmpfiles copies the factory file whenever /etc/nsswitch.conf is absent (switch,
+migration, factory reset), and bootc's /etc merge then keeps that copy as a
+local change. Without Ohio's lines, other machines' .local names and SSSD users
+do not resolve (tuna-os/ohio#594).
+
+Only a file that is byte-identical to a stock systemd file is replaced. An
+edited file and a symlink (for example authselect's) are left alone.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+from pathlib import Path
+import stat
+import sys
+
+# Shared modules: the installed location first, then the source tree (tests).
+for _lib in ("/usr/lib/ohio/python", str(Path(__file__).resolve().parent.parent / "migrate-common")):
+    if _lib not in sys.path:
+        sys.path.append(_lib)
+
+from ohio_etc_migrate import (  # noqa: E402
+    apply_text_plans,
+    is_held_after_rollback,
+    rollback_text_backup,
+    sha256_bytes,
+    sha256_text,
+    write_status,
+)
+
+TOOL = "ohio-nsswitch-migrate"
+NSSWITCH_PATH = "/etc/nsswitch.conf"
+# Written by bluefin/nsswitch-sss.bst. Not the factory file, which may be stock.
+IMAGE_REL = "usr/share/ohio/nsswitch.conf"
+BACKUP_REL = "var/lib/ohio/nsswitch-backups"
+STATUS_REL = "run/ohio-nsswitch-migrate/status.json"
+# systemd's factory nsswitch.conf, recorded by hash. v255 to v261.5 ship the
+# same bytes (scripts/testdata/nsswitch/systemd-factory.conf).
+STOCK_SHA256 = frozenset({"7818d47ec8f9db0d10c4536b5780d4e61fb30cb51fd96dab39a5a941208e41b4"})
+
+
+@dataclass
+class Plan:
+    original_text: str
+    migrated_text: str
+    mode: int
+    service: str = "nsswitch.conf"
+    path: str = NSSWITCH_PATH
+    removed_lines: list = field(default_factory=list)
+    adjusted_lines: list = field(default_factory=list)
+
+    @property
+    def original_sha256(self) -> str:
+        return sha256_text(self.original_text)
+
+    @property
+    def migrated_sha256(self) -> str:
+        return sha256_text(self.migrated_text)
+
+
+def plan_migration(root: Path) -> tuple[Plan | None, str]:
+    """Return (plan, state). A plan of None means nothing is to be written."""
+    target = root / NSSWITCH_PATH.lstrip("/")
+    if target.is_symlink() or not target.is_file():
+        return None, "left alone: nsswitch.conf is missing or a symlink"
+    original = target.read_bytes()
+    if sha256_bytes(original) not in STOCK_SHA256:
+        return None, "current: nsswitch.conf is not systemd's stock file"
+    image = root / IMAGE_REL
+    if not image.is_file():
+        return None, f"manual: /{IMAGE_REL} is missing"
+    mode = stat.S_IMODE(target.stat().st_mode)
+    return Plan(original.decode("utf-8"), image.read_text(encoding="utf-8"), mode), "stale"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=("check", "boot", "apply", "rollback"))
+    parser.add_argument("--root", type=Path, default=Path("/"))
+    parser.add_argument("--backup-id")
+    args = parser.parse_args(argv)
+    root = args.root
+    backups = root / BACKUP_REL
+
+    if args.command == "rollback":
+        result = rollback_text_backup(root, backups, args.backup_id, "nsswitch.conf")
+        print(f"{TOOL}: restored {', '.join(result['restored'])}")
+        return 0
+
+    plan, state = plan_migration(root)
+    if plan and args.command == "boot" and is_held_after_rollback(root, [plan], backups):
+        plan, state = None, "held after rollback"
+    applied = None
+    if plan and args.command in ("boot", "apply"):
+        applied = apply_text_plans(root, [plan], backups)
+        state = "repaired"
+
+    status = root / STATUS_REL
+    status.parent.mkdir(parents=True, exist_ok=True)
+    write_status(status, {"state": state, "backup_id": applied and applied["backup_id"]}, TOOL)
+    print(f"{TOOL}: {state}")
+    return 1 if args.command == "check" and state.startswith(("stale", "manual")) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -28,6 +28,15 @@ class ImageInstallerWorkflowTest(unittest.TestCase):
         )
         self.assertRegex(self.text, r"publish:\n(        .*\n)*?        default: false\n")
 
+    def test_called_workflow_and_scripts_share_a_commit_with_the_fix(self):
+        uses = re.findall(r"image-installer\.yml@([0-9a-f]{40})$", self.text, re.M)
+        refs = re.findall(r"^      tunaos_ref: ([0-9a-f]{40})$", self.text, re.M)
+        self.assertEqual(len(uses), 1)
+        self.assertEqual(uses, refs)
+        # c8eb4217 predates tuna-os/tunaOS#6529: its installer medium does
+        # not ask for a passphrase with Secure Boot off (ohio#590).
+        self.assertNotEqual(uses[0], "c8eb42170503ea21e9f3d93e373df78ec612906f")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,70 @@
+name: Publish image changelogs
+
+# Gives each image on :testing and :stable a GitHub release that lists what
+# changed, in Ohio and in Tuna Desktop (scripts/release_notes.py). A testing
+# release is a pre-release named testing-YYYYMMDD-<commit>; a stable release
+# is named stable-YYYYMMDD like its image tag and is the latest release.
+#
+# It reads what the two tags point to rather than a build's outputs, so it
+# cannot fail or delay a build or a promotion, and a missed run is made up by
+# the next one. A commit that already has a release on the channel is skipped.
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] only a trigger: reads nothing from the triggering run and checks out testing
+    workflows: ["Build Ohio (Multi-Runner)", "Promote testing to stable"]
+    types: [completed]
+    branches: [testing]
+  schedule:
+    - cron: '40 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print the notes and publish nothing'
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ohio-changelog
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish
+    if: github.repository == 'tuna-os/ohio'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release and its tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: testing
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Fetch Tuna Desktop's history
+        run: git clone --quiet --bare --filter=blob:none https://github.com/tuna-os/tuna-desktop "$RUNNER_TEMP/tuna-desktop.git"
+
+      - name: Publish the changelogs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+        run: |
+          set -uo pipefail
+          dry=()
+          if [ "$DRY_RUN" = true ]; then dry=(--dry-run); fi
+          status=0
+          for channel in testing stable; do
+            python3 scripts/release_notes.py --desktop "$RUNNER_TEMP/tuna-desktop.git" \
+              publish "$channel" --verify-key files/tuna/signing/tuna-os.pub "${dry[@]}" || status=1
+          done
+          exit "$status"
