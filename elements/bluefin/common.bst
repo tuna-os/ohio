@@ -50,6 +50,13 @@ sources:
 # Logo menu: Documentation opens tunaos.org/docs, and no Ask Bluefin (#605).
 - kind: patch
   path: patches/common/0015-logo-menu-tunaos-docs.patch
+# zsh: append Homebrew to PATH, behind the system tools, as brew.sh does (#588).
+- kind: patch
+  path: patches/common/0016-zshrc-append-brew-path.patch
+# toggle-tpm2: with Secure Boot off, ask again before enrolling without a PIN
+# (tuna-os/ohio#590).
+- kind: patch
+  path: patches/common/0017-toggle-tpm2-secure-boot-off.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding

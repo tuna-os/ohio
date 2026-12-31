@@ -62,7 +62,10 @@ container target base_image="":
         BASE_IMAGE=$(sudo bash scripts/prepare-payload.sh "$PAYLOAD_PINNED" "{{target}}")
     fi
 
-    sudo podman build --cap-add sys_admin --security-opt label=disable \
+    # net_admin and no AppArmor profile: flatpak's bwrap sandbox for apps with
+    # extra data (install-flatpaks.sh) sets up its own network and mounts.
+    sudo podman build --cap-add sys_admin,net_admin --security-opt label=disable \
+        --security-opt apparmor=unconfined \
         --layers \
         --build-context branding=files/branding/generated \
         --build-arg BASE_IMAGE="$BASE_IMAGE" \

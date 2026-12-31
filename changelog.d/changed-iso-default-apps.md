@@ -1,0 +1,1 @@
+- The live ISO carries every default app, so a system installed without a network has them and the first boot downloads nothing.

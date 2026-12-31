@@ -18,6 +18,8 @@
 #     authenticates (scripts/pam-auth-check.py runs that stack);
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
+#   - fc-match picks the JP, SC, TC or HK Noto CJK family for ja, zh-cn, zh-tw
+#     and zh-hk (#585);
 #   - the default session runs Runa, and the GTK fallback session is installed;
 #   - Tuna's built-in Dash to Dock is on and shows for the fresh account
 #     (files/dconf/09-tuna-dock), as Dakota's extension does;
@@ -223,6 +225,13 @@ else
         printf '%s\n' "$stacks" | sed 's/^/    | /'
     else
         ok "avahi detected no other mDNS stack this boot"
+    fi
+    # The machine's own name resolves even with systemd's stock file
+    # (tuna-os/ohio#594), so check the line itself.
+    if grep -Eq '^hosts:[^#]*[[:space:]]mdns4_minimal[[:space:]][^#]*resolve' /etc/nsswitch.conf; then
+        ok "the hosts line asks mdns4_minimal before resolve"
+    else
+        fail "the hosts line lacks mdns4_minimal before resolve: $(grep '^hosts:' /etc/nsswitch.conf)"
     fi
     resolved=$(timeout 10 resolvectl mdns 2>&1 || true)
     if printf '%s\n' "$resolved" | grep -Eq '^Global: no[[:space:]]*$' &&
@@ -446,6 +455,19 @@ for pair in "sans-serif:Adwaita Sans" "system-ui:Adwaita Sans" "monospace:Adwait
     got=$(fc-match -f '%{family[0]}' "$generic")
     if [ "$got" = "$want" ]; then ok "fc-match $generic = $got"; else fail "fc-match $generic = $got, not $want"; fi
 done
+# CJK fonts (#585): each language gets its own Noto CJK family, not KR.
+if [ "${OHIO_SYSTEM_PROOF:-required}" = optional ] && grep -q 'CJK JA<' /etc/fonts/conf.d/65-noto-cjk.conf; then
+    echo "  skipped: the installed payload predates the Noto CJK family names fix"
+else
+    for pair in ja:JP zh-cn:SC zh-tw:TC zh-hk:HK; do
+        lang=${pair%%:*}; region=${pair#*:}
+        for family in "sans-serif:Sans" "serif:Serif" "monospace:Sans Mono"; do
+            generic=${family%%:*}; want="Noto ${family#*:} CJK $region"
+            got=$(fc-match -f '%{family[0]}' "$generic:lang=$lang")
+            if [ "$got" = "$want" ]; then ok "fc-match $generic:lang=$lang = $got"; else fail "fc-match $generic:lang=$lang = $got, not $want"; fi
+        done
+    done
+fi
 
 echo "Tuna dock"
 # Ohio ships Tuna's built-in Dash to Dock on (files/dconf/09-tuna-dock), as
