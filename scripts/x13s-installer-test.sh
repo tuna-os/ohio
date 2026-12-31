@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Boot the X13s installer ISO as a USB stick in an arm64 VM, check that the live
 # session logs in without Initial Setup or a keyring daemon (#578), install it
-# to a blank disk with the fisherman on the ISO, then boot that disk. The ISO is
-# not changed: the test's steps reach the guest as systemd credentials in SMBIOS.
+# to a blank encrypted disk with the fisherman on the ISO, then boot that disk.
+# The ISO is not changed: the test's steps and the disk's passphrase reach the
+# guest as systemd credentials in SMBIOS.
 # A VM is not an X13s; this proves the medium and the install, not the laptop.
 #
 # Usage: scripts/x13s-installer-test.sh <iso> <log-dir>
@@ -12,6 +13,8 @@ iso=$(realpath "${1:?usage: $0 <iso> <log-dir>}")
 logs=$(realpath -m "${2:?usage: $0 <iso> <log-dir>}")
 mkdir -p "$logs"
 firmware=${AAVMF_DIR:-/usr/share/AAVMF}
+# Test only: it protects a disk that is deleted when this script ends.
+luks_passphrase=ohio-x13s-test
 work=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
 trap 'sudo rm -rf "$work"' EXIT
 
@@ -73,6 +76,7 @@ boot() {
 }
 
 echo "$serial" >"$work/install.sh"
+echo "passphrase=$luks_passphrase" >>"$work/install.sh"
 cat >>"$work/install.sh" <<'GUEST'
 set -euxo pipefail
 trap 'echo X13S_TEST_FAILED; sleep 10; systemctl poweroff' ERR
@@ -134,9 +138,10 @@ umount /var/tmp || true
 mount /dev/vdb /var/tmp
 media=/etc/bootc-installer/media-input.json
 jq -n --arg image "$(jq -er .image $media)" --arg target "$(jq -er .targetImgref $media)" \
+    --arg passphrase "$passphrase" \
     '{disk: "/dev/vda", filesystem: "btrfs", image: $image, targetImgref: $target,
       composeFsBackend: true, bootloader: "systemd", hostname: "ohio-x13s-test",
-      encryption: {type: "none"}, flatpaks: [],
+      encryption: {type: "luks-passphrase", passphrase: $passphrase}, flatpaks: [],
       user: {username: "ohiotest", fullname: "Ohio Test", password: "ohiotest", groups: []}}' \
     >/tmp/recipe.json
 /usr/local/bin/fisherman /tmp/recipe.json
@@ -151,8 +156,13 @@ set -uxo pipefail
 sleep 60
 bootc status
 cat /proc/cmdline
+lsblk
+# / is the composefs overlay; the disk's filesystem is mounted on /sysroot.
+root_device=$(findmnt -nvo SOURCE --target /sysroot)
 if systemctl is-active display-manager.service &&
-    grep -q arm64.nopauth /proc/cmdline; then
+    grep -q arm64.nopauth /proc/cmdline &&
+    grep -qwF systemd.tpm2_wait=0 /proc/cmdline &&
+    [ "$(lsblk -ndo TYPE "$root_device")" = crypt ]; then
     echo X13S_BOOT_OK
 else
     systemctl --failed
@@ -180,6 +190,14 @@ if ! grep -aq '^X13S_LIVE_SESSION_OK' "$logs/install.log"; then
 fi
 
 mapfile -t creds < <(credentials display-manager.service "$work/booted.sh")
+# Unlock the disk unattended. The initrd's generated systemd-cryptsetup@ units
+# import cryptsetup.* credentials, and systemd-cryptsetup reads
+# cryptsetup.passphrase before it asks (systemd 256 or later):
+# https://www.freedesktop.org/software/systemd/man/latest/systemd-cryptsetup.html#Credentials
+# https://systemd.io/CREDENTIALS/ (SMBIOS credentials are there in the initrd)
+# So this does not show that the passphrase prompt appears. QEMU here has no
+# TPM either, so it cannot reproduce the 90 second wait of #629.
+creds+=(-smbios "type=11,value=io.systemd.credential.binary:cryptsetup.passphrase=$(printf %s "$luks_passphrase" | base64 -w0)")
 boot "$logs/installed.log" X13S_BOOT_OK 3600 \
     -drive "if=none,id=target,format=qcow2,file=$work/target.qcow2" \
     -device virtio-blk-pci,drive=target,bootindex=0 \
