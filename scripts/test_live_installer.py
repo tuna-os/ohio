@@ -617,7 +617,7 @@ class UnlockWithSecureBootOff(unittest.TestCase):
 
 class ToggleTpm2WithSecureBootOff(unittest.TestCase):
     def test_toggle_tpm2_is_patched_to_ask_again_with_secure_boot_off(self) -> None:
-        patch = "patches/common/0016-toggle-tpm2-secure-boot-off.patch"
+        patch = "patches/common/0017-toggle-tpm2-secure-boot-off.patch"
         self.assertIn(patch, (ROOT / "elements/bluefin/common.bst").read_text())
         added = (ROOT / patch).read_text()
         self.assertIn("mokutil --sb-state", added)

@@ -156,6 +156,7 @@ validate:
     python3 -m unittest scripts.test_blueshell_sources
     python3 -m unittest scripts.test_oci_labels
     python3 -m unittest scripts.test_signing_migrate
+    python3 -m unittest scripts.test_nsswitch_migrate
     python3 -m unittest scripts.test_bst_progress
     python3 -m unittest scripts.test_cas_restore_stream
     python3 -m unittest scripts.test_stable_release scripts.test_auto_promote scripts.test_testsuite_workflow scripts.test_image_installer_workflow
@@ -180,6 +181,7 @@ validate:
     python3 -m unittest scripts.test_launcher_icons
     python3 -m unittest scripts.test_boot_tmpfiles
     python3 -m unittest scripts.test_show_apps_icon
+    python3 -m unittest scripts.test_zsh_brew_path
     python3 -m unittest scripts.test_sudoers
     python3 -m unittest scripts.test_extract_modules
     just bst show --deps all oci/bluefin.bst
