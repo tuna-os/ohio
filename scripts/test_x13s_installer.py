@@ -1,7 +1,7 @@
-"""The X13s installer VM test's live-session check (#578).
+"""The X13s installer VM test's guest checks (#578, #629).
 
-Runs the check the ISO boot's guest script makes before it installs, with
-stand-ins for the guest's commands: no VM.
+Runs the check the ISO boot's guest script makes before it installs, and the
+installed system's check, with stand-ins for the guest's commands: no VM.
 """
 
 from __future__ import annotations
@@ -41,6 +41,55 @@ def check(session="active", procs="tuna-compositor", stamps=STAMPS):
             env={"PATH": "/usr/bin:/bin", "SESSION": session, "PROCS": procs, "LIVE_HOME": home},
             capture_output=True, text=True, timeout=60,
         )
+
+
+CMDLINE = "root=UUID=0 arm64.nopauth systemd.tpm2_wait=0"
+
+
+def check_installed(cmdline=CMDLINE, root_type="crypt"):
+    """Run the installed system's guest script; return its output."""
+    guest = re.findall(r"<<'GUEST'\n(.*?)\nGUEST\n", SCRIPT, re.S)[1]
+    stubs = f"""
+sleep() {{ :; }}
+bootc() {{ :; }}
+systemctl() {{ :; }}
+findmnt() {{ echo /dev/mapper/any-name; }}
+lsblk() {{ echo {root_type}; }}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "cmdline")
+        path.write_text(cmdline + "\n")
+        return subprocess.run(
+            ["bash", "-c", stubs + guest.replace("/proc/cmdline", str(path))],
+            env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60,
+        ).stdout
+
+
+class InstalledSystemCheck(unittest.TestCase):
+    def assert_fails(self, output):
+        self.assertRegex(output, r"(?m)^X13S_TEST_FAILED$")
+        self.assertNotRegex(output, r"(?m)^X13S_BOOT_OK$")
+
+    def test_encrypted_install_with_the_argument_passes(self):
+        self.assertRegex(check_installed(), r"(?m)^X13S_BOOT_OK$")
+
+    def test_missing_tpm2_wait_fails(self):
+        self.assert_fails(check_installed(cmdline="root=UUID=0 arm64.nopauth"))
+
+    def test_unencrypted_root_fails(self):
+        self.assert_fails(check_installed(root_type="part"))
+
+    def test_recipe_is_encrypted(self):
+        self.assertIn('encryption: {type: "luks-passphrase", passphrase: $passphrase}', SCRIPT)
+        self.assertNotIn('encryption: {type: "none"}', SCRIPT)
+
+    def test_passphrase_reaches_only_the_installed_boot(self):
+        credential = "io.systemd.credential.binary:cryptsetup.passphrase="
+        self.assertEqual(SCRIPT.count(credential), 1)
+        # Added to the credentials after the install boot, before the installed one.
+        before, after = SCRIPT.split("credentials display-manager.service")
+        self.assertNotIn(credential, before)
+        self.assertIn(credential, after.split('boot "$logs/installed.log"')[0])
 
 
 class LiveSessionCheck(unittest.TestCase):
