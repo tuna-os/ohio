@@ -70,3 +70,6 @@ config:
     # tmpfiles.d copies the factory file when /etc has none (a switch or a
     # reset), so it has to be the same one (tuna-os/ohio#594).
     install -Dm644 "%{install-root}%{sysconfdir}/nsswitch.conf" "%{install-root}$src"
+    # The reference copy that tuna/nsswitch-migrate.bst restores on a machine
+    # left with the stock file.
+    install -Dm644 "%{install-root}%{sysconfdir}/nsswitch.conf" "%{install-root}%{datadir}/ohio/nsswitch.conf"

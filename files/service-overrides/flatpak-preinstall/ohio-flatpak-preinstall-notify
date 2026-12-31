@@ -268,6 +268,7 @@ def main() -> int:
     replaces_id = 0
     last_phase: str | None = None
     last_installed_count: int | None = None
+    progress_shown = False
     systemctl_failures = 0
 
     while True:
@@ -343,14 +344,18 @@ def main() -> int:
                     notifications_ready = wait_for_notifications(gdbus_bin, wait_timeout)
                 if notifications_ready:
                     percentage = min(100, max(0, round(installed_count * 100 / total_count)))
+                    # Persistent, so the count is still there minutes later.
+                    # Updates are low urgency so they do not re-pop banners.
+                    urgency = ', "urgency": <byte 0>' if progress_shown else ""
                     ok, replaces_id = send_notification(
                         gdbus_bin,
                         replaces_id,
                         "Installing Default Apps",
                         f"Installed {installed_count} of {total_count} apps ({percentage}%).",
-                        f'{{"value": <int32 {percentage}>, "transient": <true>}}',
+                        f'{{"value": <int32 {percentage}>, "transient": <false>{urgency}}}',
                     )
                     if ok:
+                        progress_shown = True
                         last_phase = "installing"
                         last_installed_count = installed_count
                     else:

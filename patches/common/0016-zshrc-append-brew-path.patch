@@ -1,0 +1,23 @@
+Upstream-Status: Pending
+
+zshrc ran `brew shellenv` as is, which puts Homebrew ahead of /usr/bin, so
+brew's dbus-send, python3, gsettings and others replaced the system ones.
+Filter PATH out of shellenv and append brew, as /etc/profile.d/brew.sh does
+for the other shells (tuna-os/ohio#588). Repeated entries are dropped by the
+`typeset -U path PATH` in /etc/zshenv.
+Exit: drop when the pinned projectbluefin/common release appends brew's PATH
+in zshrc.
+
+--- a/system_files/bluefin/etc/zshrc
++++ b/system_files/bluefin/etc/zshrc
+@@ -15,7 +15,9 @@
+ 
+ # Brew completions must be linked and on fpath before compinit scans it.
+ if [[ -o interactive ]] && [[ -d /home/linuxbrew/.linuxbrew ]]; then
+-  eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
++  # Append brew to PATH, as /etc/profile.d/brew.sh does, so system tools win.
++  eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv | grep -Ev '\bPATH=')"
++  export PATH="${PATH}:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin"
+   if type brew &>/dev/null; then
+     if [[ -w /home/linuxbrew/.linuxbrew ]]; then
+       if [[ ! -L "$(brew --prefix)/share/zsh/site-functions/_brew" ]]; then
