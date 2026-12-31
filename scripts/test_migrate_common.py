@@ -13,6 +13,7 @@ SCRIPTS = {
     "nvidia-migrate": ROOT / "files/tuna/nvidia-migrate/ohio-nvidia-migrate",
     "signing-migrate": ROOT / "files/tuna/signing-migrate/ohio-signing-migrate",
     "nsswitch-migrate": ROOT / "files/tuna/nsswitch-migrate/ohio-nsswitch-migrate",
+    "etc-labels-migrate": ROOT / "files/tuna/etc-labels-migrate/ohio-etc-labels-migrate",
 }
 SHARED_DEFS = ("_atomic_write_bytes", "_hold_file_path", "_clear_rollback_hold", "_sha256_bytes", "_is_ignored_filename")
 PARSER_DEFS = ("parse_pam_entries", "_parse_rule_text", "_parse_bracket_tokens", "_rewrite_bracket_jumps")

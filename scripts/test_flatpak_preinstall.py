@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -25,6 +26,7 @@ FIRSTBOOT_BST = ROOT / "elements/bluefin/firstboot-services.bst"
 DAEMON_PY = ROOT / "files/live-iso/installer/daemon.py"
 INSTALLER_UI_PY = ROOT / "files/live-iso/installer/ui/installer.py"
 LIVE_ISO_DOC = ROOT / "docs/live-iso.md"
+CLEANUP_DROPIN = DROPIN_DIR / "unused-cleanup.conf"
 
 CORE_APPS = (
     "org.mozilla.firefox",
@@ -1214,6 +1216,78 @@ class FlatpakPreinstallRetryTests(unittest.TestCase):
             r = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, check=False, timeout=15)
             self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("org.example.MasterApp", r.stderr)
+
+
+REMOVE_INSTALLER = ROOT / "files/firstboot/bluefin-remove-installer.service"
+ISO_FLATPAKS = ROOT / "ohio/src/flatpaks"
+
+
+def exec_commands(path: Path, key: str, state_dir: Path) -> list[list[str]]:
+    """The argv of each `key=` line, with /var/lib/ublue-os moved to state_dir."""
+    text = path.read_text(encoding="utf-8").replace("\\\n", " ")
+    commands = []
+    for line in text.splitlines():
+        if line.startswith(f"{key}=") and line != f"{key}=":
+            command = line.split("=", 1)[1].lstrip("-")
+            commands.append(shlex.split(command.replace("/var/lib/ublue-os", str(state_dir))))
+    return commands
+
+
+class FirstBootRuntimeCleanupTests(unittest.TestCase):
+    """The ISO's runtimes survive until the apps that need them are installed (#630)."""
+
+    def _run(self, temp: Path, commands: list[list[str]], uninstall_exit: int = 0) -> list[str]:
+        calls = temp / "calls.log"
+        calls.write_text("", encoding="utf-8")
+        fake = temp / "flatpak"
+        fake.write_text(
+            f'#!/bin/sh\necho "$*" >> "{calls}"\n'
+            f'case "$*" in *--unused*) exit {uninstall_exit} ;; esac\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        env = {**os.environ, "PATH": f"{temp}:{os.environ['PATH']}"}
+        for argv in commands:
+            argv = [a.replace("/usr/bin/flatpak", "flatpak") for a in argv]
+            subprocess.run(argv, env=env, check=False, timeout=15)
+        return calls.read_text(encoding="utf-8").splitlines()
+
+    def _unused_prunes(self, calls: list[str]) -> list[str]:
+        return [c for c in calls if "--unused" in c]
+
+    def test_runtimes_are_pruned_once_and_only_after_preinstall(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            temp = Path(d)
+            state = temp / "state"
+            remove = exec_commands(REMOVE_INSTALLER, "ExecStart", state)
+            post = exec_commands(CLEANUP_DROPIN, "ExecStartPost", state)
+            self.assertTrue(post, "no cleanup after flatpak-preinstall.service")
+
+            calls = self._run(temp, remove)
+            self.assertIn(
+                "uninstall --system --noninteractive org.bootcinstaller.Installer", calls
+            )
+            self.assertEqual(self._unused_prunes(calls), [])
+
+            # A failed cleanup is retried on the next successful preinstall.
+            self.assertEqual(len(self._unused_prunes(self._run(temp, post, uninstall_exit=1))), 1)
+            self.assertEqual(len(self._unused_prunes(self._run(temp, post))), 1)
+            # Later boots leave the user's runtimes alone.
+            self.assertEqual(self._unused_prunes(self._run(temp, post)), [])
+
+    def test_cleanup_ordering_and_packaging(self) -> None:
+        sections = parse_systemd_dropin(CLEANUP_DROPIN)
+        self.assertIn(("After", "bluefin-remove-installer.service"), sections.get("Unit", []))
+        # A cleanup failure must not fail (and restart) a successful preinstall.
+        post = [v for k, v in sections.get("Service", []) if k == "ExecStartPost"]
+        self.assertTrue(post and all(v.startswith("-") for v in post), post)
+        self.assertIn(
+            "flatpak-preinstall.service.d/unused-cleanup.conf",
+            FIRSTBOOT_BST.read_text(encoding="utf-8"),
+        )
+
+    def test_iso_carries_the_app_store(self) -> None:
+        self.assertIn("io.github.kolunmi.Bazaar", ISO_FLATPAKS.read_text(encoding="utf-8").split("\n"))
 
 
 if __name__ == "__main__":

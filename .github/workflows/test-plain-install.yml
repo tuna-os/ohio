@@ -723,6 +723,16 @@ jobs:
           GUI_INSTALL=1 GUI_INSTALLER_LOG=output/gui-installer-debug.log \
             just output_dir=output plain-test-qemu "$TARGET" stable
 
+      # Report only: this job gates stable promotion. The guest driver appends
+      # the line to the AT-SPI log; installer-debug.log never gets its stdout.
+      - name: Report unclicked Return on the welcome screen
+        if: always()
+        run: |
+          line=$(grep -aF 'welcome unclicked Return:' output/gui-installer-atspi.log 2>/dev/null | tail -n 1 || true)
+          [ -n "$line" ] || line='welcome unclicked Return: no result was recorded'
+          printf '### Welcome screen\n\n    %s\n' "$line" >> "$GITHUB_STEP_SUMMARY" || true
+          printf '::notice::%s\n' "${line//%/%25}" || true
+
       # Root QEMU, daemonized (umask 027), writes the serial logs and the
       # stall screendump; the upload fails on files it cannot read.
       - name: Make logs readable

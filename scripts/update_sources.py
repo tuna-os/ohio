@@ -75,6 +75,7 @@ TRACKED = [
     ("bluefin/hyperv-daemons.bst", "Hyper-V daemons",
      "review: tools/hv from the core/linux-fdsdk.bst tree"),
     ("bluefin/brlaser.bst", "brlaser", ""),
+    ("bluefin/ipp-usb.bst", "ipp-usb", ""),
     ("bluefin/fastfetch.bst", "fastfetch", ""),
     ("bluefin/gnome-epub-thumbnailer.bst", "gnome-epub-thumbnailer", ""),
     ("bluefin/kanata.bst", "kanata", ""),
