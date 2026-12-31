@@ -36,11 +36,16 @@ done
 
 "${SCP[@]}" "$HERE/spiel-proof.py" "${USER_NAME}@127.0.0.1:/var/tmp/spiel-proof.py"
 
-# The session's environment: its bus (D-Bus activation starts the providers)
-# and, for Orca, its Wayland socket. Expanded by the guest shell, not here.
+# The session's environment: its bus (D-Bus activation starts the providers),
+# its locale and, for Orca, its Wayland socket. The SSH shell has the runner's
+# locale or none, and spd-say asks for that language: no voice speaks "C", so
+# sd_spiel would take whichever voice it lists first instead of the default
+# one. Expanded by the guest shell, not here.
 # shellcheck disable=SC2016
 SESSION_ENV='export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+unset LANG LC_ALL LC_MESSAGES
+for var in $(systemctl --user show-environment | grep -E "^(LANG|LC_ALL|LC_MESSAGES)="); do export "$var"; done
 socket=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p")
 [ -n "$socket" ] || socket=$(cd "$XDG_RUNTIME_DIR" && ls -t wayland-[0-9] tuna-nested-[0-9]* 2>/dev/null | grep -v "\.lock$" | head -1)
 [ -n "$socket" ] || { echo "no Wayland socket for $(id -un): is the session logged in?" >&2; exit 1; }
