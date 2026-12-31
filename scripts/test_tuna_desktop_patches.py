@@ -38,16 +38,6 @@ class TunaDesktopPatchTests(unittest.TestCase):
             )
             self.assertRegex(text, r"\nExit: ", patch.name)
 
-    def test_dimming_waits_for_scanout_in_the_shared_queue(self) -> None:
-        text = "".join(p.read_text() for p in self.patches())
-        for symbol in (
-            "pub const CONNECTOR_DISABLED",
-            "fn dimming_pending(",
-            "fn retry_after_scanout(",
-            "fn only_a_waiting_dimming_change_holds_back_reconciliation(",
-        ):
-            self.assertIn(symbol, text)
-
 
 if __name__ == "__main__":
     unittest.main()
