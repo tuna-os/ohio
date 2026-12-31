@@ -115,16 +115,16 @@ device-info:
     echo ""
     ujust report
 
-# Open the Dakota issue tracker in your browser.
+# Open the Ohio issue tracker in your browser.
 # Usage: ujust file-issue
 file-issue:
     #!/usr/bin/bash
     TEMPLATE=$(gum choose "Bug report" "Feature request" "Help this project") || exit 0
     URL=""
     case "$TEMPLATE" in
-        Bug*)     URL="https://github.com/projectbluefin/dakota/issues/new?template=bug-report.yml" ;;
-        Feature*) URL="https://github.com/projectbluefin/dakota/issues/new?template=feature-request.yml" ;;
-        Help*)    URL="https://github.com/projectbluefin/dakota/issues/new?template=help-this-project.yml" ;;
+        Bug*)     URL="https://github.com/tuna-os/ohio/issues/new?template=bug-report.yml" ;;
+        Feature*) URL="https://github.com/tuna-os/ohio/issues/new?template=feature-request.yml" ;;
+        Help*)    URL="https://github.com/tuna-os/ohio/issues/new?template=help-this-project.yml" ;;
         *)        exit 0 ;;
     esac
     echo "Opening: $URL"
@@ -141,7 +141,7 @@ confirm issue_number:
         echo "Error: issue_number must be a positive integer" >&2
         exit 2
     fi
-    REPO="projectbluefin/dakota"
+    REPO="tuna-os/ohio"
 
     echo "📋 Confirming you also experience issue #${ISSUE}..."
     echo ""
@@ -226,7 +226,7 @@ verify issue_number:
         echo "Error: issue_number must be a positive integer" >&2
         exit 2
     fi
-    REPO="projectbluefin/dakota"
+    REPO="tuna-os/ohio"
 
     echo "🔍 Verifying fix for issue #${ISSUE}..."
     echo ""
