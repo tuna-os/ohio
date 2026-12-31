@@ -1330,6 +1330,12 @@ depends:
 - freedesktop-sdk.bst:components/wayland.bst
 - freedesktop-sdk.bst:components/fontconfig.bst
 - freedesktop-sdk.bst:components/vulkan-icd-loader.bst
+# What Settings' Webcam panel runs: v4l2-ctl for the camera's controls, and
+# gst-launch-1.0 (v4l2src) for the preview.
+- freedesktop-sdk.bst:components/v4l-utils.bst
+- freedesktop-sdk.bst:components/gstreamer.bst
+- freedesktop-sdk.bst:components/gstreamer-plugins-base.bst
+- freedesktop-sdk.bst:components/gstreamer-plugins-good.bst
 
 config:
   build-commands:
@@ -1368,4 +1374,10 @@ config:
     policy=$settings/data/org.tunaos.settings.disk.policy
     if [ -f "$policy" ]; then
       install -Dm0644 "$policy" "%{install-root}%{datadir}/polkit-1/actions/org.tunaos.settings.disk.policy"
+    fi
+    # Sets cameras up again as they are connected, in Runa's session. Same
+    # condition, for the Webcam panel.
+    camera=$settings/data/org.tunaos.Settings.Camera.desktop
+    if [ -f "$camera" ]; then
+      install -Dm0644 "$camera" "%{install-root}%{sysconfdir}/xdg/autostart/org.tunaos.Settings.Camera.desktop"
     fi
