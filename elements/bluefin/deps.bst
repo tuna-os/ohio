@@ -148,6 +148,8 @@ depends:
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
+  # Driverless printing and scanning on IPP-over-USB devices.
+  - bluefin/ipp-usb.bst
   # Exchange and Microsoft 365 backends for evolution-data-server, which
   # GNOME Calendar's Flatpak uses from the host (Fedora: evolution-ews-core).
   - bluefin/evolution-ews.bst

@@ -34,6 +34,7 @@
 #     hook and unit instead. That proves the move and the single greeting
 #     under the real systemd and Homebrew, but not that the image ships the
 #     hook or that it starts at login; an image with the hook proves those.
+#   - ipp-usb, its unit and its udev rule are installed;
 #   - systemd-tmpfiles logs no error for the /srv link or the read-only /;
 #   - gvfs ships the OneDrive backend (.mount file and its daemon);
 #   - automatic updates run from tuna-update's timers, and uupd's is off;
@@ -513,6 +514,19 @@ else
     else
         fail "unguarded desktop entry has an unresolved launch command"
     fi
+fi
+
+echo "IPP over USB"
+# elements/bluefin/ipp-usb.bst: udev starts ipp-usb.service, which runs
+# /sbin/ipp-usb, when an IPP-over-USB printer or scanner is plugged in. The VM
+# has none, so only the files are checked.
+if [ ! -e /usr/lib/udev/rules.d/71-ipp-usb.rules ] && [ "${OHIO_SYSTEM_PROOF:-required}" = optional ]; then
+    echo "  skipped: the installed payload predates ipp-usb"
+else
+    if [ -x /sbin/ipp-usb ]; then ok "/sbin/ipp-usb is installed"; else fail "/sbin/ipp-usb is missing"; fi
+    for file in /usr/lib/systemd/system/ipp-usb.service /usr/lib/udev/rules.d/71-ipp-usb.rules; do
+        if [ -e "$file" ]; then ok "$file is installed"; else fail "$file is missing"; fi
+    done
 fi
 
 echo "seatd"
