@@ -1,1 +1,1 @@
-Added `/usr/libexec/ohio-pam-migrate`, `ohio-pam-migrate.service`, and `ujust check-pam` / `ujust migrate-pam` to detect retained incompatible PAM configurations and surgically migrate stale `pam_lastlog.so` session lines while preserving local policy and backup rollback.
+Added `/usr/libexec/ohio-pam-migrate`, `ohio-pam-migrate.service`, and `ohio-pam-migrate check` / `apply` / `rollback` to detect retained incompatible PAM configurations and surgically migrate stale `pam_lastlog.so` session lines while preserving local policy and backup rollback.

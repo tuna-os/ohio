@@ -17,14 +17,12 @@
 - Issues must have a kind label (`kind/bug`, `kind/feature`, etc.) or Prow applies `needs-kind`
 - Categorization is managed via `/area <area>`
 - Priority is assigned via `/priority critical-urgent` or `/priority important-soon`
-- `report: attached` means the diagnostic bundle from `ujust report` is present. Prioritize it over reports without diagnostic data
-- Multiple user confirmations (`ujust confirm`) indicate reproduction across distinct hardware instances
-- Post-fix evidence on hardware (`ujust verify`) helps maintainers confirm bug resolution
+- `report: attached` means the diagnostic bundle from Dakota's reporter is present. Prioritize it over reports without diagnostic data
+- Multiple user confirmations in comments indicate reproduction across distinct hardware instances
+- Post-fix evidence on hardware helps maintainers confirm bug resolution
 ### Data donation pattern
 
-`ujust report` is a deliberate data donation. The Report a Problem app shows you the scrubbed payload before anything is published, then files the issue itself with your `gh` login and attaches the report to it (a secret gist only when GitHub refuses the artifact). That is not telemetry.
-
-`ujust confirm` adds another hardware instance without opening a duplicate. `ujust verify` adds post-fix evidence on real hardware and moves the issue toward closure.
+Ohio users report through **Report a Problem**, which opens the issue form. They confirm a bug on another machine, or verify a fix, in a comment on the issue.
 
 **`flow/agent-donation` issues:** write the report as a comment, cite sources, close the issue. Do not open a PR.
 
