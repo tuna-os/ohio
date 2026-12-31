@@ -180,6 +180,7 @@ validate:
     python3 -m unittest scripts.test_launcher_icons
     python3 -m unittest scripts.test_boot_tmpfiles
     python3 -m unittest scripts.test_show_apps_icon
+    python3 -m unittest scripts.test_zsh_brew_path
     python3 -m unittest scripts.test_sudoers
     python3 -m unittest scripts.test_extract_modules
     just bst show --deps all oci/bluefin.bst
