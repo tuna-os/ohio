@@ -16,6 +16,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
@@ -1583,6 +1584,54 @@ printf '%s\\n' "$line" >> "{calls}"
         plain_sh = (ROOT / "scripts" / "plain-install-qemu.sh").read_text(encoding="utf-8")
         self.assertIn("GUI_INSTALL", plain_sh)
         self.assertIn("gui-install-guest.py", plain_sh)
+
+    def _run_unclicked_return_report(self, atspi_log):
+        """Run the workflow's report step as Actions does, against a log."""
+        e2e_yml = (WORKFLOWS / "test-plain-install.yml").read_text(encoding="utf-8")
+        proof = e2e_yml.split("\n  gui-install-proof:\n", 1)[1]
+        proof = re.split(r"\n  [a-z0-9-]+:\n", proof)[0]
+        names = re.findall(r"(?m)^      - name: (.+)$", proof)
+        after = names.index("Install through the installer GUI") + 1
+        self.assertEqual(names[after], "Report unclicked Return on the welcome screen")
+        step = proof.split(f"- name: {names[after]}\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("if: always()", step)
+        self.assertNotIn("${{", step)
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            if atspi_log is not None:
+                log = Path(tmp) / "output" / "gui-installer-atspi.log"
+                log.parent.mkdir()
+                log.write_bytes(atspi_log)
+            summary = Path(tmp) / "summary.md"
+            run = subprocess.run(
+                ["bash", "-e", "-c", script],
+                cwd=tmp,
+                env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return run.stdout, summary.read_text(encoding="utf-8")
+
+    def test_gui_install_proof_reports_the_unclicked_return(self):
+        out, summary = self._run_unclicked_return_report(
+            b"welcome unclicked Return: did not advance (old)\n\xff\x00\n"
+            b"welcome unclicked Return: advanced (focused=100% $(false) %s)\n"
+            b"=== stage language ===\n"
+        )
+        line = "welcome unclicked Return: advanced (focused=100% $(false) %s)"
+        self.assertIn(f"    {line}\n", summary)
+        self.assertNotIn("did not advance", summary)
+        # "%" is escaped in workflow command data.
+        self.assertEqual(out, f"::notice::{line.replace('%', '%25')}\n")
+
+    def test_gui_install_proof_report_without_a_result_does_not_fail(self):
+        for log in (None, b"=== stage welcome ===\n"):
+            with self.subTest(log=log):
+                out, summary = self._run_unclicked_return_report(log)
+                self.assertIn("no result was recorded", summary)
+                self.assertRegex(out, r"^::notice::.*no result was recorded\n$")
 
 
 # Just enough of the account tools to run configure-live.sh's live-home code
