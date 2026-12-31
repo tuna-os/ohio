@@ -49,3 +49,10 @@ oci/os-release.bst
 # thermal_daemon renamed its v2.15.x tags to v2.5.x; the override tracks the
 # new tag name for the same commit.
 gnomeos-deps/thermald.bst
+
+# gnome-build-meta patch 0112: Noto CJK family names, so Japanese and Chinese
+# text is not drawn with Korean glyph forms (#585). Only the element itself
+# costs more, a font install: gnomeos-deps/deps, the one element that depends
+# on it, already has new keys (see core/meta-gnome-core-apps.bst above).
+# Remove it with the patch.
+gnome-build-meta.bst:gnomeos-deps/noto-cjk.bst
