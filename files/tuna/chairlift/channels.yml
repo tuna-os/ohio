@@ -1,0 +1,20 @@
+# ChairLift's table of release streams, so Control Center can switch Ohio
+# between stable and testing. ChairLift and its privileged helper both read
+# /usr/share/chairlift/channels.yml; without an entry here the switch is not
+# offered. Only Ohio's own repositories: /etc/containers/policy.json requires
+# Ohio's signature for them.
+images:
+  ghcr.io/tuna-os/ohio:
+    stable_tags: [stable]
+    testing_tags: [testing]
+    to_testing:
+      stable: testing
+    to_stable:
+      testing: stable
+  ghcr.io/tuna-os/ohio-nvidia:
+    stable_tags: [stable]
+    testing_tags: [testing]
+    to_testing:
+      stable: testing
+    to_stable:
+      testing: stable
