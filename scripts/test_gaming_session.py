@@ -240,5 +240,56 @@ class Policy(unittest.TestCase):
         self.assertFalse(re.search(r"__pycache__", element))
 
 
+class SessionSwitchOptIn(unittest.TestCase):
+    """Control Center's two tasks that add and remove the passwordless rule."""
+
+    ALLOW = "ohio-session-switch-allow"
+    REQUIRE = "ohio-session-switch-require-password"
+
+    def run_as_root(self, name, directory, *args):
+        rule = Path(directory) / "50-dakota-session-switch.rules"
+        text = (SRC / name).read_text()
+        text = re.sub(r"^RULE=.*$", f"RULE={rule}", text, flags=re.M)
+        text = text.replace('"$(id -u)" -ne 0', "0 -ne 0")
+        result = subprocess.run(
+            ["bash", "-c", text, name, *args], capture_output=True, text=True)
+        return result, rule
+
+    def test_allow_writes_the_rule_and_require_removes_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, rule = self.run_as_root(self.ALLOW, directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = rule.read_text()
+            self.assertIn(f'action.id == "{ACTION_ID}"', text)
+            self.assertIn("subject.local && subject.active", text)
+            self.assertEqual(stat.S_IMODE(rule.stat().st_mode), 0o644)
+            self.assertEqual(os.listdir(directory), [rule.name])
+            for _ in range(2):
+                result, _ = self.run_as_root(self.REQUIRE, directory)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(rule.exists())
+
+    def test_arguments_are_refused(self):
+        for name in (self.ALLOW, self.REQUIRE):
+            with tempfile.TemporaryDirectory() as directory:
+                result, rule = self.run_as_root(name, directory, "extra")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(rule.exists())
+
+    def test_both_actions_always_ask_an_administrator(self):
+        policy = ET.parse(SRC / "io.tunaos.ohio.session-switch-optin.policy")
+        paths = []
+        for action in policy.findall("action"):
+            self.assertEqual(
+                {d.tag: d.text for d in action.find("defaults")},
+                dict.fromkeys(
+                    ("allow_any", "allow_inactive", "allow_active"), "auth_admin"))
+            paths.append(action.find("annotate").text)
+        tasks = (ROOT / "files/tuna/chairlift/session-switch-actions.yml").read_text()
+        self.assertEqual(
+            paths, [f"/usr/libexec/{self.ALLOW}", f"/usr/libexec/{self.REQUIRE}"])
+        self.assertEqual(re.findall(r"script: (\S+)", tasks), paths)
+
+
 if __name__ == "__main__":
     unittest.main()

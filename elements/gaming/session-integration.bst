@@ -11,6 +11,8 @@
 #   the other session without a password. Its polkit action refuses everyone
 #   until `ujust toggle-session-switch` opts the machine in; without the
 #   opt-in a switch ends at the GDM greeter.
+# - /usr/libexec/ohio-session-switch-{allow,require-password}: that opt-in,
+#   as two Control Center tasks (added to its config by bluefin/common.bst).
 #
 # SteamOS and Bazzite implement the session switch with steamos-manager,
 # which only drives SDDM. Dakota's display manager is GDM.
@@ -40,5 +42,9 @@ config:
     install -Dm755 dakota-session-switch "%{install-root}/usr/libexec/dakota-session-switch"
     install -Dm644 -t "%{install-root}%{datadir}/polkit-1/actions" \
       io.projectbluefin.dakota.session-switch.policy
+    install -Dm755 -t "%{install-root}/usr/libexec" \
+      ohio-session-switch-allow ohio-session-switch-require-password
+    install -Dm644 -t "%{install-root}%{datadir}/polkit-1/actions" \
+      io.tunaos.ohio.session-switch-optin.policy
     install -Dm644 -t "%{install-root}%{datadir}/applications" \
       io.projectbluefin.dakota.ReturnToGamingMode.desktop
