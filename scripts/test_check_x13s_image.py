@@ -16,6 +16,10 @@ SPEC = importlib.util.spec_from_file_location("check_x13s", ROOT / "scripts/chec
 check_x13s = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_x13s)
 
+SPEC = importlib.util.spec_from_file_location("bt_address", ROOT / "files/x13s/bt-address.py")
+bt_address = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(bt_address)
+
 RELEASE = "7.3.11"
 K = f"usr/lib/modules/{RELEASE}"
 FW = "usr/lib/firmware"
@@ -48,9 +52,10 @@ FILES = {
     f"{K}/modules.builtin": f"kernel/{BUILTIN}.ko\n".encode(),
     f"{K}/initramfs.img": b"new",
     check_x13s.KARGS_FILE: f"kargs = {json.dumps(check_x13s.KARGS)}\n".encode(),
-    check_x13s.TUNING: check_x13s.CAMERA_TUNING.read_bytes(),
+    **{name: source.read_bytes() for name, source in check_x13s.COPIES.items()},
     **{f"{FW}/{name}.zst": b"" for name in check_x13s.FIRMWARE},
 }
+LINKS = {check_x13s.BT_WANTS: "../x13s-bt-address.service"}
 INITRAMFS = [
     *(f"usr/lib/modules/{RELEASE}/kernel/{d.replace('_', '-')}.ko.zst" for d in LOADABLE),
     f"usr/lib/modules/{RELEASE}/kernel/helper.ko.zst",
@@ -84,8 +89,24 @@ def write_layout(root, layers):
     (root / "index.json").write_text(json.dumps({"manifests": [manifest]}))
 
 
+class BluetoothAddress(unittest.TestCase):
+    def test_each_laptop_keeps_its_own(self):
+        one, two = bt_address.derive("0" * 31 + "1\n"), bt_address.derive("0" * 31 + "2\n")
+        self.assertEqual(one, bt_address.derive("0" * 31 + "1"))
+        self.assertNotEqual(one, two)
+        for addr in (one, two):
+            self.assertEqual(len(addr), 6)
+            self.assertEqual(addr[0] & 3, 2)  # locally administered, not multicast
+
+    def test_an_address_someone_wrote(self):
+        self.assertEqual(bt_address.parse("02:00:00:aa:BB:01\n"), bytes.fromhex("020000aabb01"))
+        for text in ("", "02:00:00:aa:bb", "02-00-00-aa-bb-01", "02:00:00:aa:bb:zz"):
+            with self.subTest(text), self.assertRaises(ValueError):
+                bt_address.parse(text)
+
+
 class CheckImage(unittest.TestCase):
-    def run_check(self, files=FILES, initramfs=INITRAMFS, links={}, below=None):
+    def run_check(self, files=FILES, initramfs=INITRAMFS, links=LINKS, below=None):
         with tempfile.TemporaryDirectory() as temp:
             root, scratch = pathlib.Path(temp) / "image", pathlib.Path(temp) / "scratch"
             scratch.mkdir()
@@ -140,14 +161,20 @@ class CheckImage(unittest.TestCase):
         body = b'kargs = ["arm64.nopauth"]\n'
         self.assertEqual(len(self.errors(files=FILES | {check_x13s.KARGS_FILE: body})), 1)
 
+    def test_bluetooth_service_that_nothing_starts(self):
+        copied = FILES | {check_x13s.BT_WANTS: FILES[check_x13s.BT_UNIT]}
+        self.assertEqual(len(self.errors(links={})), 1)
+        self.assertEqual(len(self.errors(files=copied, links={})), 1)
+        self.assertEqual(len(self.errors(links={check_x13s.BT_WANTS: "../other.service"})), 1)
+
     def test_two_kernels_are_reported(self):
         self.assertEqual(len(self.errors(files=FILES | {"usr/lib/modules/7.3.10/vmlinuz": b""})), 1)
 
     def test_firmware_behind_a_directory_link(self):
         files = {k.replace("hw2.1", "hw2.0"): v for k, v in FILES.items()}
-        links = {f"{FW}/ath11k/WCN6855/hw2.1": "hw2.0"}
+        links = LINKS | {f"{FW}/ath11k/WCN6855/hw2.1": "hw2.0"}
         self.assertEqual(self.errors(files=files, links=links), [])
-        self.assertTrue(self.errors(files=files, links={f"{FW}/ath11k/WCN6855/hw2.1": "hw9"}))
+        self.assertTrue(self.errors(files=files, links=LINKS | {f"{FW}/ath11k/WCN6855/hw2.1": "hw9"}))
 
     def test_a_replaced_file_is_read_from_the_last_layer(self):
         # x13s-image.sh replaces the kernel and the initramfs in a later layer.

@@ -21,7 +21,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INITRAMFS_LIST = ROOT / "files/x13s/initramfs.list"
-CAMERA_TUNING = ROOT / "files/x13s/ov5675.yaml"
 BUILDER = ROOT / "scripts/x13s-image.sh"
 
 _spec = importlib.util.spec_from_file_location("check_aurora_image", ROOT / "scripts/check-aurora-image.py")
@@ -32,15 +31,27 @@ BOARD = b"lenovo,thinkpad-x13s"
 DTB = "dtbs/qcom/sc8280xp-lenovo-thinkpad-x13s.dtb"
 KARGS_FILE = "usr/lib/bootc/kargs.d/10-x13s.toml"
 KARGS = ["arm64.nopauth", "clk_ignore_unused", "pd_ignore_unused"]
-TUNING = "usr/share/libcamera/ipa/softisp/ov5675.yaml"
+# Copied into the image as they are.
+COPIES = {
+    "usr/share/libcamera/ipa/softisp/ov5675.yaml": ROOT / "files/x13s/ov5675.yaml",
+    "usr/lib/modules-load.d/x13s-camera.conf": ROOT / "files/x13s/x13s-camera.conf",
+    "usr/lib/udev/rules.d/70-x13s-camera.rules": ROOT / "files/x13s/70-x13s-camera.rules",
+    "usr/lib/udev/rules.d/72-x13s-video-encoder.rules": ROOT / "files/x13s/72-x13s-video-encoder.rules",
+    "usr/lib/udev/rules.d/90-x13s-nvme-wakeup.rules": ROOT / "files/x13s/90-x13s-nvme-wakeup.rules",
+    "usr/lib/NetworkManager/conf.d/90-x13s-wifi.conf": ROOT / "files/x13s/90-x13s-wifi.conf",
+    "usr/libexec/x13s-bt-address": ROOT / "files/x13s/bt-address.py",
+    "usr/lib/systemd/system/x13s-bt-address.service": ROOT / "files/x13s/x13s-bt-address.service",
+}
+BT_UNIT = "usr/lib/systemd/system/x13s-bt-address.service"
+BT_WANTS = "usr/lib/systemd/system/bluetooth.service.wants/x13s-bt-address.service"
 
 # What tunaOS requires of its X13s images ([hardware.x13s.require] in its
 # tunaos.toml): SoC, display, input, disk, USB-C, Wi-Fi, Bluetooth, sound and
 # battery. SQUASHFS_ZSTD is for the live ISO.
 OPTIONS = (
     "ARCH_QCOM", "ARM_QCOM_CPUFREQ_HW", "ATH11K_PCI", "BATTERY_QCOM_BATTMGR", "BLK_DEV_NVME",
-    "BT_HCIUART_QCA", "DRM_MSM", "DRM_PANEL_EDP", "I2C_HID_OF", "I2C_QCOM_GENI", "PCIE_QCOM",
-    "PHY_QCOM_QMP_COMBO", "PHY_QCOM_QMP_PCIE", "PINCTRL_SC8280XP", "QCOM_PMIC_GLINK",
+    "BT_HCIUART_QCA", "DMABUF_HEAPS_SYSTEM", "DRM_MSM", "DRM_PANEL_EDP", "I2C_HID_OF", "I2C_QCOM_GENI",
+    "PCIE_QCOM", "PHY_QCOM_QMP_COMBO", "PHY_QCOM_QMP_PCIE", "PINCTRL_SC8280XP", "QCOM_PMIC_GLINK",
     "QCOM_Q6V5_PAS", "QRTR", "RPMSG_QCOM_GLINK_SMEM", "SND_SOC_SC8280XP", "SQUASHFS_ZSTD",
     "TYPEC", "UCSI_PMIC_GLINK", "USB_DWC3",
 )
@@ -61,7 +72,7 @@ def wanted(name):
         posixpath.basename(name) in ("vmlinuz", "config", "initramfs.img", "modules.dep", "modules.builtin")
         or name.endswith("/" + DTB)
     )
-    return in_modules or name in (KARGS_FILE, TUNING)
+    return in_modules or name == KARGS_FILE or name in COPIES
 
 
 def pe_sections(data):
@@ -184,8 +195,12 @@ def check(paths, links, kept, lister=aurora.initramfs_paths):
         errors.append(f"missing {KARGS_FILE}")
     elif tomllib.loads(kept[KARGS_FILE].read_text()).get("kargs") != KARGS:
         errors.append(f"{KARGS_FILE} does not set exactly: {' '.join(KARGS)}")
-    if TUNING not in kept or kept[TUNING].read_bytes() != CAMERA_TUNING.read_bytes():
-        errors.append(f"{TUNING} is not {CAMERA_TUNING.relative_to(ROOT)}")
+    for name, source in COPIES.items():
+        if name not in kept or kept[name].read_bytes() != source.read_bytes():
+            errors.append(f"{name} is not {source.relative_to(ROOT)}")
+    # systemd ignores anything but a link here.
+    if BT_WANTS not in links or not resolve(BT_WANTS, paths, links):
+        errors.append(f"{BT_WANTS} is not a link to {BT_UNIT}")
 
     initramfs = kept.get(f"{modules}/initramfs.img")
     if initramfs is None:
