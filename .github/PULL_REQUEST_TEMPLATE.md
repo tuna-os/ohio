@@ -1,5 +1,5 @@
 ## What problem are you solving?
-<!-- One paragraph. You may use AI to write it; if it did, say so. -->
+<!-- One paragraph. -->
 
 - [ ] I am using an agent and I take responsibility for this PR
 
