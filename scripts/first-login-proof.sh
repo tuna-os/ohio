@@ -1,9 +1,10 @@
 #!/usr/bin/bash
 # Record a first login (#679) on the installed VM that auto-logs in with Tuna
-# Setup (tuna-setup-proof-prepare.sh): skip every page, close the welcome with
-# Escape, reboot. A screenshot of each screen goes to <out_dir>. Fails unless
-# Online Accounts and AI Assistant each show once, the welcome offers only the
-# tour and stays closed, and no agent or account was set.
+# Setup (tuna-setup-proof-prepare.sh): close the startup overview, skip every
+# page, close the welcome with Escape, reboot. A screenshot of each screen goes
+# to <out_dir>. Fails unless Online Accounts and AI Assistant each show once,
+# the welcome offers only the tour and stays closed, and no agent or account
+# was set.
 #
 #   first-login-proof.sh <ssh_port> <monitor_socket> <user> <password> <out_dir>
 set -euo pipefail
@@ -77,28 +78,69 @@ die() {
     exit 1
 }
 
-# press <key>: send it and wait for another titled screen. A frame with no title
-# (a page slide, the bare desktop before the welcome) is not one yet.
+# send <key>...: the keys of one action. A keyring prompt between two of them
+# took the first, so look for one there and start over: the Enter after a Tab
+# could close it unseen.
+send() {
+    local key prompts
+    for _ in 1 2 3; do
+        prompts=$PROMPTS
+        for key in "$@"; do
+            [ "$key" = "$1" ] || { look; [ "$PROMPTS" = "$prompts" ] || continue 2; }
+            monitor "sendkey $key"
+        done
+        return 0
+    done
+}
+
+# press <key>...: send them and wait for another titled screen. A frame with no
+# title (a page slide, the bare desktop before the welcome) is not one yet.
 press() {
     local before=$SCREEN prompts=$PROMPTS
-    monitor "sendkey $1"
+    send "$@"
     for _ in $(seq 1 30); do
         look
         [ -n "$SCREEN" ] || continue
         [ "$SCREEN" = "$before" ] || return 0
-        # A keyring prompt that came up just now may have taken the key.
-        [ "$PROMPTS" = "$prompts" ] || { prompts=$PROMPTS; monitor "sendkey $1"; }
+        # A keyring prompt that came up just now may have taken the keys.
+        [ "$PROMPTS" = "$prompts" ] || { prompts=$PROMPTS; send "$@"; }
     done
     SCREEN=$before # the page not left, also when the last frame had no title
     return 1
 }
 
+# Every login starts in the overview (files/dconf/09-tuna-dock), which has the
+# keyboard, so a setup window behind it gets no key and may be too small to
+# read. Escape closes it; it would also close the welcome, so not over that.
+# tuna-desktop closes the overview only for org.gnome.InitialSetup
+# (welcome_rules.rs), not for Tuna Setup (org.tunaos.Setup): remove this once it
+# does so for Tuna Setup too.
+close_overview() {
+    # Twice: a keyring prompt that came up just now takes the first Escape, and
+    # may close on it unseen. Tuna Setup ignores the other one.
+    for _ in 1 2; do
+        [ "$SCREEN" != welcome ] || return 0
+        monitor "sendkey esc"
+        look
+    done
+}
+
+# wait_for_desktop <which login>
+wait_for_desktop() {
+    for _ in $(seq 1 60); do
+        ! "${SSH[@]}" pgrep -x runa-tuna >/dev/null || break
+        sleep 5
+    done
+    "${SSH[@]}" pgrep -x runa-tuna >/dev/null || die "no desktop at the $1 login"
+    sleep 60 # time for the overview, and for a welcome or setup window
+}
+
 # Escape the welcome. It is closed after three looks in a row with no title:
 # one missed read is not a closed window.
 close_welcome() {
-    local clear=0 prompts=$PROMPTS
+    local clear=0 prompts=$PROMPTS i
     monitor "sendkey esc"
-    for _ in $(seq 1 30); do
+    for i in $(seq 1 30); do
         look
         if [ -z "$SCREEN" ]; then
             clear=$((clear + 1))
@@ -106,7 +148,8 @@ close_welcome() {
             continue
         fi
         clear=0
-        if [ "$SCREEN" = welcome ] && [ "$PROMPTS" != "$prompts" ]; then
+        # Once more after a while: a prompt may have closed on the Escape unseen.
+        if [ "$SCREEN" = welcome ] && { [ "$PROMPTS" != "$prompts" ] || [ "$i" = 10 ]; }; then
             prompts=$PROMPTS
             monitor "sendkey esc"
         fi
@@ -114,9 +157,13 @@ close_welcome() {
     return 1
 }
 
+wait_for_desktop first
+look
+save login
+close_overview
 for _ in $(seq 1 90); do
-    look
     [ -z "$SCREEN" ] || break
+    look
 done
 seen=" "
 while [ "$SCREEN" != welcome ]; do
@@ -126,11 +173,13 @@ while [ "$SCREEN" != welcome ]; do
             [[ "$seen" != *" $SCREEN "* ]] || die "$SCREEN was offered twice"
             seen+="$SCREEN "
             save "$SCREEN"
-            key=alt-s
-            [ "$SCREEN" != privacy ] || key=alt-n
-            # "Start Using" may only take Enter.
-            press "$key" || { [ "$SCREEN" = setup-complete ] && press ret; } ||
-                die "$key did not leave $SCREEN" ;;
+            case "$SCREEN" in
+                privacy) keys=(alt-n) ;;
+                # "Start Using" has no shortcut and is not focused: Tab to it.
+                setup-complete) keys=(tab ret) ;;
+                *) keys=(alt-s) ;;
+            esac
+            press "${keys[@]}" || die "${keys[*]} did not leave $SCREEN" ;;
     esac
 done
 for page in online-accounts ai-assistant; do
@@ -155,16 +204,15 @@ for _ in $(seq 1 90); do
     [ "$new" = "$boot" ] || break
 done
 [ "${new:-$boot}" != "$boot" ] || die "the VM did not come back from the reboot"
-for _ in $(seq 1 60); do
-    ! "${SSH[@]}" pgrep -x runa-tuna >/dev/null || break
-    sleep 5
-done
-"${SSH[@]}" pgrep -x runa-tuna >/dev/null || die "no desktop at the next login"
-sleep 60 # time for a welcome or setup window that should not come
+wait_for_desktop next
 KEYRING_TYPED=0 # the new boot's keyring is locked again
+look
+[ -z "$SCREEN" ] || die "$SCREEN is back at the next login"
+close_overview # a setup window that came back is behind it
 for _ in 1 2 3; do
-    look
     [ -z "$SCREEN" ] || die "$SCREEN is back at the next login"
     sleep 5
+    look
 done
+[ -z "$SCREEN" ] || die "$SCREEN is back at the next login"
 save next-login
