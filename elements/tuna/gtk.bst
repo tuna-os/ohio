@@ -11,8 +11,16 @@
 #   any other). Owner decision on tuna-os/tuna-desktop#1556. Pending
 #   upstream: drop it once GTK ships an equivalent API, and move apps to
 #   that.
+# - 0002 to 0013 are session save and restore (GtkRestorable, GtkStateNode
+#   and GtkApplication saving through them, registered with the
+#   SaveRestore portal): Adrian Vovk's unfinished avovk/async-state-saving
+#   branch, completed for Tuna Desktop (tuna-desktop
+#   docs/design/session-restore.md). Proven there with
+#   scripts/tuna-session-restore-full-proof; drop them once GTK ships it.
+#   They are copies of tuna-desktop's patches/gtk-session-restore: change
+#   them there first (docs/patches.md, scripts/session_patches.py).
 #
-# Only host GTK apps get it: Flatpak apps use the GNOME runtime's GTK.
+# Only host GTK apps get these: Flatpak apps use the GNOME runtime's GTK.
 #
 # Keep the source, dependencies, options and split rules in step with
 # upstream's element; when gnome-build-meta moves GTK to a new release,
