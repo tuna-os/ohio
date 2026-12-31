@@ -201,14 +201,21 @@ def revision(info):
     return value
 
 
-def release_tags(ohio, channel):
-    return git(ohio, "tag", "--list", f"{channel}-[0-9]*").split()
+def release_tags(channel):
+    """Tags of the releases this script published.
+
+    Not every git tag: the repository has Dakota's stable-YYYYMMDD tags.
+    """
+    pages = run("gh", "api", "--paginate", "repos/tuna-os/ohio/releases?per_page=100",
+                "--jq", ".[] | [.tag_name, .name] | @tsv")
+    return [tag for tag, _, title in (line.partition("\t") for line in pages.splitlines())
+            if tag.startswith(f"{channel}-") and title == f"Ohio {tag}"]
 
 
 def previous_release(ohio, channel, new):
     """The released commit nearest before `new` on this channel, or None."""
     found = []
-    for tag in release_tags(ohio, channel):
+    for tag in release_tags(channel):
         commit = git(ohio, "rev-list", "-n", "1", tag).strip()
         if commit != new and is_ancestor(ohio, commit, new):
             count = int(git(ohio, "rev-list", "--count", f"{commit}..{new}"))
@@ -243,7 +250,7 @@ def release_name(ohio, channel, info, new):
             break
     else:
         raise SystemExit(f"no dated {channel} tag holds {new}")
-    taken = set(release_tags(ohio, channel))
+    taken = set(git(ohio, "tag", "--list", f"{channel}-*").split())
     return name if name not in taken else f"{name}-{new[:7]}"
 
 
@@ -251,7 +258,7 @@ def publish(ohio, desktop, channel, verify_key, dry_run):
     info = inspect(f"{IMAGE}:{channel}")
     new = revision(info)
     released = {git(ohio, "rev-list", "-n", "1", tag).strip()
-                for tag in release_tags(ohio, channel)}
+                for tag in release_tags(channel)}
     if new in released:
         print(f"{channel}: {new[:9]} already has a release", file=sys.stderr)
         return
