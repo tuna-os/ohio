@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -271,7 +270,7 @@ class NvidiaMigrateTests(unittest.TestCase):
         self.assertEqual(outside.read_text(), STOCK_MODULES_LOAD)
         self.assertTrue((ml / "nvidia.conf").is_symlink())
 
-    def test_repo_wiring_element_unit_just_proof_and_readme(self) -> None:
+    def test_repo_wiring_element_unit_proof_and_readme(self) -> None:
         element = ELEMENT.read_text()
         self.assertIn("core/sandbox-tools.bst", element)
         self.assertIn("freedesktop-sdk.bst:components/python3.bst", element)
@@ -288,11 +287,6 @@ class NvidiaMigrateTests(unittest.TestCase):
         self.assertIn("Before=systemd-modules-load.service", service)
         self.assertIn("ExecStart=/usr/libexec/ohio-nvidia-migrate boot", service)
 
-        system_just = (ROOT / "files/just-overrides/system.just").read_text()
-        self.assertIn("check-nvidia:", system_just)
-        self.assertIn('migrate-nvidia action="apply":', system_just)
-        self.assertIn("{{ quote(action) }}", system_just)
-
         proof = (ROOT / "scripts/system-proof.sh").read_text()
         self.assertIn("ohio-nvidia-migrate", proof)
 
@@ -300,18 +294,6 @@ class NvidiaMigrateTests(unittest.TestCase):
         self.assertIn("ghcr.io/tuna-os/ohio-nvidia:testing", readme)
         self.assertIn("lspci -nnk", readme)
         self.assertIn("bootc rollback", readme)
-
-        if shutil.which("just"):
-            parsed = subprocess.run(
-                ["just", "--justfile", str(ROOT / "files/just-overrides/system.just"), "--list"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15,
-            )
-            self.assertEqual(parsed.returncode, 0, parsed.stderr)
-            self.assertIn("check-nvidia", parsed.stdout)
-            self.assertIn("migrate-nvidia", parsed.stdout)
 
 
 if __name__ == "__main__":

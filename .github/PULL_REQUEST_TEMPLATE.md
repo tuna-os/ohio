@@ -34,4 +34,4 @@ systemctl status <affected-service>
 ```
 ````
 
-Users will run `ujust verify <issue-number>` which fetches these steps automatically.
+Users follow these steps and report the result in a comment on the issue.

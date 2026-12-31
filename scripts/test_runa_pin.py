@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -26,6 +27,24 @@ class RunaPinTest(unittest.TestCase):
         for pin in (SHA, RUNE, ADWAITA):
             self.assertEqual(synced.count(f"ref: {pin}\n"), 1)
         self.assertEqual(updater.tuna_desktop_commit(synced), SHA)
+
+    def test_rune_is_patched_by_tuna_desktops_own_script(self):
+        # runa/Cargo.toml's code needs the patches of runa/patches/ as well as
+        # rune-adwaita's. A list of its own here misses the ones added upstream.
+        runa = (ELEMENTS / "runa.bst").read_text()
+        directories = {
+            repo: re.search(rf"url: github:{repo}\.git\n  directory: (.*)\n", runa).group(1)
+            for repo in updater.RUNA_DEPENDENCIES
+        }
+        self.assertIn(
+            f"runa/setup {directories['anomalyco/rune']} {directories['hanthor/rune-adwaita']}\n",
+            runa,
+        )
+        # The script copies the sources to .deps and refuses one that is there.
+        for directory in directories.values():
+            self.assertNotIn(".deps", directory)
+        # It applies the patches with git.
+        self.assertIn("- freedesktop-sdk.bst:components/git.bst\n", runa)
 
     def test_describe_style_ref_is_read_by_commit(self):
         self.assertEqual(updater.tuna_desktop_commit(f"  ref: v1.0.0-beta.4-6025-g{SHA}\n"), SHA)

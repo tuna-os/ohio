@@ -14,7 +14,7 @@ metadata:
 ## When to Use
 
 - Adding, editing, or testing end-user convenience recipes in `files/just-overrides/default.just`
-- Modifying Dakota-local data donation commands (`ujust confirm`, `ujust verify`); `ujust report` itself ships from common and launches the Report a Problem app
+- Removing a recipe: Ohio is replacing ujust with its settings apps (Control Center and Tuna Settings). Do not add new recipes
 - Handling CLI interaction tools like Charm `gum`, desktop notifications, or system diagnostics
 
 ## When NOT to Use

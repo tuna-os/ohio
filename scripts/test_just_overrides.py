@@ -33,6 +33,13 @@ def _iter_variable_refs(node: object):
 
 
 class JustOverridesTests(unittest.TestCase):
+    def test_no_recipe_acts_on_the_dakota_repository(self) -> None:
+        # ujust confirm/verify comment on issues, so the wrong repo posts on
+        # another project (tuna-os/ohio#595).
+        for path in JUSTFILES:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(), r"projectbluefin/dakota(?!#)")
+
     def test_all_justfiles_parse(self) -> None:
         self.assertTrue(JUSTFILES, "No .just files found in files/just-overrides")
         for path in JUSTFILES:
@@ -44,6 +51,22 @@ class JustOverridesTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 _dump_just(path)
+
+    def test_recipes_replaced_by_apps_stay_removed(self) -> None:
+        # Ohio is replacing ujust with its settings apps; these need no new UI.
+        removed = {
+            "clean-system", "logs-this-boot", "logs-last-boot", "file-issue",
+            "confirm", "verify", "bios-info", "benchmark", "device-info",
+            "bluefin-cli", "install-system-flatpaks", "bluefin-apps",
+            "check-pam", "migrate-pam", "check-pam-keyring",
+            "migrate-pam-keyring", "check-nvidia", "migrate-nvidia",
+            "update", "report",
+        }
+        for path in JUSTFILES:
+            with self.subTest(justfile=path.name):
+                data = _dump_just(path)
+                names = set(data["recipes"]) | set(data["aliases"])
+                self.assertEqual(names & removed, set())
 
     def test_no_global_positional_arguments(self) -> None:
         for path in JUSTFILES:

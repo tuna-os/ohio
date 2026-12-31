@@ -225,7 +225,7 @@ class Policy(unittest.TestCase):
     def test_ujust_opt_in_names_the_same_action(self):
         recipes = (ROOT / "files/just-overrides/default.just").read_text()
         recipe = recipes[recipes.index("toggle-session-switch:"):]
-        recipe = recipe[:recipe.index("\n\n# ")]
+        recipe = recipe.split("\n\n# ")[0]
         self.assertIn(f'action.id == "{ACTION_ID}"', recipe)
         self.assertRegex(recipe, r"subject\.local && subject\.active")
         self.assertIn("/etc/polkit-1/rules.d/", recipe)

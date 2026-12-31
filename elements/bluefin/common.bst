@@ -33,8 +33,8 @@ sources:
 # Tuna, #172) and send Help to TunaOS and Ohio's issue form (#163).
 - kind: patch
   path: patches/common/0011-chairlift-tuna-config.patch
-# Report a Problem has no Ohio route in bluefin-report: `ujust report` and
-# the launcher open Ohio's issue form instead (#163).
+# Report a Problem has no Ohio route in bluefin-report: the launcher opens
+# Ohio's issue form instead (#163).
 - kind: patch
   path: patches/common/0012-report-ohio-issue-form.patch
 # uwelcome: point issues and docs links at Ohio's issue form and tunaos.org/docs (#462).
@@ -156,19 +156,23 @@ config:
     rm -f "%{install-root}%{sysconfdir}/sudoers.d/001-bootc"
 
     # Automatic updates are tuna/updates.bst's timers, not uupd. Drop common's
-    # uupd units and their triggers, and point `ujust update` at the new
-    # units. Fail if upstream renames them, so uupd cannot come back unseen.
+    # uupd units and their triggers. Fail if upstream renames them, so uupd
+    # cannot come back unseen.
     UNITS="%{install-root}%{prefix}/lib/systemd/system"
-    UPDATE_JUST="%{install-root}%{datadir}/ublue-os/just/update.just"
-    if [ ! -f "$UNITS/uupd.timer" ] || [ "$(sed -n '/uupd\.timer/p' "$UPDATE_JUST" | wc -l)" != 1 ]; then
-      echo "ERROR: common's uupd timer or ujust update changed upstream; re-fit the replacement" >&2
+    if [ ! -f "$UNITS/uupd.timer" ]; then
+      echo "ERROR: common's uupd timer changed upstream; re-fit the replacement" >&2
       exit 1
     fi
     rm -rf "$UNITS"/uupd*.service "$UNITS"/uupd*.timer "$UNITS"/uupd.service.d \
       "%{install-root}%{prefix}/lib/systemd/system-preset/01-uupd.preset" \
       "%{install-root}%{prefix}/lib/udev/rules.d/99-uupd-on-ac.rules" \
       "%{install-root}%{datadir}/polkit-1/rules.d/uupd.rules"
-    sed -i 's/uupd\.\(timer\|service\)/tuna-update.\1/g' "$UPDATE_JUST"
+
+    # Ohio is dropping ujust for its settings apps. These two common files hold
+    # only `update` and `report`, which Control Center and the Report a Problem
+    # launcher already do. `rm` without -f fails if upstream renames either.
+    rm "%{install-root}%{datadir}/ublue-os/just/update.just" \
+      "%{install-root}%{datadir}/ublue-os/just/60-report.just"
 
     # GNOME's Extension Manager installs GNOME Shell extensions, which Tuna
     # Desktop cannot run; Tuna's own Extensions app replaces it. Drop
@@ -338,7 +342,6 @@ config:
     # System Update, Community and Documentation launchers duplicate Control Center,
     # which already provides updates, the Community discussions link and the Bluefin
     # PDF docs on Dakota. Drop the three icons common ships for Bluefin/bluefin-lts.
-    # The `ujust update` command itself is untouched; only the duplicate icons go.
     rm -f "%{install-root}%{datadir}/applications/system-update.desktop"
     rm -f "%{install-root}%{datadir}/applications/discourse.desktop"
     rm -f "%{install-root}%{datadir}/applications/documentation.desktop"

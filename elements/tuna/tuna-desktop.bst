@@ -7,11 +7,6 @@
 # package recipe, packaging/arch/PKGBUILD `package()`, including the opt-in
 # agent features (tuna-os/ohio#237); the agent quota meter (tuna-desktop#1919)
 # arrives with the extension ports below.
-#
-# Ohio carries patches in patches/tuna-desktop/:
-# - 0001 replays dimming after the owned connector resumes scanout
-#   (tuna-os/ohio#191).
-# Drop it once tuna-os/tuna-desktop ships the fix.
 
 kind: manual
 
@@ -19,9 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7230-ge378f6234cfb2d27881b25f8414fad4dfaada35e
-- kind: patch_queue
-  path: patches/tuna-desktop
+  ref: v1.0.0-beta.4-7353-ge704b4e14c9cfbb6c0266855ec3d95dae8d5c64a
 - kind: cargo2
   url: crates:crates
   ref:
@@ -3548,7 +3541,8 @@ config:
     done
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host \
-      -p tuna-x11-frames -p tuna-greeter -p tuna-identityd $ports $agents
+      -p tuna-x11-frames -p tuna-greeter -p tuna-identityd \
+      -p tuna-extensions-app $ports $agents
 
   install-commands:
   - |
@@ -3629,13 +3623,15 @@ config:
   # upstream schemas they read in place, as packaging/arch/PKGBUILD
   # installs them. Each step is skipped while the tracked source predates it.
   - |
-    if [ -x target/release/tuna-extensions ]; then
-      install -Dm0755 target/release/tuna-extensions "%{install-root}%{bindir}/tuna-extensions"
-      install -Dm0644 share/applications/org.tuna.Extensions.desktop \
-        "%{install-root}%{datadir}/applications/org.tuna.Extensions.desktop"
-      install -Dm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
-        "%{install-root}%{datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg"
-    fi
+    install -Dm0755 target/release/tuna-extensions "%{install-root}%{bindir}/tuna-extensions"
+    install -Dm0644 share/applications/org.tuna.Extensions.desktop \
+      "%{install-root}%{datadir}/applications/org.tuna.Extensions.desktop"
+    install -Dm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
+      "%{install-root}%{datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg"
+    install -Dm0644 share/dbus-1/services/org.tuna.Extensions.service \
+      "%{install-root}%{datadir}/dbus-1/services/org.tuna.Extensions.service"
+    install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini \
+      "%{install-root}%{datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
     for port in target/release/tuna-ext-*; do
       [ -x "$port" ] && [ -f "$port" ] || continue
       install -Dm0755 "$port" "%{install-root}%{prefix}/libexec/tuna-extensions/$(basename "$port")"

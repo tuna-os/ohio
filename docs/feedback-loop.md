@@ -8,6 +8,11 @@ This feedback loop design is inherited from Dakota, Ohio's upstream, and the
 machinery described here (ujust report/confirm/verify, Prow, actionadon) is
 Ohio's live workflow.
 
+Ohio no longer ships `ujust report`, `ujust confirm` or `ujust verify`: they
+posted to Dakota. Read them below as Dakota's commands. In Ohio, **Report a
+Problem** opens the issue form, and confirmations and verifications are issue
+comments.
+
 This is not telemetry. Ohio never phones home. Every piece of data is donated
 by a human who reviews it first and owns it afterward.
 

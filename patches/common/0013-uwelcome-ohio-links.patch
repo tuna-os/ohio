@@ -3,13 +3,30 @@ Upstream-Status: Inappropriate [Ohio specific]
 uwelcome's system config points its "issues" and "docs" links at
 projectbluefin.io. Point them at Ohio's issue form and tunaos.org/docs
 instead (matching ChairLift's Help links in 0011-chairlift-tuna-config.patch,
-tuna-os/ohio#462).
+tuna-os/ohio#462). Drop the banner's `ujust bluefin-cli` and `ujust report`
+lines: Ohio removed both recipes in favour of its apps.
 Exit: never; Ohio-only.
 
+diff --git a/system_files/shared/etc/uwelcome/config.toml b/system_files/shared/etc/uwelcome/config.toml
+index 369ccf3..dd8cd19 100644
 --- a/system_files/shared/etc/uwelcome/config.toml
 +++ b/system_files/shared/etc/uwelcome/config.toml
-@@ -30,8 +30,8 @@ desc = "cmd_report"
+@@ -16,22 +16,14 @@ desc = "cmd_list"
+ cmd = "uwelcome toggle"
+ desc = "banner_toggle"
  
+-[[commands]]
+-cmd = "ujust bluefin-cli"
+-desc = "term_bling"
+-
+ [[commands]]
+ cmd = "brew help"
+ desc = "cli_pkg"
+ 
+-[[commands]]
+-cmd = "ujust report"
+-desc = "cmd_report"
+-
  [[links]]
  name = "issues"
 -url = "https://issues.projectbluefin.io/"
