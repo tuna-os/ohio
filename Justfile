@@ -180,6 +180,7 @@ validate:
     python3 -m unittest scripts.test_check_aurora_image
     python3 -m unittest scripts.test_bluefin_cli_migrate
     python3 -m unittest scripts.test_launcher_icons
+    python3 -m unittest scripts.test_chairlift_channels
     python3 -m unittest scripts.test_boot_tmpfiles
     python3 -m unittest scripts.test_show_apps_icon
     python3 -m unittest scripts.test_zsh_brew_path
