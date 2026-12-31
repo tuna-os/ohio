@@ -26,6 +26,7 @@ on:
       - 'scripts/initial-setup-proof-prepare.sh'
       - 'scripts/initial-setup-walk.sh'
       - 'scripts/first-login-proof.sh'
+      - 'scripts/keyring-prompt.sh'
       - 'scripts/tuna-setup-proof-prepare.sh'
       - 'scripts/desktop-proof-prepare.sh'
       - 'scripts/desktop-fastfetch-proof.sh'

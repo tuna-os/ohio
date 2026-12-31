@@ -9,6 +9,7 @@
 set -euo pipefail
 
 PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT=${5:?}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SSH=(sshpass -p "$PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
      -o LogLevel=ERROR -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@127.0.0.1")
 mkdir -p "$OUT"
@@ -19,19 +20,42 @@ n=0
 monitor() {
     local prefix=""
     test -w "$MONITOR" || prefix=sudo
-    echo "$1" | $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
+    echo "$1" | timeout 20 $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
 }
 
-# Screendump and read it: sets TEXT and SCREEN, the name of what is up.
+# shellcheck source=scripts/keyring-prompt.sh
+. "$HERE/keyring-prompt.sh"
+
+# Screendump and read it: sets TEXT and SCREEN, the name of what is up, empty
+# when no title is read. A keyring prompt covers whatever is under it, so it is
+# cleared first; PROMPTS counts them.
+PROMPTS=0
 look() {
-    rm -f "$WORK/shot.ppm"
-    monitor "screendump $WORK/shot.ppm"
-    sleep 2
-    [ -r "$WORK/shot.ppm" ] || sudo chown "$(id -u):$(id -g)" "$WORK/shot.ppm"
+    local tries=0 entry
+    while :; do
+        rm -f "$WORK/shot.ppm"
+        monitor "screendump $WORK/shot.ppm"
+        sleep 2
+        [ -r "$WORK/shot.ppm" ] || sudo chown "$(id -u):$(id -g)" "$WORK/shot.ppm"
+        keyring_prompt_up "$WORK/shot.ppm" || break
+        [ "$tries" -lt 9 ] || die "the keyring prompt stays up"
+        # One action per screendump: a key sent after the prompt has closed
+        # reaches what is under it, and Escape closes the welcome.
+        if [ "$KEYRING_TYPED" = 1 ] && (( tries % 2 == 0 )); then
+            click_cancel
+        else
+            dismiss_keyring_prompt "$WORK/shot.ppm"
+        fi
+        tries=$((tries + 1))
+        PROMPTS=$((PROMPTS + 1))
+        sleep 5
+    done
+    # keyring.txt is the thresholded copy's text: tesseract reads nothing from a
+    # dark shell dialog, such as the welcome, without it.
     TEXT=$(convert "$WORK/shot.ppm" -colorspace Gray -resize 200% png:- | tesseract - - --psm 11 2>/dev/null || true)
-    local entry
+    TEXT+=$'\n'$(cat "$WORK/keyring.txt")
     SCREEN=""
-    for entry in "take tour:welcome" "keyring:keyring" "ai assistant:ai-assistant" \
+    for entry in "take tour:welcome" "ai assistant:ai-assistant" \
         "online accounts:online-accounts" "your phone:phone" "tailscale:tailscale" \
         "setup complete:setup-complete" "privacy:privacy"; do
         if grep -qi "${entry%:*}" <<< "$TEXT"; then
@@ -53,13 +77,39 @@ die() {
     exit 1
 }
 
-# press <key>: send it and wait for another screen.
+# press <key>: send it and wait for another titled screen. A frame with no title
+# (a page slide, the bare desktop before the welcome) is not one yet.
 press() {
-    local before=$SCREEN
+    local before=$SCREEN prompts=$PROMPTS
     monitor "sendkey $1"
-    for _ in $(seq 1 15); do
+    for _ in $(seq 1 30); do
         look
+        [ -n "$SCREEN" ] || continue
         [ "$SCREEN" = "$before" ] || return 0
+        # A keyring prompt that came up just now may have taken the key.
+        [ "$PROMPTS" = "$prompts" ] || { prompts=$PROMPTS; monitor "sendkey $1"; }
+    done
+    SCREEN=$before # the page not left, also when the last frame had no title
+    return 1
+}
+
+# Escape the welcome. It is closed after three looks in a row with no title:
+# one missed read is not a closed window.
+close_welcome() {
+    local clear=0 prompts=$PROMPTS
+    monitor "sendkey esc"
+    for _ in $(seq 1 30); do
+        look
+        if [ -z "$SCREEN" ]; then
+            clear=$((clear + 1))
+            [ "$clear" -lt 3 ] || return 0
+            continue
+        fi
+        clear=0
+        if [ "$SCREEN" = welcome ] && [ "$PROMPTS" != "$prompts" ]; then
+            prompts=$PROMPTS
+            monitor "sendkey esc"
+        fi
     done
     return 1
 }
@@ -72,7 +122,6 @@ seen=" "
 while [ "$SCREEN" != welcome ]; do
     case "$SCREEN" in
         "") die "no Initial Setup page and no welcome on screen" ;;
-        keyring) press esc || die "the keyring prompt stays up" ;;
         *)
             [[ "$seen" != *" $SCREEN "* ]] || die "$SCREEN was offered twice"
             seen+="$SCREEN "
@@ -90,7 +139,7 @@ done
 
 save welcome
 ! grep -qiE 'online accounts|ai assistant|agent|sign in' <<< "$TEXT" || die "the welcome asks about accounts or agents"
-press esc || die "Escape did not close the welcome"
+close_welcome || die "Escape did not close the welcome"
 save welcome-closed
 
 agent=$("${SSH[@]}" gsettings get org.tuna.shell default-agent)
@@ -107,11 +156,15 @@ for _ in $(seq 1 90); do
 done
 [ "${new:-$boot}" != "$boot" ] || die "the VM did not come back from the reboot"
 for _ in $(seq 1 60); do
-    ! "${SSH[@]}" pgrep -f tuna-shell >/dev/null || break
+    ! "${SSH[@]}" pgrep -x runa-tuna >/dev/null || break
     sleep 5
 done
-"${SSH[@]}" pgrep -f tuna-shell >/dev/null || die "no desktop at the next login"
+"${SSH[@]}" pgrep -x runa-tuna >/dev/null || die "no desktop at the next login"
 sleep 60 # time for a welcome or setup window that should not come
-look
-[ -z "$SCREEN" ] || die "$SCREEN is back at the next login"
+KEYRING_TYPED=0 # the new boot's keyring is locked again
+for _ in 1 2 3; do
+    look
+    [ -z "$SCREEN" ] || die "$SCREEN is back at the next login"
+    sleep 5
+done
 save next-login
