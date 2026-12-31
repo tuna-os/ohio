@@ -7,11 +7,6 @@
 # package recipe, packaging/arch/PKGBUILD `package()`, including the opt-in
 # agent features (tuna-os/ohio#237); the agent quota meter (tuna-desktop#1919)
 # arrives with the extension ports below.
-#
-# Ohio carries patches in patches/tuna-desktop/:
-# - 0001 replays dimming after the owned connector resumes scanout
-#   (tuna-os/ohio#191).
-# Drop it once tuna-os/tuna-desktop ships the fix.
 
 kind: manual
 
@@ -19,9 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7230-ge378f6234cfb2d27881b25f8414fad4dfaada35e
-- kind: patch_queue
-  path: patches/tuna-desktop
+  ref: v1.0.0-beta.4-7353-ge704b4e14c9cfbb6c0266855ec3d95dae8d5c64a
 - kind: cargo2
   url: crates:crates
   ref:
