@@ -184,6 +184,7 @@ validate:
     python3 -m unittest scripts.test_zsh_brew_path
     python3 -m unittest scripts.test_sudoers
     python3 -m unittest scripts.test_extract_modules
+    python3 -m unittest scripts.test_noto_cjk
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst show --deps all tuna/gvfs-google-drive.bst
