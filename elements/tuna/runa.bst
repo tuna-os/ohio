@@ -22,11 +22,11 @@ sources:
   ref: e704b4e14c9cfbb6c0266855ec3d95dae8d5c64a
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
-  directory: runa/.deps/rune-adwaita
+  directory: runa-sources/rune-adwaita
   ref: a34aef8e28b60156f28313b7de3963abde058afd
 - kind: git_repo
   url: github:anomalyco/rune.git
-  directory: runa/.deps/rune
+  directory: runa-sources/rune
   ref: fe9b5cfd5409a32d66958d3ecad4645197ae2c75
 - kind: cargo2
   url: crates:crates
@@ -1321,7 +1321,7 @@ build-depends:
 - freedesktop-sdk.bst:components/llvm.bst
 - freedesktop-sdk.bst:public-stacks/buildsystem-make.bst
 - freedesktop-sdk.bst:components/pkg-config.bst
-- freedesktop-sdk.bst:components/patch.bst
+- freedesktop-sdk.bst:components/git.bst
 
 depends:
 - tuna/tuna-desktop.bst
@@ -1340,14 +1340,11 @@ depends:
 config:
   build-commands:
   - |
-    # As runa/setup does with a network: the revisions have to match, and
-    # Rune gets rune-adwaita's patches, in the order of their names.
+    # tuna-desktop's own script, without a network: it checks that the
+    # revisions match, puts both checkouts in runa/.deps and patches them.
+    # Which patches the code needs changes from commit to commit.
+    runa/setup runa-sources/rune runa-sources/rune-adwaita
     cd runa
-    rune=$(sed -n 's/^rune = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
-    grep -q "anomalyco/rune\", rev = \"$rune\"" .deps/rune-adwaita/Cargo.toml
-    for patch in .deps/rune-adwaita/patches/rune-*.patch; do
-      patch -d .deps/rune -p1 < "$patch"
-    done
     # runa/Cargo.toml asks for fat LTO in one codegen unit, and linking
     # even one program that way runs a build runner out of memory. Thin LTO
     # fits; one program at a time keeps the peak down.
