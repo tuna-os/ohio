@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 
 class Setup(Adw.Application):
@@ -57,7 +57,17 @@ class Setup(Adw.Application):
         self.link = Gtk.LinkButton(
             uri="https://tailscale.com", label="Open sign-in page", visible=False
         )
+        self.link.connect("activate-link", self.open_link)
         content.append(self.link)
+        # The address stays readable: opening it can fail even with a browser.
+        self.address = Gtk.Label(
+            selectable=True, wrap=True, max_width_chars=48, visible=False
+        )
+        self.address.set_wrap_mode(Pango.WrapMode.CHAR)
+        content.append(self.address)
+        self.copy = Gtk.Button(label="Copy sign-in link", visible=False)
+        self.copy.connect("clicked", self.copy_address)
+        content.append(self.copy)
         self.spinner = Gtk.Spinner()
         content.append(self.spinner)
         self.button = Gtk.Button(label="Set up Tailscale")
@@ -94,22 +104,51 @@ class Setup(Adw.Application):
             )
             return GLib.SOURCE_REMOVE
         self.link.set_uri(uri)
+        self.address.set_label(uri)
+        self.address.set_visible(True)
+        self.copy.set_visible(True)
+        # Opening the link with no browser only shows an "Open With" window
+        # with no apps in it.
+        if Gio.AppInfo.get_default_for_uri_scheme("https") is None:
+            self.link.set_visible(False)
+            self.update(
+                "No web browser was found. Open this address on your phone or "
+                "another computer to sign in."
+            )
+            return GLib.SOURCE_REMOVE
         self.link.set_visible(True)
         self.update(
-            "Finish signing in in your browser. Your tailnet may also require device approval."
+            "Finish signing in in your browser. You can also open this address "
+            "on another device. Your tailnet may require device approval."
         )
-        Gio.AppInfo.launch_default_for_uri_async(uri, None, None, self.browser_opened)
+        self.open_link(self.link)
         return GLib.SOURCE_REMOVE
+
+    def open_link(self, link):
+        # Start the browser from here. LinkButton's own handler asks the
+        # desktop portal, which can offer no apps although one is installed.
+        Gio.AppInfo.launch_default_for_uri_async(
+            link.get_uri(), None, None, self.browser_opened
+        )
+        return True
+
+    def copy_address(self, _button):
+        self.window.get_clipboard().set(self.address.get_label())
 
     def browser_opened(self, _source, result):
         try:
             Gio.AppInfo.launch_default_for_uri_finish(result)
         except GLib.Error:
-            self.update("Could not open the browser. Use the sign-in link above.")
+            self.update("Could not open the browser. Copy the address below.")
+
+    def hide_link(self):
+        self.link.set_visible(False)
+        self.address.set_visible(False)
+        self.copy.set_visible(False)
 
     def start(self, _button):
         self.button.set_sensitive(False)
-        self.link.set_visible(False)
+        self.hide_link()
         self.spinner.start()
         self.update("Waiting for administrator approval…")
         threading.Thread(target=self.configure, daemon=True).start()
@@ -205,7 +244,7 @@ class Setup(Adw.Application):
                 "Tailscale is connected. You can now use its Quick Settings controls."
             )
             self.spinner.stop()
-            self.link.set_visible(False)
+            self.hide_link()
             self.button.set_visible(False)
         return GLib.SOURCE_REMOVE
 
