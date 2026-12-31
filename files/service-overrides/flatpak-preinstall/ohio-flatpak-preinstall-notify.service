@@ -1,0 +1,14 @@
+[Unit]
+Description=Notify user of first-boot Flatpak preinstall progress
+Documentation=https://github.com/tuna-os/ohio/issues/458
+ConditionUser=!@system
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=exec
+ExecCondition=/bin/sh -c 'case "$USER" in gdm*) exit 1;; esac; case "$HOME" in /run/gdm*) exit 1;; esac'
+ExecStart=/usr/libexec/ohio-flatpak-preinstall-notify
+
+[Install]
+WantedBy=graphical-session.target
