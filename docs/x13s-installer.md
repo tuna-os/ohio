@@ -27,6 +27,10 @@ sha256sum -c ohio-x13s-installer.iso.sha256
 In the live session the audio DSP is off, because loading it resets USB. Sound
 and battery status are missing there; the installed system loads it.
 
+The Bluetooth chip has no address of its own, so the image derives one from the
+machine ID at startup. To use another, such as the one Windows shows, write it to
+`/etc/x13s/bt-address.conf` and restart.
+
 The installed system updates from `ghcr.io/tuna-os/ohio-x13s:installer`. The
 workflow moves that tag only after the ISO made from the same image has passed
 the VM test. Until then the image is `:installer-candidate`.

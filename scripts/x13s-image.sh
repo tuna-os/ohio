@@ -77,7 +77,11 @@ mkdir -p "$work/add/usr/lib/modules/$kver"
 cp "$work/full/usr/lib/modules/$kver"/modules.* "$work/add/usr/lib/modules/$kver/"
 
 # The kernel unpacks concatenated archives in order, so later files win.
-cp "$repo/files/x13s/ov5675.yaml" "$work/context/ov5675.yaml"
+cp "$repo"/files/x13s/{ov5675.yaml,x13s-camera.conf,bt-address.py,x13s-bt-address.service,90-x13s-wifi.conf,*.rules} \
+    "$work/context/"
+# systemd ignores a unit in .wants that is not a link. COPY keeps links only inside a directory.
+mkdir "$work/context/wants"
+ln -s ../x13s-bt-address.service "$work/context/wants/x13s-bt-address.service"
 cp "$kdir/initramfs.img" "$work/context/initramfs.img"
 (cd "$work/add" && find usr | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) |
     zstd -q -19 >>"$work/context/initramfs.img"
@@ -114,6 +118,13 @@ COPY vmlinuz /usr/lib/modules/$kver/vmlinuz
 COPY 10-x13s.toml /usr/lib/bootc/kargs.d/10-x13s.toml
 # Colour matrix for the front camera (from tihonove/x13s-camera-tuning, CC0).
 COPY ov5675.yaml /usr/share/libcamera/ipa/softisp/ov5675.yaml
+COPY x13s-camera.conf /usr/lib/modules-load.d/x13s-camera.conf
+COPY *.rules /usr/lib/udev/rules.d/
+COPY 90-x13s-wifi.conf /usr/lib/NetworkManager/conf.d/90-x13s-wifi.conf
+# The Bluetooth controller stays hidden until it is given an address.
+COPY bt-address.py /usr/libexec/x13s-bt-address
+COPY x13s-bt-address.service /usr/lib/systemd/system/x13s-bt-address.service
+COPY wants/ /usr/lib/systemd/system/bluetooth.service.wants/
 EOT
 podman image unmount "$base" >/dev/null
 podman build -q --pull=never --platform linux/arm64 -t "$target" "$work/context"
