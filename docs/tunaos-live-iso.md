@@ -32,7 +32,7 @@ debug ISO → fisherman install over SSH → reboot → (LUKS: Plymouth prompt, 
    Ohio's own `00-defaults.toml` (files/bootc-install) is kept.
 2. `just container ohio` builds `ohio/Containerfile`: a Debian stage builds a
    dmsquash-live initramfs from Ohio's kernel modules (with the
-   `95ohio-isofile` Ventoy module and Ohio's bgrt Plymouth theme), then the
+   `95ohio-isofile` Ventoy module and Ohio's Plymouth theme), then the
    final stage installs the installer Flatpak (`ohio/src/install-flatpaks.sh`)
    and the live session (`ohio/src/configure-live.sh`).
 3. `scripts/embed-oci-payload.sh` exports the prepared image as a zstd OCI
@@ -40,7 +40,11 @@ debug ISO → fisherman install over SSH → reboot → (LUKS: Plymouth prompt, 
    `/etc/bootc-installer/media-input.json` from its manifest and config.
    `usr-lib-tunaos-payload.mount` binds it read-only in the live session.
 4. `ohio/src/build-iso.sh` assembles a systemd-boot UEFI ISO, volume
-   `OHIO_LIVE`. The live command line has `splash` and no `quiet`.
+   `OHIO_LIVE`. The live command line has `splash` and no `quiet`. The live
+   splash also says that starting from a USB drive can take a few minutes
+   (`96ohio-plymouth` adds it to the initramfs copy of the theme, so an
+   installed system does not show it). It is only seen where Plymouth draws
+   its graphical splash.
 
 The live session:
 
