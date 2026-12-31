@@ -90,7 +90,7 @@ fi
 case "$*" in
 *"pgrep -x runa-tuna"*) [ -e "$FAKE/shell" ] ;;
 *pgrep*) exit 1 ;;
-*GetWindows*) echo "org.tunaos.Setup has-focus true" ;;
+*GetWindows*) bash -c "${!#}" ;;
 *default-agent*) cat "$FAKE/agent" ;;
 *accounts.conf*) echo 0 ;;
 *boot_id*) cat "$FAKE/boot" ;;
@@ -98,6 +98,10 @@ case "$*" in
 esac
 ''',
     "sleep": "",
+    # The guest's side of the report. gdbus prints the window list on one line.
+    "gdbus": 'printf "%03000d org.tunaos.Setup has-focus true\\n" 0\n',
+    "ps": 'echo "900 u S /usr/bin/tuna-setup"\n',
+    "sudo": '[ "$*" != "-n bootc status" ] || echo "Booted image: ohio:testing"\n',
 }
 
 
@@ -166,7 +170,10 @@ class FirstLoginProofTests(unittest.TestCase):
 
     def test_reports_the_guest_when_it_fails(self) -> None:
         result = self.run_proof(pages=["Privacy [Stuck]"] + PAGES[1:])[0]
-        self.assertIn("org.tunaos.Setup has-focus true", result.stderr)
+        report = result.stderr.replace("\n", "")
+        self.assertIn("org.tunaos.Setup has-focus true", report)
+        self.assertIn("/usr/bin/tuna-setup", report)
+        self.assertIn("Booted image: ohio:testing", report)
         self.assertNotIn("Next and Skip", result.stderr)
 
     def test_fails_when_escape_leaves_the_welcome_up(self) -> None:

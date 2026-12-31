@@ -50,6 +50,12 @@ class TunaSetupProofPrepareTests(unittest.TestCase):
         self.assertTrue(wants.is_symlink())
         self.assertIn("OHIO_TUNA_SETUP_OK", (self.etc / "ohio-e2e/tuna-setup-proof.sh").read_text())
 
+    def test_the_compositor_answers_the_guest_report(self) -> None:
+        # first-login-proof.sh asks for the window list over SSH, which the
+        # compositor refuses unless its own environment allows it.
+        self.assertEqual((self.etc / "environment.d/90-ohio-e2e.conf").read_text(),
+                         "TUNA_INTROSPECT_UNRESTRICTED=1\n")
+
 
 if __name__ == "__main__":
     unittest.main()

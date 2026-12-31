@@ -73,13 +73,17 @@ save() {
 }
 
 # What the guest says about its windows (has-focus), processes and image, for
-# the job output. Best effort: the VM may be what failed.
+# the job output. Best effort: the VM may be what failed. The compositor lists
+# its windows here only because tuna-setup-proof-prepare.sh allows it, on one
+# long line, so that is folded rather than cut.
 guest_report() {
     echo "== guest at the failure"
     timeout 60 "${SSH[@]}" 'gdbus call --session --timeout 10 --dest org.gnome.Shell.Introspect \
-            --object-path /org/gnome/Shell/Introspect --method org.gnome.Shell.Introspect.GetWindows
-        ps -eo pid,user,stat,args | grep -E "tuna|runa|initial-setup|keyring|gcr" | grep -v grep
-        sudo -n bootc status' 2>&1 | cut -c1-2000 | head -n 80 || true
+            --object-path /org/gnome/Shell/Introspect \
+            --method org.gnome.Shell.Introspect.GetWindows 2>&1 | fold -w 300 | head -n 40
+        ps -eo pid,user,stat,args | grep -E "tuna|runa|initial-setup|keyring|gcr" | grep -v grep |
+            cut -c1-300 | head -n 30
+        sudo -n bootc status 2>&1 | head -n 30' 2>&1 || true
 }
 
 die() {
