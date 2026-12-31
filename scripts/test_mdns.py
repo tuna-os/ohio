@@ -59,7 +59,15 @@ def proof_section() -> str:
     return text[start:text.index('echo "Enterprise login clients (#116)"', start)]
 
 
-def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> str:
+OHIO_HOSTS = (
+    "hosts: mymachines files myhostname mdns4_minimal [NOTFOUND=return] "
+    "resolve [!UNAVAIL=return] dns"
+)
+
+
+def run_proof(
+    *, dropin: bool = True, optional: bool = False, nsswitch: str = OHIO_HOSTS, **fakes: str
+) -> str:
     """Run the proof's mDNS section against stubbed commands; return its output."""
     values = {
         "ACTIVE": "active",
@@ -95,6 +103,8 @@ def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> s
         section = proof_section()
         if DROPIN not in section:
             raise AssertionError(f"the mDNS section does not check {DROPIN}")
+        fake_nsswitch = Path(tmp) / "nsswitch.conf"
+        fake_nsswitch.write_text(nsswitch + "\n")
         script = (
             "set -uo pipefail\n"
             'fails=0\nok() { echo "  ok: $*"; }\n'
@@ -106,7 +116,7 @@ def run_proof(*, dropin: bool = True, optional: bool = False, **fakes: str) -> s
             '  if [ -n "$JOURNAL" ]; then printf "%s\\n" "$JOURNAL"\n'
             '  elif [ -z "$quiet" ]; then echo "-- No entries --"; fi\n'
             '}\n'
-            + section.replace(DROPIN, str(fake_dropin))
+            + section.replace(DROPIN, str(fake_dropin)).replace("/etc/nsswitch.conf", str(fake_nsswitch))
             + 'echo "fails=$fails"\n'
         )
         env = {
@@ -130,7 +140,7 @@ class MdnsProofTests(unittest.TestCase):
         out = run_proof()
         self.assertIn("fails=0\n", out)
         self.assertNotIn("skipped", out)
-        self.assertEqual(out.count("  ok: "), 5, out)
+        self.assertEqual(out.count("  ok: "), 6, out)
 
     def test_inactive_avahi_fails(self) -> None:
         self.assert_one_failure(run_proof(ACTIVE="inactive"), "avahi-daemon.service is inactive")
@@ -161,6 +171,18 @@ class MdnsProofTests(unittest.TestCase):
     def test_unresolved_local_name_fails(self) -> None:
         self.assert_one_failure(run_proof(MODULE_ADDR=""), "nss-mdns does not resolve ohio-2.local")
         self.assert_one_failure(run_proof(HOSTS_ADDR=""), "the hosts line does not resolve ohio-2.local")
+
+    def test_hosts_line_without_mdns_before_resolve_fails(self) -> None:
+        # A machine's own .local name resolves through myhostname or resolved
+        # even with systemd's stock file, so the line itself is checked (#594).
+        for hosts in (
+            "hosts: mymachines resolve [!UNAVAIL=return] files myhostname dns",
+            "hosts: files resolve [!UNAVAIL=return] mdns4_minimal [NOTFOUND=return] dns",
+            "hosts: files resolve # mdns4_minimal resolve",
+        ):
+            with self.subTest(hosts):
+                out = run_proof(nsswitch=hosts)
+                self.assert_one_failure(out, "the hosts line lacks mdns4_minimal before resolve")
 
     def test_no_name_from_avahi_fails(self) -> None:
         self.assert_one_failure(run_proof(FQDN=""), "avahi gave no host name")
