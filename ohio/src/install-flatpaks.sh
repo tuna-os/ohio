@@ -82,6 +82,9 @@ fi
 # live system's whole Flatpak installation to the target, so an offline install
 # has them and the first boot downloads nothing (tuna-os/ohio#630). The wrapper
 # is the first-boot service's own: it fails when a published app is missing.
+# Apps with extra data (the FlatPark ones) unpack it under bwrap, which needs a
+# writable /proc/sys; the build container's is read-only, so mount a new /proc.
+mount -t proc proc /proc
 LC_ALL=C.UTF-8 /usr/libexec/ohio-flatpak-preinstall
 
 DECLARED=$(/usr/bin/python3 -I -c '
