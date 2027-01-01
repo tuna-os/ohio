@@ -463,7 +463,7 @@ def _format_report(result: dict[str, Any]) -> str:
     if plans:
         lines.append("")
         lines.append("Reviewed keyring PAM migration available:")
-        lines.append("  Run 'ujust migrate-pam-keyring' (or 'sudo /usr/libexec/ohio-pam-keyring-migrate apply').")
+        lines.append("  Run 'sudo /usr/libexec/ohio-pam-keyring-migrate apply'.")
     if any(f.severity == "manual_review" for f in findings):
         lines.append("")
         lines.append("Manual review items were NOT auto-modified; inspect the file(s) above before changing PAM policy.")
@@ -566,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if res["applied"]:
                 print(f"ohio-pam-keyring-migrate: migrated {', '.join(res['applied'])} (backup: {res['backup_dir']})")
-                print("ohio-pam-keyring-migrate: to revert, run 'ujust migrate-pam-keyring rollback'")
+                print("ohio-pam-keyring-migrate: to revert, run 'sudo /usr/libexec/ohio-pam-keyring-migrate rollback'")
             else:
                 print("ohio-pam-keyring-migrate: no auto-migratable pam_gnome_keyring.so references found.")
             if manual:
@@ -588,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         if scan["plans"] and _is_held_after_rollback(root, scan["plans"], backup_dir):
             print(
                 "ohio-pam-keyring-migrate: skipping auto-migration because a user rollback is active; "
-                "run 'ujust migrate-pam-keyring apply' to re-apply."
+                "run 'sudo /usr/libexec/ohio-pam-keyring-migrate apply' to re-apply."
             )
             _write_status(
                 status_file,
@@ -607,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
                 applied_res = apply_plans(root, scan["plans"], backup_dir)
                 print(
                     f"ohio-pam-keyring-migrate: migrated {', '.join(applied_res['applied'])} "
-                    f"(backup saved to {applied_res['backup_dir']}; revert with 'ujust migrate-pam-keyring rollback')"
+                    f"(backup saved to {applied_res['backup_dir']}; revert with 'sudo /usr/libexec/ohio-pam-keyring-migrate rollback')"
                 )
             except (OSError, RuntimeError) as exc:
                 print(
@@ -618,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
         if manual:
             print(
                 "ohio-pam-keyring-migrate: WARNING: manual keyring PAM review required; "
-                "run 'ujust check-pam-keyring' for details.",
+                "run '/usr/libexec/ohio-pam-keyring-migrate check' for details.",
                 file=sys.stderr,
             )
         _write_status(

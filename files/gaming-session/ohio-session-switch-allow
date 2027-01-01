@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# Lets this computer switch between Gaming Mode and the desktop without a
+# password, by adding a polkit rule for dakota-session-switch. Control Center
+# runs it through pkexec; it takes no arguments, so nothing the caller says
+# reaches the rule. ohio-session-switch-require-password removes the rule.
+
+set -euo pipefail
+
+RULE=/etc/polkit-1/rules.d/50-dakota-session-switch.rules
+
+[ "$#" -eq 0 ] || { echo "usage: ${0##*/}" >&2; exit 2; }
+if [ "$(id -u)" -ne 0 ]; then
+    echo "${0##*/}: must be run through pkexec" >&2
+    exit 1
+fi
+
+# The temporary name does not end in .rules, so polkit never reads half a file.
+tmp=$(mktemp "$RULE.XXXXXX")
+cat >"$tmp" <<'RULES'
+// Added from Control Center. "Require a password to switch sessions" there
+// removes this file.
+polkit.addRule(function(action, subject) {
+    if (action.id == "io.projectbluefin.dakota.session-switch" &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
+RULES
+chmod 0644 "$tmp"
+mv -f "$tmp" "$RULE"

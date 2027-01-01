@@ -39,6 +39,9 @@ class ImageInstallerWorkflowTest(unittest.TestCase):
         # f099ac4c has the fix, but its test scripts cannot get ohio:tuna
         # through that install, so it publishes nothing (tunaOS#6581).
         self.assertNotEqual(uses[0], "f099ac4c112c30200bef6cd87468b19d109037c5")
+        # 8706833f bakes tunaOS's app list, not Ohio's: no Blueshell, the only
+        # terminal, after an offline install (tunaOS#6621).
+        self.assertNotEqual(uses[0], "8706833f0758dee7c747c2b74eb784fd5c0723ae")
 
 
 if __name__ == "__main__":

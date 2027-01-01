@@ -771,7 +771,7 @@ def _format_report(result: dict[str, Any]) -> str:
     if result["file_plans"] or result["symlink_plans"]:
         lines.append("")
         lines.append("Reviewed NVIDIA cleanup available:")
-        lines.append("  Run 'ujust migrate-nvidia' (or 'sudo /usr/libexec/ohio-nvidia-migrate apply').")
+        lines.append("  Run 'sudo /usr/libexec/ohio-nvidia-migrate apply'.")
     if any(f.severity == "manual_review" for f in findings):
         lines.append("")
         lines.append("Manual review items were NOT auto-modified; inspect the file(s) above.")
@@ -882,7 +882,7 @@ def main(argv: list[str] | None = None) -> int:
             removed = [*res["removed_files"], *res["removed_symlinks"]]
             if removed:
                 print(f"ohio-nvidia-migrate: removed {', '.join(removed)} (backup: {res['backup_dir']})")
-                print("ohio-nvidia-migrate: to revert, run 'ujust migrate-nvidia rollback'")
+                print("ohio-nvidia-migrate: to revert, run 'sudo /usr/libexec/ohio-nvidia-migrate rollback'")
             else:
                 print("ohio-nvidia-migrate: no auto-migratable NVIDIA leftovers found.")
             if manual:
@@ -920,7 +920,7 @@ def main(argv: list[str] | None = None) -> int:
         if has_plans and _is_held_after_rollback(root, scan["file_plans"], scan["symlink_plans"], backup_dir):
             print(
                 "ohio-nvidia-migrate: skipping auto-cleanup because a user rollback is active; "
-                "run 'ujust migrate-nvidia apply' to re-apply."
+                "run 'sudo /usr/libexec/ohio-nvidia-migrate apply' to re-apply."
             )
             _write_status(
                 status_file,
@@ -944,7 +944,7 @@ def main(argv: list[str] | None = None) -> int:
                 removed = [*applied_res["removed_files"], *applied_res["removed_symlinks"]]
                 print(
                     f"ohio-nvidia-migrate: removed {', '.join(removed)} "
-                    f"(backup saved to {applied_res['backup_dir']}; revert with 'ujust migrate-nvidia rollback')"
+                    f"(backup saved to {applied_res['backup_dir']}; revert with 'sudo /usr/libexec/ohio-nvidia-migrate rollback')"
                 )
             except (OSError, RuntimeError) as exc:
                 print(
@@ -955,7 +955,7 @@ def main(argv: list[str] | None = None) -> int:
         if manual:
             print(
                 "ohio-nvidia-migrate: WARNING: manual NVIDIA config review required; "
-                "run 'ujust check-nvidia' for details.",
+                "run '/usr/libexec/ohio-nvidia-migrate check' for details.",
                 file=sys.stderr,
             )
         _write_status(

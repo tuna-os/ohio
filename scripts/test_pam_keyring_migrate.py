@@ -6,7 +6,6 @@ import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -337,7 +336,7 @@ class PamKeyringMigrateTests(unittest.TestCase):
         self.assertEqual(self.run_cli("boot", "--root", str(root)).returncode, 0)
         self.assertEqual(outside.read_text(), "keep-me\n")
 
-    def test_repo_wiring_element_unit_just_and_system_proof(self) -> None:
+    def test_repo_wiring_element_unit_and_system_proof(self) -> None:
         element = ELEMENT.read_text()
         self.assertIn("core/sandbox-tools.bst", element)
         self.assertIn("freedesktop-sdk.bst:components/python3.bst", element)
@@ -360,27 +359,10 @@ class PamKeyringMigrateTests(unittest.TestCase):
             self.assertIn(f"Before={unit}", service)
         self.assertIn("ExecStart=/usr/libexec/ohio-pam-keyring-migrate boot", service)
 
-        system_just = (ROOT / "files/just-overrides/system.just").read_text()
-        self.assertIn("check-pam-keyring:", system_just)
-        self.assertIn('migrate-pam-keyring action="apply":', system_just)
-        self.assertIn("{{ quote(action) }}", system_just)
-
         proof = (ROOT / "scripts/system-proof.sh").read_text()
         self.assertIn("pam_gnome_keyring.so", proof)
         self.assertIn("gdm-autologin", proof)
         self.assertIn("ohio-pam-keyring-migrate", proof)
-
-        if shutil.which("just"):
-            parsed = subprocess.run(
-                ["just", "--justfile", str(ROOT / "files/just-overrides/system.just"), "--list"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15,
-            )
-            self.assertEqual(parsed.returncode, 0, parsed.stderr)
-            self.assertIn("check-pam-keyring", parsed.stdout)
-            self.assertIn("migrate-pam-keyring", parsed.stdout)
 
 
 if __name__ == "__main__":

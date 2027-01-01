@@ -52,6 +52,22 @@ class JustOverridesTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 _dump_just(path)
 
+    def test_recipes_replaced_by_apps_stay_removed(self) -> None:
+        # Ohio is replacing ujust with its settings apps; these need no new UI.
+        removed = {
+            "clean-system", "logs-this-boot", "logs-last-boot", "file-issue",
+            "confirm", "verify", "bios-info", "benchmark", "device-info",
+            "bluefin-cli", "install-system-flatpaks", "bluefin-apps",
+            "check-pam", "migrate-pam", "check-pam-keyring",
+            "migrate-pam-keyring", "check-nvidia", "migrate-nvidia",
+            "update", "report",
+        }
+        for path in JUSTFILES:
+            with self.subTest(justfile=path.name):
+                data = _dump_just(path)
+                names = set(data["recipes"]) | set(data["aliases"])
+                self.assertEqual(names & removed, set())
+
     def test_no_global_positional_arguments(self) -> None:
         for path in JUSTFILES:
             with self.subTest(justfile=path.name):

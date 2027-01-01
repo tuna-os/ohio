@@ -92,4 +92,4 @@ body:
         filed → discussed → approved → queued → claimed → done
         ```
 
-        Once it ships, the community verifies it with `ujust verify <issue-number>`.
+        Once it ships, the community verifies it in a comment on the issue.
