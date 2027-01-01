@@ -3568,8 +3568,8 @@ environment:
 config:
   build-commands:
   - |
-    # Tuna extension ports (docs/extension-ports.md), once the tracked
-    # source has them.
+    # Tuna's own extensions (docs/extensions.md), once the tracked source
+    # has them.
     ports=""
     if grep -q '"crates/extension-ports"' Cargo.toml; then
       ports="-p tuna-extension-ports"
@@ -3691,10 +3691,9 @@ config:
   - install -Dm0644 share/pam.d/tuna-lock "%{install-root}%{sysconfdir}/pam.d/tuna-lock"
   - install -Dm0644 share/pam.d/tuna-lock-fingerprint "%{install-root}%{sysconfdir}/pam.d/tuna-lock-fingerprint"
   - install -Dm0644 LICENSE "%{install-root}%{datadir}/licenses/tuna-desktop/LICENSE"
-  # Extensions (docs/extensions.md): the Extensions window, and the ports
-  # of Dakota's GNOME Shell extensions (docs/extension-ports.md) with the
-  # upstream schemas they read in place, as packaging/arch/PKGBUILD
-  # installs them. Each step is skipped while the tracked source predates it.
+  # Extensions (docs/extensions.md): the Extensions window and Tuna's own
+  # extensions, as packaging/arch/PKGBUILD installs them. The ports of
+  # Dakota's GNOME Shell extensions are tuna/ohio-extensions.bst's.
   - |
     install -Dm0755 target/release/tuna-extensions "%{install-root}%{bindir}/tuna-extensions"
     install -Dm0644 share/applications/org.tuna.Extensions.desktop \
@@ -3705,6 +3704,18 @@ config:
       "%{install-root}%{datadir}/dbus-1/services/org.tuna.Extensions.service"
     install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini \
       "%{install-root}%{datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+    # Ohio builds these itself (tuna/ohio-extensions.bst). Drop this once the
+    # tracked source no longer has them.
+    for moved in Valent:valent BudsLink:budslink CommandMenu:command-menu \
+      Syncthing:syncthing PowerStatus:power-status Tailscale:tailscale; do
+      id="org.tuna.extensions.${moved%%:*}"
+      rm -f "target/release/tuna-ext-${moved#*:}" "share/tuna/extensions/$id.toml"
+      rm -rf "share/tuna/extensions/screenshots/$id"
+    done
+    rm -f share/tuna/extensions/schemas/org.gnome.shell.extensions.*.gschema.xml \
+      share/tuna/extensions/schemas/org.tuna.extensions.valent.gschema.xml \
+      share/tuna/extensions/schemas/org.tuna.extensions.power-status.gschema.xml \
+      share/tuna/extensions/icons/hicolor/scalable/status/tailscale-symbolic.svg
     for port in target/release/tuna-ext-*; do
       [ -x "$port" ] && [ -f "$port" ] || continue
       install -Dm0755 "$port" "%{install-root}%{prefix}/libexec/tuna-extensions/$(basename "$port")"
@@ -3733,7 +3744,7 @@ public:
   bst:
     integration-commands:
     - glib-compile-schemas %{datadir}/glib-2.0/schemas
-    # The ports' private schema directory (docs/extension-ports.md).
+    # The extensions' private schema directory (docs/extensions.md).
     - |
       if [ -d %{datadir}/tuna/extensions/schemas ]; then
         glib-compile-schemas --strict %{datadir}/tuna/extensions/schemas

@@ -12,8 +12,9 @@ metadata:
 
 > **Ohio:** Ohio has no GNOME Shell, so `bluefin/gnome-shell-extensions.bst`
 > is not in `bluefin/deps.bst`. The elements here stay only to keep Dakota
-> merges clean. The behaviour comes from Tuna Desktop: built-ins, native
-> features and Tuna extensions (tuna-desktop `docs/extension-ports.md`).
+> merges clean. The behaviour comes from Tuna Desktop's built-ins
+> (tuna-desktop `docs/extension-ports.md`) and from Ohio's own Tuna
+> extensions, whose code is in `extensions/` (`extensions/README.md`).
 > Change Ohio's defaults in `files/tuna-extensions/` and
 > `elements/tuna/extension-defaults.bst`, and test them with
 > `scripts/test_tuna_extensions.py`.
