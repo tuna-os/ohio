@@ -156,7 +156,10 @@ class OfflineBanner(unittest.TestCase):
     def test_the_screenshot_walk_does_not_read_it_as_a_page_title(self):
         """initial-setup-walk.sh OCRs the top of the screen, banner included."""
         walk = (ROOT / "scripts/initial-setup-walk.sh").read_text()
-        titles = re.findall(r'"([a-z. ]+):[a-z-]+"', walk)
+        # page() reads the new-account pages; look() orders "online accounts"
+        # after the other first-login titles.
+        page = walk.split("\npage() {", 1)[1].split("\n}", 1)[0]
+        titles = re.findall(r'"([a-z. ]+):[a-z-]+"', page)
         self.assertIn("time zone", titles)
         literals = re.search(r'_\(((?:\s*"[^"]*")+)\)', new_file(SOURCES[0]))[1]
         text = "".join(re.findall(r'"([^"]*)"', literals))

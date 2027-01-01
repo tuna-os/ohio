@@ -155,7 +155,9 @@ Large Text (1.25): the window and its header-bar controls are wholly on the
 screen, and page content may scroll inside the window but is never cut off
 without a way to reach it. To check, dispatch `test-plain-install.yml` with
 `initial_setup_proof=true`, which runs `scripts/initial-setup-walk.sh`, and
-look at the screenshots in the `initial-setup-proof` artifact.
+look at the screenshots in the `initial-setup-proof` artifact. The walk goes on
+into the new account's first login and fails if a second "Setup Complete" page
+shows there, or if Online Accounts or AI Assistant does not.
 
 The ISO ships `/etc/bootc-installer/recipe.json` with an `imgref`, because
 fisherman's probe reports no image on this dmsquash-live media
