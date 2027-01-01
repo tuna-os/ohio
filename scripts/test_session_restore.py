@@ -35,6 +35,15 @@ class SessionRestoreTests(unittest.TestCase):
             text = "".join(p.read_text() for p in sorted((ROOT / queue).glob("*.patch")))
             self.assertIn("org.freedesktop.portal.SaveRestore", text, queue)
 
+    def test_no_source_checksum_has_text_joined_to_it(self) -> None:
+        # YAML starts a comment only after whitespace, so "<sha># why" is one
+        # value that no download matches.
+        for path in sorted((ROOT / "elements").rglob("*.bst")):
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if line.lstrip().startswith("sha:"):
+                    self.assertRegex(line, r"^\s+sha: [0-9a-f]{64}(\s+#.*)?$",
+                                     f"{path.relative_to(ROOT)}:{number}")
+
     def test_the_backend_is_installed_once_the_source_has_it(self) -> None:
         element = read("elements/tuna/tuna-desktop.bst")
         self.assertIn("if [ -f share/xdg-desktop-portal/portals/tuna-session.portal ]; then", element)
