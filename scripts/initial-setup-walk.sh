@@ -110,11 +110,11 @@ type_text() {
 save() { convert "$SHOT" "$OUT/$PREFIX-$1.png"; echo "$PREFIX: $1"; }
 
 # Read the whole screen at first login, where a window need not be maximized:
-# sets SCREEN, empty when nothing known is read. A keyring prompt is cleared
+# sets TEXT and SCREEN, empty when nothing known is read. A keyring prompt is cleared
 # first. Specific titles go first: the offline notice above every page also
 # says "Online accounts".
 look() {
-    local tries=0 text entry
+    local tries=0 entry
     while shot; keyring_prompt_up "$SHOT"; do
         [ "$tries" -lt 9 ] || die "the keyring prompt stays up"
         if [ "$KEYRING_TYPED" = 1 ] && (( tries % 2 == 0 )); then
@@ -127,13 +127,13 @@ look() {
         sleep 5
     done
     # tesseract reads the dark welcome dialog only on the thresholded copy.
-    text=$(convert "$SHOT" -colorspace Gray -resize '200%' png:- | tesseract - - --psm 11 2>/dev/null || true)
-    text+=$'\n'$(cat "$WORK/keyring.txt")
+    TEXT=$(convert "$SHOT" -colorspace Gray -resize '200%' png:- | tesseract - - --psm 11 2>/dev/null || true)
+    TEXT+=$'\n'$(cat "$WORK/keyring.txt")
     SCREEN=""
     for entry in "setup complete:setup-complete" "not listed:login-screen" "take tour:welcome-tour" \
         "ai assistant:ai-assistant" "your phone:phone" "tailscale:tailscale" \
         "online accounts:online-accounts" "privacy:privacy"; do
-        if grep -qi "${entry%:*}" <<< "$text"; then
+        if grep -qi "${entry%:*}" <<< "$TEXT"; then
             SCREEN=${entry#*:}
             return 0
         fi
@@ -148,7 +148,7 @@ record() {
 # Leave new-account Setup Complete, then walk the first login. It ends after ten
 # looks in a row with no title, so that a late summary page is not missed.
 first_login() {
-    local i key left=0 closed=0 clear=0 same=0 signed_in=0 last="" seen=" " page c summary
+    local i key left=0 closed=0 clear=0 same=0 signed_in=0 last="" seen=" " page c summary why
     # The button is insensitive until the account is saved.
     sleep 30
     monitor "sendkey tab"
@@ -205,7 +205,14 @@ first_login() {
         esac
         if [ "$SCREEN" = "$last" ]; then
             same=$((same + 1))
-            (( same < 30 )) || die "a keypress did not leave $SCREEN"
+            if (( same >= 30 )); then
+                # As in first-login-proof.sh: rebuild such an image.
+                why=""
+                if grep -qw Next <<< "$TEXT" && grep -qw Skip <<< "$TEXT"; then
+                    why=": the page offers both Next and Skip, so this image's Tuna Setup predates its keyboard shortcuts"
+                fi
+                die "a keypress did not leave $SCREEN$why"
+            fi
             sleep 1
             (( same % 5 == 0 )) || continue
         else
