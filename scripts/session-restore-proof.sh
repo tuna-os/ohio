@@ -45,6 +45,10 @@ fail() {
     {
         echo "Report:"; timeout 20 "${SSH[@]}" "cat $DIR/report $DIR/plain"
         echo "App processes:"; timeout 20 "${SSH[@]}" 'pgrep -af "[s]ession-restore-proof/app.py"'
+        echo "Session save and restore on the bus:"
+        timeout 60 "${SSH[@]}" "cat $DIR/bus.json" 2>/dev/null | python3 -I "$HERE/session-restore-bus.py"
+        echo "Before the last restart:"
+        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b -1 --no-pager -o short-monotonic | grep -iE "session manager: |app sessions: |systemd-logind|windows: " | tail -n 30'
         echo "Sessions:"; sessions
         echo "Journal:"
         timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "session manager|SaveRestore|SessionRestoreProof|session-restore|xdg-desktop-portal| (gio|python3)\\[" | grep -vE "MESA|radv" | tail -n 80'
@@ -162,6 +166,10 @@ trap 'session "pkill -f session-restore-proof/app.py; rm -rf $DIR $DESKTOP $PLAI
 
 say "Start the app"
 wait_manager
+# For the failure output below.
+BUS=session-restore-proof-bus
+session "systemd-run --user --collect -q --unit=$BUS sh -c 'exec busctl --user --json=short monitor >\$HOME/$DIR/bus.json'" || fail "watch the session bus"
+sleep 2
 # gio exits once it has launched the app, and by default systemd then kills
 # everything left in the unit, which is the app. KillMode=process leaves it.
 LAUNCH="systemd-run --user --collect -q -p KillMode=process gio launch"
@@ -174,6 +182,7 @@ wait_for "the app is up with its text" "grep -qx 'new proof-text' $DIR/report"
 late=""
 (wait_for "it registered through the SaveRestore portal" \
     'sudo -n journalctl -b --no-pager | grep -q "org.tunaos.SessionRestoreProof registered with the portal"') || late=1
+session "systemctl --user stop $BUS; rm -f $DIR/bus.json" || true
 
 say "Log out and sign in again"
 manager org.gnome.SessionManager.Logout 2 >>"$LOG" 2>&1 || true
@@ -211,6 +220,8 @@ relaunched "a restart"
 say "Reboot with systemctl"
 old=$(boot_id)
 [ -n "$old" ] || fail "read the boot id"
+# The compositor's delay inhibitor is what lets apps save first.
+timeout 20 "${SSH[@]}" systemd-inhibit --list --no-pager --no-legend 2>&1 | sed 's/^/    | /' | tee -a "$LOG" || true
 "${SSH[@]}" sudo -n systemctl reboot || true
 wait_reboot "$old"
 wait_desktop || fail "no desktop after systemctl reboot"

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Session save and restore: the GTK and portal patches Ohio carries."""
 
+import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -70,6 +73,27 @@ STATUS = "\nUpstream-Status: Pending [a branch,\nnot yet submitted]\n"
 
 def patch(body: str, status: str = "") -> str:
     return f"From 0\nSubject: [PATCH] one\n\nWhy.\n{status}\n---\n file.c | 1 +\n\n{body}\n"
+
+    def test_the_bus_summary_pairs_an_answer_with_its_question(self) -> None:
+        portal = "org.freedesktop.portal.SaveRestore"
+        capture = [
+            {"type": "method_call", "sender": ":1.5", "cookie": 7, "interface": portal, "member": "Register",
+             "payload": {"data": [{}]}},
+            {"type": "method_call", "sender": ":1.6", "cookie": 7, "interface": "org.example.Other", "member": "Register",
+             "payload": {"data": []}},
+            {"type": "method_return", "destination": ":1.6", "reply_cookie": 7, "payload": {"data": ["no"]}},
+            {"type": "error", "destination": ":1.5", "reply_cookie": 7, "error_name": "org.example.Failed",
+             "payload": {"data": ["refused"]}},
+        ]
+        result = subprocess.run(
+            [sys.executable, "-I", ROOT / "scripts/session-restore-bus.py"],
+            input="cut off {\n" + "".join(json.dumps(m) + "\n" for m in capture),
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(result.stdout.splitlines(), [
+            f":1.5 method_call {portal}.Register [{{}}]",
+            f':1.5 error {portal}.Register org.example.Failed ["refused"]',
+        ])
 
 
 class SessionPatchesTests(unittest.TestCase):
