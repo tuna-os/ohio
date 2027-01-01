@@ -67,13 +67,6 @@ class SessionRestoreTests(unittest.TestCase):
             if path.is_file():
                 self.assertNotRegex(path.read_bytes(), rb"(?m)^\s*(app-restore|restore-windows)\s*=", str(path))
 
-
-STATUS = "\nUpstream-Status: Pending [a branch,\nnot yet submitted]\n"
-
-
-def patch(body: str, status: str = "") -> str:
-    return f"From 0\nSubject: [PATCH] one\n\nWhy.\n{status}\n---\n file.c | 1 +\n\n{body}\n"
-
     def test_the_bus_summary_pairs_an_answer_with_its_question(self) -> None:
         portal = "org.freedesktop.portal.SaveRestore"
         capture = [
@@ -94,6 +87,13 @@ def patch(body: str, status: str = "") -> str:
             f":1.5 method_call {portal}.Register [{{}}]",
             f':1.5 error {portal}.Register org.example.Failed ["refused"]',
         ])
+
+
+STATUS = "\nUpstream-Status: Pending [a branch,\nnot yet submitted]\n"
+
+
+def patch(body: str, status: str = "") -> str:
+    return f"From 0\nSubject: [PATCH] one\n\nWhy.\n{status}\n---\n file.c | 1 +\n\n{body}\n"
 
 
 class SessionPatchesTests(unittest.TestCase):
