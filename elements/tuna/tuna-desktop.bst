@@ -3712,9 +3712,10 @@ config:
     fi
     # The opt-in agent features (tuna-os/ohio#237), once the tracked source
     # has them: the crash-to-agent service (tuna-desktop#1927), the tuna-mcp
-    # server (#1920) and the dictation IBus engine (#1925).
+    # server (#1920) and the dictation IBus engine (#1925). Also what adds
+    # security keys to log in with.
     agents=""
-    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation read-aloud:tuna-read-aloud; do
+    for crate in crash-agent:tuna-crash-agent mcp:tuna-mcp dictation:tuna-dictation read-aloud:tuna-read-aloud login-passkeys:tuna-login-passkeys; do
       if grep -q "\"crates/${crate%%:*}\"" Cargo.toml; then
         agents="$agents -p ${crate#*:}"
       fi
@@ -3796,6 +3797,18 @@ config:
         "%{install-root}%{datadir}/ibus/component/tuna-dictation.xml"
       install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
         "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+    fi
+  - |
+    # Logging in and unlocking with a security key (docs/login-passkeys.md
+    # there), which bluefin/pam-u2f.bst checks. Off until a person adds a key
+    # in Settings. Its PAM service is its own, so the password's is untouched.
+    if [ -x target/release/tuna-login-passkeys ]; then
+      install -Dm0755 target/release/tuna-login-passkeys "%{install-root}%{prefix}/libexec/tuna-login-passkeys"
+      install -Dm0644 share/polkit-1/actions/org.tuna.LoginPasskeys.policy \
+        "%{install-root}%{datadir}/polkit-1/actions/org.tuna.LoginPasskeys.policy"
+      install -Dm0644 share/pam.d/gdm-passkey "%{install-root}%{prefix}/lib/pam.d/gdm-passkey"
+      install -Dm0755 share/shadow-maint/userdel-post.d/50-tuna-login-passkeys \
+        "%{install-root}%{sysconfdir}/shadow-maint/userdel-post.d/50-tuna-login-passkeys"
     fi
   - |
     # Read Aloud (tuna-desktop#3565): D-Bus activated on the first Speak

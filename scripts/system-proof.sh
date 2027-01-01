@@ -16,6 +16,8 @@
 #     wireless regulatory database, and the kernel loaded regulatory.db;
 #   - pam_oo7 logs nothing about the password when gdm-password
 #     authenticates (scripts/pam-auth-check.py runs that stack);
+#   - what logging in with a security key needs is installed, and without a key
+#     its PAM service refuses the password;
 #   - Adwaita Sans and Adwaita Mono are the default sans-serif and monospace
 #     fonts;
 #   - fc-match picks the JP, SC, TC or HK Noto CJK family for ja, zh-cn, zh-tw
@@ -361,6 +363,24 @@ since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-password "$USER_NAME" "$PASSWORD" | sed 's/^/    | /'
 [ "${PIPESTATUS[0]}" = 0 ] && ok "gdm-password authenticated $USER_NAME" || fail "gdm-password did not authenticate $USER_NAME"
+if [ -x /usr/libexec/tuna-login-passkeys ]; then
+    # A key can't be plugged in here; tuna-desktop's runa/vm/drive does that.
+    echo "security keys (gdm-passkey)"
+    for tool in pamu2fcfg fido2-token pkexec; do
+        command -v "$tool" >/dev/null && ok "$tool is installed" || fail "$tool is not installed"
+    done
+    hook=/etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys
+    [ -x "$hook" ] && ok "a deleted user's keys are removed by $hook" || fail "$hook is not installed"
+    grep -o 'pam_[a-z0-9_]*\.so' /usr/lib/pam.d/gdm-passkey | sort -u | while read -r module; do
+        find /usr/lib /usr/lib64 -path "*/security/$module" -print -quit 2>/dev/null | grep -q . || echo "$module"
+    done >/var/tmp/passkey-modules
+    [ ! -s /var/tmp/passkey-modules ] && ok "gdm-passkey's PAM modules are installed" || fail "gdm-passkey needs $(tr '\n' ' ' </var/tmp/passkey-modules)"
+    if sudo -n python3 -I /var/tmp/pam-auth-check.py gdm-passkey "$USER_NAME" "$PASSWORD" >/dev/null 2>&1; then
+        fail "gdm-passkey let $USER_NAME in with the password and no key"
+    else
+        ok "gdm-passkey lets nobody in without a key"
+    fi
+fi
 sleep 2
 # ohio-pam-keyring-migrate.service's own description and messages name
 # pam_gnome_keyring.so; they are not faults (its result is checked below).
