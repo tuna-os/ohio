@@ -666,6 +666,14 @@ plain-test-qemu target installer_channel="stable":
 plain-speech-proof target:
     ./scripts/spiel-tts-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/speech"
 
+# Advisory dictation proof (#715) on the same running system: Hex installed on
+# first boot, its model downloaded, and F9 typing what a virtual microphone
+# hears into a text field (scripts/dictation-proof.sh).
+plain-dictation-proof target:
+    ./scripts/dictation-proof.sh {{installed-ssh-port}} \
+        "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
+        "{{output_dir}}/dictation"
+
 # Run fisherman plain (no-encryption) install via SSH into the live QEMU VM.
 plain-install-qemu target:
     ./scripts/plain-install-qemu.sh "{{target}}" "{{luks-qemu-ssh-port}}" "{{luks-qemu-monitor-live}}"
