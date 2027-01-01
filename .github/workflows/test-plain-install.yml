@@ -402,6 +402,8 @@ jobs:
           # A pull request installs the committed payload_ref (:testing),
           # which has these fixes only once the PR that adds them has merged.
           OHIO_SYSTEM_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}
+        # It takes about a minute; the waits inside it add up to less than this.
+        timeout-minutes: 30
         run: just output_dir=output plain-system-proof "$TARGET"
 
       - name: Upload system proof log
