@@ -47,7 +47,7 @@ fail() {
         echo "App processes:"; timeout 20 "${SSH[@]}" 'pgrep -af "[s]ession-restore-proof/app.py"'
         echo "Sessions:"; sessions
         echo "Journal:"
-        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "session manager|SaveRestore|SessionRestoreProof|session-restore|xdg-desktop-portal| (gio|python3)\\[" | tail -n 80'
+        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "session manager|SaveRestore|SessionRestoreProof|session-restore|xdg-desktop-portal| (gio|python3)\\[" | grep -vE "MESA|radv" | tail -n 80'
     } 2>&1 | sed 's/^/    | /' | tee -a "$LOG" || true
     echo "OHIO_SESSION_RESTORE_PROOF_FAIL" >&2
     exit 1
@@ -169,8 +169,11 @@ session "$LAUNCH \$HOME/$DESKTOP" || fail "launch the app"
 session "$LAUNCH \$HOME/$PLAIN" || fail "launch the plain app"
 wait_for "the app that saves nothing is up" "grep -qx plain $DIR/plain"
 wait_for "the app is up with its text" "grep -qx 'new proof-text' $DIR/report"
-wait_for "it registered through the SaveRestore portal" \
-    'journalctl --user -b --no-pager | grep -q "org.tunaos.SessionRestoreProof registered with the portal"'
+# Read as root: the user's own journal may not hold the compositor's lines, as
+# GDM starts it. In a subshell, so that the cases below still run without it.
+late=""
+(wait_for "it registered through the SaveRestore portal" \
+    'sudo -n journalctl -b --no-pager | grep -q "org.tunaos.SessionRestoreProof registered with the portal"') || late=1
 
 say "Log out and sign in again"
 manager org.gnome.SessionManager.Logout 2 >>"$LOG" 2>&1 || true
@@ -212,4 +215,5 @@ old=$(boot_id)
 wait_reboot "$old"
 wait_desktop || fail "no desktop after systemctl reboot"
 relaunched "systemctl reboot"
+[ -z "$late" ] || fail "it never registered through the SaveRestore portal"
 say "OHIO_SESSION_RESTORE_PROOF_PASS"
