@@ -1,0 +1,7 @@
+# Hex (anomalyco/hex), the local speech recogniser behind Tuna Desktop's
+# dictation (tuna-desktop docs/dictation.md), installed once on first boot by
+# flatpak-preinstall.service from FlatPark, the GPG-signed remote the image
+# already carries. A person who uninstalls it keeps it uninstalled.
+[Flatpak Preinstall io.github.anomalyco.Hex]
+Branch=stable
+IsRuntime=false

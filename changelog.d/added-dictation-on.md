@@ -1,0 +1,1 @@
+Dictation works out of the box: press F9 in a text field, speak, and press F9 again. Speech is recognised on the computer by Hex, installed from FlatPark on first boot; Hex downloads its speech model (several hundred MB) the first time you sign in online. F9 no longer reaches applications unless you turn Dictation off in Settings > Accessibility > Speech.

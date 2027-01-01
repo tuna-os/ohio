@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7548-ga01180f21d8c24180c0c4065cc36a9cfabd468b5
+  ref: v1.0.0-beta.5-104-g4eae8c96c756d0c7a4b205f67f991c6efd0be909
 # The noise cancellation model (tuna-desktop's docs/noise-cancellation.md).
 # tuna-desktop's scripts/tuna-mic-model names the same commit and checksum, and
 # fails the build when this file is another one.
@@ -2821,10 +2821,6 @@ sources:
     name: tiny-skia-path
     version: 0.12.0
     sha: edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9
-  - kind: registry
-    name: tinyasr
-    version: 0.1.0
-    sha: 535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22
   - kind: registry
     name: tinystr
     version: 0.8.5
