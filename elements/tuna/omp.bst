@@ -11,13 +11,13 @@ sources:
   filename: omp
   (?):
   - arch == "x86_64":
-      url: github_files:can1357/oh-my-pi/releases/download/v19.8.15/omp-linux-x64
-      ref: 22128f20eaf1b28b6970877548485120ce33061d40ef842622f4d532785d0b4e
+      url: github_files:can1357/oh-my-pi/releases/download/v19.9.1/omp-linux-x64
+      ref: 5a6c34dd6c44b823592db6e1d01814e6faa1350ca3789dbe800abf4ff6ea6e46
   - arch == "aarch64":
       url: github_files:can1357/oh-my-pi/releases/download/v19.7.0/omp-linux-arm64
       ref: 00f305e4c1f233ff96893ed0c2483a00caa2b73277da087e3d6284c4c9372435
 - kind: remote
-  url: github_files:can1357/oh-my-pi/releases/download/v19.8.15/LICENSE
+  url: github_files:can1357/oh-my-pi/releases/download/v19.9.1/LICENSE
   filename: LICENSE
   ref: 16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63
 

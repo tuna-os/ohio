@@ -5,7 +5,7 @@ sources:
   url: github:projectbluefin/common.git
   # Common publishes weekly YY.MM.N release tags; track releases, not main.
   track: '[0-9][0-9].[0-9][0-9].[0-9]*'
-  ref: 26.12.2-0-g32e481a51e8e3fcc777abd7a48f42e053104aaa4
+  ref: 26.12.3-0-g3a1bb90043b593c0c9dfac54d774d28448c3e1df
 # 0002-ghostty-dual-theme is gone: common's Ghostty profile follows the
 # GNOME Dark/Light style itself now.
 # 0003-uwelcome-interactive-only is gone: common guards uwelcome on an

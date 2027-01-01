@@ -1,1 +1,1 @@
-With "reopen apps" turned on in Tuna Settings, apps that save their state come back after logging out or restarting, with their windows and contents. The system GTK and desktop portal carry the support for it; few apps use it yet.\n
+After logging out or restarting, the apps you had open come back with their windows where they were. Apps that save their state also bring back their contents; few do yet. The system GTK and desktop portal carry the support for it. Turn it off in Tuna Settings.

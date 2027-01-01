@@ -3,9 +3,10 @@
 
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import unittest
+
+from scripts import session_patches
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,15 @@ class SessionRestoreTests(unittest.TestCase):
             text = "".join(p.read_text() for p in sorted((ROOT / queue).glob("*.patch")))
             self.assertIn("org.freedesktop.portal.SaveRestore", text, queue)
 
+    def test_no_source_checksum_has_text_joined_to_it(self) -> None:
+        # YAML starts a comment only after whitespace, so "<sha># why" is one
+        # value that no download matches.
+        for path in sorted((ROOT / "elements").rglob("*.bst")):
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if line.lstrip().startswith("sha:"):
+                    self.assertRegex(line, r"^\s+sha: [0-9a-f]{64}(\s+#.*)?$",
+                                     f"{path.relative_to(ROOT)}:{number}")
+
     def test_the_backend_is_installed_once_the_source_has_it(self) -> None:
         element = read("elements/tuna/tuna-desktop.bst")
         self.assertIn("if [ -f share/xdg-desktop-portal/portals/tuna-session.portal ]; then", element)
@@ -43,64 +53,49 @@ class SessionRestoreTests(unittest.TestCase):
         self.assertLess(workflow.index("plain-session-restore-proof"), workflow.index("plain-password-login-proof"))
         self.assertTrue(re.search(r"^plain-session-restore-proof target:", read("iso.justfile"), re.M))
 
-    def test_the_build_compares_the_gtk_patches_with_tuna_desktops(self) -> None:
-        element = read("elements/tuna/tuna-desktop.bst")
-        self.assertIn("  path: patches/gtk\n  directory: ohio-gtk-patches\n", element)
-        self.assertIn("  path: scripts/check-gtk-session-restore.sh\n", element)
-        self.assertIn(
-            "bash check-gtk-session-restore.sh patches/gtk-session-restore ohio-gtk-patches",
-            element,
-        )
+    def test_a_promotion_candidate_older_than_the_proof_skips_it(self) -> None:
+        # promote-stable.yml runs this workflow's steps on the candidate's commit.
+        step = read(".github/workflows/test-plain-install.yml").split("id: session_restore_proof", 1)[1]
+        condition = step.split("run:", 1)[0]
+        self.assertIn("hashFiles('scripts/session-restore-proof.sh') != ''", condition)
+
+    def test_nothing_in_ohio_turns_it_on(self) -> None:
+        for path in (ROOT / "files").rglob("*"):
+            if path.is_file():
+                self.assertNotRegex(path.read_bytes(), rb"(?m)^\s*(app-restore|restore-windows)\s*=", str(path))
 
 
-class GtkPatchCopyTests(unittest.TestCase):
-    """scripts/check-gtk-session-restore.sh: tuna-desktop's patches against Ohio's."""
+STATUS = "\nUpstream-Status: Pending [a branch,\nnot yet submitted]\n"
 
-    BODY = "Subject: [PATCH] {name}\n\n{status}---\n+{name}\n"
-    STATUS = "Upstream-Status: Pending [not yet\nsubmitted]\n\n"
 
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.theirs = Path(tmp.name, "theirs")
-        self.ours = Path(tmp.name, "ours")
-        self.theirs.mkdir()
-        self.ours.mkdir()
-        (self.ours / "0001-ohio-only.patch").write_text("ohio only\n")
-        for number, name in enumerate(("one", "two"), 1):
-            (self.theirs / f"{number:04d}-{name}.patch").write_text(
-                self.BODY.format(name=name, status="")
-            )
-            (self.ours / f"{number + 1:04d}-{name}.patch").write_text(
-                self.BODY.format(name=name, status=self.STATUS)
-            )
+def patch(body: str, status: str = "") -> str:
+    return f"From 0\nSubject: [PATCH] one\n\nWhy.\n{status}\n---\n file.c | 1 +\n\n{body}\n"
 
-    def check(self) -> int:
-        script = ROOT / "scripts/check-gtk-session-restore.sh"
-        return subprocess.run(
-            ["bash", script, self.theirs, self.ours], capture_output=True
-        ).returncode
 
-    def test_copies_that_differ_only_in_upstream_status_pass(self) -> None:
-        self.assertEqual(self.check(), 0)
+class SessionPatchesTests(unittest.TestCase):
+    def differences(self, ohio: dict[str, str], tuna: dict[str, str], own: int = 1) -> list[str]:
+        with tempfile.TemporaryDirectory() as scratch:
+            for name, files in (("ohio", ohio), ("tuna", tuna)):
+                (Path(scratch) / name).mkdir()
+                for file, text in files.items():
+                    (Path(scratch) / name / file).write_text(text)
+            return session_patches.differences(Path(scratch) / "ohio", Path(scratch) / "tuna", own)
 
-    def test_a_changed_patch_fails(self) -> None:
-        with (self.ours / "0003-two.patch").open("a") as patch:
-            patch.write("+more\n")
-        self.assertEqual(self.check(), 1)
+    def test_a_copy_may_add_its_upstream_status(self) -> None:
+        self.assertEqual(self.differences(
+            {"0001-own.patch": patch("+x"), "0002-one.patch": patch("+a", STATUS)},
+            {"0001-one.patch": patch("+a")}), [])
 
-    def test_a_patch_only_tuna_desktop_has_fails(self) -> None:
-        (self.theirs / "0003-three.patch").write_text("new\n")
-        self.assertEqual(self.check(), 1)
+    def test_a_changed_missing_or_extra_patch_is_reported(self) -> None:
+        tuna = {"0001-one.patch": patch("+a")}
+        self.assertIn("differs", self.differences({"0001-one.patch": patch("+b", STATUS)}, tuna, 0)[0])
+        self.assertIn("missing", self.differences({}, tuna, 0)[0])
+        self.assertIn("no 0002-two.patch", self.differences(
+            {"0001-one.patch": patch("+a"), "0002-two.patch": patch("+c")}, tuna, 0)[0])
+        self.assertIn("no patches", self.differences({}, {}, 0)[0])
 
-    def test_a_patch_only_ohio_has_fails(self) -> None:
-        (self.ours / "0004-three.patch").write_text("new\n")
-        self.assertEqual(self.check(), 1)
-
-    def test_missing_tuna_desktop_patches_fail(self) -> None:
-        for patch in self.theirs.iterdir():
-            patch.unlink()
-        self.assertEqual(self.check(), 1)
+    def test_the_pinned_commit_is_read_from_the_element(self) -> None:
+        self.assertRegex(session_patches.pinned_commit(read("elements/tuna/tuna-desktop.bst")), "^[0-9a-f]{40}$")
 
 
 if __name__ == "__main__":

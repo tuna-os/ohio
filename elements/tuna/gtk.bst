@@ -17,6 +17,8 @@
 #   branch, completed for Tuna Desktop (tuna-desktop
 #   docs/design/session-restore.md). Proven there with
 #   scripts/tuna-session-restore-full-proof; drop them once GTK ships it.
+#   They are copies of tuna-desktop's patches/gtk-session-restore: change
+#   them there first (docs/patches.md, scripts/session_patches.py).
 #
 # Only host GTK apps get these: Flatpak apps use the GNOME runtime's GTK.
 #

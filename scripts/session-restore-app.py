@@ -3,9 +3,11 @@
 line of text, saved and restored through GtkRestorable.
 
     session-restore-app.py REPORT [TEXT]
+    session-restore-app.py --plain REPORT
 
 TEXT fills a window that had nothing restored. Each window appends
-"<restore reason> <text>" to REPORT once it is on screen.
+"<restore reason> <text>" to REPORT once it is on screen. With --plain it is
+an ordinary app with an id of its own that saves nothing, and appends "plain".
 """
 import sys
 
@@ -43,7 +45,26 @@ class Window(Gtk.ApplicationWindow, Gtk.Restorable):
             self.entry.set_text(value.get_string())
 
 
+def plain(argv):
+    def activate(app):
+        window = Gtk.ApplicationWindow(application=app, title="Plain Restore Proof")
+
+        def write_report():
+            with open(argv[2], "a", encoding="utf-8") as report:
+                report.write("plain\n")
+            return GLib.SOURCE_REMOVE
+
+        window.connect("map", lambda *_: GLib.timeout_add(1000, write_report))
+        window.present()
+
+    app = Gtk.Application(application_id=f"{APP_ID}Plain")
+    app.connect("activate", activate)
+    return app.run([argv[0]])
+
+
 def main(argv):
+    if argv[1] == "--plain":
+        return plain(argv)
     report = argv[1]
     text = argv[2] if len(argv) > 2 else ""
     app = Gtk.Application(application_id=APP_ID, support_save=True)

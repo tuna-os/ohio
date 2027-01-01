@@ -435,8 +435,10 @@ jobs:
         # On the installed system the plain test left running: with Tuna's
         # "reopen apps" on, an app using the patched GTK is relaunched with
         # its text after logout and reboot (scripts/session-restore-proof.sh).
+        # A promotion checks out its candidate's commit, which may predate the
+        # script: hashFiles skips the step there.
         id: session_restore_proof
-        if: ${{ !cancelled() && steps.plain_test.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.plain_test.outcome == 'success' && hashFiles('scripts/session-restore-proof.sh') != '' }}
         env:
           # A pull request installs :testing, which may predate the backend.
           OHIO_SESSION_RESTORE_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}

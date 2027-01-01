@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7353-ge704b4e14c9cfbb6c0266855ec3d95dae8d5c64a
+  ref: v1.0.0-beta.4-7450-gcbd8a15f44317e8c1a90912287dcd438e026eb54
 - kind: cargo2
   url: crates:crates
   ref:
@@ -3480,13 +3480,7 @@ sources:
   - kind: registry
     name: zune-jpeg
     version: 0.5.19
-    sha: e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15# Ohio's copy of the GTK patches, compared with this source's at build time.
-- kind: local
-  path: patches/gtk
-  directory: ohio-gtk-patches
-- kind: local
-  path: scripts/check-gtk-session-restore.sh
-
+    sha: e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15
 build-depends:
 - freedesktop-sdk.bst:components/rust.bst
 - freedesktop-sdk.bst:components/llvm.bst
@@ -3529,7 +3523,6 @@ environment:
 
 config:
   build-commands:
-  - bash check-gtk-session-restore.sh patches/gtk-session-restore ohio-gtk-patches
   - |
     # Tuna extension ports (docs/extension-ports.md), once the tracked
     # source has them.

@@ -3,7 +3,9 @@
 # patches in patches/xdg-desktop-portal/, which add
 # org.freedesktop.portal.SaveRestore (draft flatpak/xdg-desktop-portal#1818
 # with fixes). Tuna's compositor is its backend (tuna-session.portal,
-# tuna/tuna-desktop.bst).
+# tuna/tuna-desktop.bst). They are copies of tuna-desktop's
+# patches/xdg-desktop-portal-save-restore: change them there first
+# (docs/patches.md, scripts/session_patches.py).
 #
 # Keep the sources, dependencies, options and split rules in step with
 # upstream's element; when gnome-build-meta moves to a new release, rebase

@@ -691,11 +691,13 @@ plain-userdb-proof target:
     ./scripts/userdb-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/userdb-proof.log"
 
 # Session restore proof on the same running system: with "reopen apps" on,
-# an app and its text come back after logout and reboot
-# (scripts/session-restore-proof.sh). It reboots the VM; automatic login
-# stays on.
+# an app and its text come back after a logout, and after a restart
+# (scripts/session-restore-proof.sh). It signs in at the greeter through the
+# QEMU monitor and reboots the VM; automatic login stays on.
 plain-session-restore-proof target:
-    ./scripts/session-restore-proof.sh {{installed-ssh-port}} ohiotest ohiotest "{{output_dir}}/session-restore-proof.log"
+    ./scripts/session-restore-proof.sh {{installed-ssh-port}} \
+        "{{plain-qemu-monitor-installed}}" ohiotest ohiotest \
+        "{{output_dir}}/session-restore-proof.log"
 
 # Password login proof (#152) on the same running system: turn automatic
 # login off, reboot, sign in at the greeter through the QEMU monitor, and
