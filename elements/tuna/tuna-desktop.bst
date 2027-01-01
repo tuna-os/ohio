@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7353-ge704b4e14c9cfbb6c0266855ec3d95dae8d5c64a
+  ref: v1.0.0-beta.4-7450-gcbd8a15f44317e8c1a90912287dcd438e026eb54
 - kind: cargo2
   url: crates:crates
   ref:
@@ -3564,6 +3564,12 @@ config:
   - install -Dm0644 share/initial-setup/gnome-initial-setup.conf "%{install-root}%{datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf"
   - install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal "%{install-root}%{datadir}/xdg-desktop-portal/portals/tuna.portal"
   - install -Dm0644 packaging/marlin/tuna-portals.conf "%{install-root}%{datadir}/xdg-desktop-portal/tuna-portals.conf"
+  - |
+    # The compositor as SaveRestore portal backend (tuna-desktop#3802).
+    if [ -f share/xdg-desktop-portal/portals/tuna-session.portal ]; then
+      install -Dm0644 share/xdg-desktop-portal/portals/tuna-session.portal \
+        "%{install-root}%{datadir}/xdg-desktop-portal/portals/tuna-session.portal"
+    fi
   - install -Dm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service "%{install-root}%{datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service"
   - install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml"
   # Tuna's own keys in Settings > Keyboard, the open-agent shortcut among

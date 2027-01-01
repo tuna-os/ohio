@@ -20,6 +20,10 @@ tuna/evolution-data-server.bst
 # the largest. Carried until GTK ships an equivalent API.
 tuna/gtk.bst
 
+# xdg-desktop-portal with the SaveRestore portal (patches/xdg-desktop-portal),
+# for session save and restore. Carried until the portal ships it.
+tuna/xdg-desktop-portal-base.bst
+
 # Settings with Tuna Desktop's colour filter rows and the name of an Online
 # Accounts provider it has no strings for (patches/gnome-control-center,
 # #101). Mutter depends on it, and GNOME Shell on Mutter.

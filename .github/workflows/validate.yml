@@ -62,6 +62,11 @@ jobs:
           OHIO_GTK_TESTS: required
         run: just validate
 
+      # tuna-desktop owns these patches; Ohio builds GTK and the portal with
+      # copies. A pin bump past a change to them fails here until it is copied.
+      - name: Compare the session restore patches with the pinned tuna-desktop
+        run: python3 scripts/session_patches.py
+
       # `bst show` applies the junctions' patch queues, but not a patch queue
       # that a junction patch adds to an element inside the junction:
       # gnome-build-meta's oo7-pam patch broke twice when a bump moved oo7

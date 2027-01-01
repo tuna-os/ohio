@@ -41,6 +41,8 @@ on:
       - 'scripts/prepare-payload.sh'
       - 'scripts/embed-oci-payload.sh'
       - 'scripts/system-proof.sh'
+      - 'scripts/session-restore-proof.sh'
+      - 'scripts/session-restore-app.py'
       - 'scripts/password-login-proof.sh'
       - 'scripts/initramfs-list.py'
       - 'scripts/pam-auth-check.py'
@@ -426,6 +428,28 @@ jobs:
         with:
           name: plain-e2e-userdb-proof-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
           path: output/userdb-proof.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Session restore proof (app and state back after logout and reboot)
+        # On the installed system the plain test left running: with Tuna's
+        # "reopen apps" on, an app using the patched GTK is relaunched with
+        # its text after logout and reboot (scripts/session-restore-proof.sh).
+        # A promotion checks out its candidate's commit, which may predate the
+        # script: hashFiles skips the step there.
+        id: session_restore_proof
+        if: ${{ !cancelled() && steps.plain_test.outcome == 'success' && hashFiles('scripts/session-restore-proof.sh') != '' }}
+        env:
+          # A pull request installs :testing, which may predate the backend.
+          OHIO_SESSION_RESTORE_PROOF: ${{ github.event_name == 'pull_request' && 'optional' || 'required' }}
+        run: just output_dir=output plain-session-restore-proof "$TARGET"
+
+      - name: Upload session restore proof log
+        if: always() && steps.session_restore_proof.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plain-e2e-session-restore-${{ matrix.installer_channel }}${{ steps.variant.outputs.suffix }}
+          path: output/session-restore-proof.log
           if-no-files-found: ignore
           retention-days: 14
 
