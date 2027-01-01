@@ -143,7 +143,7 @@
                           <object class="AdwActionRow" id="FirmwareRow">
                             <property name="visible">False</property>
                             <property name="title" translatable="yes">After a Firmware Update</property>
-                            <property name="subtitle" translatable="yes">The disk may ask for this key once. Run “ujust reseal-tpm-unlock” afterwards to restore automatic unlock.</property>
+                            <property name="subtitle" translatable="yes">The disk may ask for this key once. To restore automatic unlock afterwards, open Settings, Privacy &amp; Security, Disk Encryption and choose Set Up Automatic Unlock Again.</property>
                             <child type="prefix">
                               <object class="GtkImage">
                                 <property name="icon-name">dialog-information-symbolic</property>

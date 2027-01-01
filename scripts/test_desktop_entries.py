@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -130,6 +131,50 @@ class CheckDesktopEntriesTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertTrue(any("nodisplay-bad-exec.desktop" in e for e in errors))
         self.assertTrue(any("shown-no-exec.desktop" in e for e in errors))
+
+    def test_shown_launcher_must_not_open_a_terminal(self) -> None:
+        _make_exec(self.root, "usr/bin/htop")
+        body = "[Desktop Entry]\nType=Application\nName=Htop\nExec=htop\nTerminal=true\n"
+        entry = _make_desktop(self.root, "usr/share/applications/htop.desktop", body)
+        _, errors = checker.check_root(self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("opens a terminal", errors[0])
+        entry.write_text(body + "NoDisplay=true\n")
+        self.assertEqual(checker.check_root(self.root)[1], [])
+
+    def test_image_hides_its_terminal_launchers(self) -> None:
+        # Runs the image's own integration command on a small tree.
+        stack = (ROOT / "elements/oci/layers/bluefin-stack.bst").read_text()
+        block = stack[stack.index("        for entry in $(grep -rlix 'Terminal=true'"):]
+        block = block[: block.index("        done\n") + len("        done\n")]
+        _make_exec(self.root, "usr/bin/tool")
+        head = "[Desktop Entry]\nType=Application\nName=Tool\nExec=tool\n"
+        action = "Actions=a;\n\n[Desktop Action a]\nName=A\nExec=tool a\n"
+        apps = self.root / "usr/share/applications"
+        for name, body in {
+            "plain": "Terminal=true\n" + action,
+            "shown": "NoDisplay=false\nTerminal=true\n",
+            "window": "Terminal=false\n",
+        }.items():
+            _make_desktop(self.root, f"usr/share/applications/{name}.desktop", head + body)
+        self.assertEqual(len(checker.check_root(self.root)[1]), 2)
+        script = block.replace("/usr/share/applications", str(apps))
+        subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True)
+        self.assertEqual(checker.check_root(self.root)[1], [])
+        self.assertEqual((apps / "window.desktop").read_text(), head + "Terminal=false\n")
+        self.assertEqual((apps / "plain.desktop").read_text().count("NoDisplay"), 1)
+
+    def test_nothing_people_read_sends_them_to_a_terminal(self) -> None:
+        # Settings shows dakota-secure-boot's "Warning:" lines.
+        tool = (ROOT / "files/secure-boot/dakota-secure-boot").read_text()
+        texts = {"warning": "\n".join(x for x in tool.splitlines() if 'echo "Warning:' in x)}
+        installer = ROOT / "files/live-iso/installer"
+        for path in [*installer.rglob("*.ui"), *installer.rglob("*.py")]:
+            lines = path.read_text().splitlines()
+            texts[path.name] = "\n".join(x for x in lines if not x.strip().startswith("#"))
+        for name, text in texts.items():
+            with self.subTest(source=name):
+                self.assertNotRegex(text, r"\bujust\b|in a terminal|[Rr]un “")
 
     def test_desktop_actions_and_env_wrapper_are_checked(self) -> None:
         _make_exec(self.root, "usr/bin/env")

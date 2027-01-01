@@ -946,9 +946,10 @@ class Installer(dbus.service.Object):
                 # The system is installed and boots; only the key is missing.
                 log(f'mokutil --import: {(r.stderr or r.stdout).strip()}')
                 self._mok_queued = False
-                self._message = ("Bluefin's Secure Boot key could not be "
-                                 'queued for enrolment. Run "ujust '
-                                 'enroll-secure-boot-key" after the restart.')
+                self._message = ('The Secure Boot key could not be queued for '
+                                 'enrolment. After the restart, open Settings, '
+                                 'Privacy & Security, Disk Encryption and '
+                                 'choose Set Up Secure Boot.')
         self._progress('Done', 1.0)
 
 

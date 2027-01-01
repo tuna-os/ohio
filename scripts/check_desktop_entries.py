@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Check that unguarded desktop entries in a rootfs resolve to executables."""
+"""Check that unguarded desktop entries in a rootfs resolve to executables.
+
+The image's own launchers must not open a terminal either, unless NoDisplay
+keeps them out of the app grid.
+"""
 from __future__ import annotations
 
 import argparse
@@ -295,6 +299,9 @@ def check_desktop_file(
     errors: list[str] = []
     dbus_activatable = entry.get("DBusActivatable", "").lower() == "true"
     no_display = entry.get("NoDisplay", "").lower() == "true"
+    terminal = entry.get("Terminal", "").strip().lower() == "true"
+    if terminal and not no_display:
+        errors.append(f"{rel}: [Desktop Entry] shown in the app grid but opens a terminal")
     exec_val = entry.get("Exec", "").strip()
     if not exec_val:
         # A NoDisplay entry with no Exec launches nothing: it only names an
@@ -361,14 +368,14 @@ def main(argv: list[str] | None = None) -> int:
     checked, errors = check_root(root)
     if errors:
         print(
-            f"FAIL: {len(errors)} unguarded desktop entry issue(s) across {checked} entries:",
+            f"FAIL: {len(errors)} desktop entry issue(s) across {checked} entries:",
             file=sys.stderr,
         )
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print(f"PASS: checked {checked} desktop entries under {root}, all unguarded commands resolve")
+    print(f"PASS: checked {checked} desktop entries under {root}, all unguarded commands resolve and none opens a terminal")
     return 0
 
 
