@@ -19,11 +19,11 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
-  ref: cbd8a15f44317e8c1a90912287dcd438e026eb54
+  ref: a01180f21d8c24180c0c4065cc36a9cfabd468b5
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   directory: runa-sources/rune-adwaita
-  ref: 204a894b10d741b6bb5e21ae1a8645fd7c894c85
+  ref: 70f3242b95d3eb4beb5b25908a89f24bff618698
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: runa-sources/rune
@@ -876,6 +876,13 @@ sources:
     name: roxmltree
     version: 0.21.3
     sha: 4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a
+  - kind: git
+    commit: 8731bc2d45754957552a0726ea64838a2881d136
+    repo: https://github.com/hanthor/rune-desktop
+    query:
+      rev: 8731bc2d45754957552a0726ea64838a2881d136
+    name: rune-desktop
+    version: 0.1.0
   - kind: registry
     name: rustc-hash
     version: 2.1.5
@@ -1242,16 +1249,16 @@ sources:
     sha: ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71
   - kind: registry
     name: zbus
-    version: 6.11.0
-    sha: 8be2b504253f0d71dd7b6ac3c8e192b8074715b8a1ab368be6701223a8f35788
+    version: 6.12.0
+    sha: fd203c4e2f4b1ab4d0f23aa334d6efccbddb6d2b749602c57cf8a851a8fdc28f
   - kind: registry
     name: zbus_macros
-    version: 6.11.0
-    sha: 18e51f77d7cf7051b9b5857d3e9b96f441b6465aa7b32c50010ee87b67b9b404
+    version: 6.12.0
+    sha: bb4adef236520c0d218d9fa3bb383b48298a1b7e4985adca4c1645abf30065c5
   - kind: registry
     name: zbus_utils
-    version: 6.2.1
-    sha: a7e8e49bed430910cae6500b5908ba2ed2cecdcf7a1a545a28cf0b7b31bc7434
+    version: 6.3.0
+    sha: 3cdf7a966acbc1cdf6692f6c11bab4d3a014a0048f5c7bdd35cfe31a2be7c7b4
   - kind: registry
     name: zcheapstr
     version: 1.4.0
