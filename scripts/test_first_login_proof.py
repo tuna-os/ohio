@@ -15,8 +15,10 @@ SETUP = ["Privacy", "Connect Your Online Accounts", "AI Assistant", "Setup Compl
 # and a reboot goes to the line after BOOT. As in the real apps, a setup page is
 # left with Alt+N (Privacy), Alt+S, or Tab then Enter (Setup Complete, which has
 # no shortcut and no focused button), the welcome with Escape; a "[Stuck]" line
-# ignores every key. Every login starts in the overview, which has the keyboard
-# until Escape; a "PREVIEW" line is too small to read there.
+# ignores every key. The shell closes the startup overview at the first login;
+# after the reboot the fake starts in it, as if a setup window came back behind
+# it: it has the keyboard until Escape, and a "PREVIEW" line is too small to
+# read there.
 PAGES = SETUP + [WELCOME, "desktop", "BOOT", "desktop"]
 SHOTS = ["01-login.png", "02-privacy.png", "03-online-accounts.png", "04-ai-assistant.png",
          "05-setup-complete.png", "06-welcome.png", "07-welcome-closed.png", "08-next-login.png"]
@@ -115,7 +117,7 @@ class FirstLoginProofTests(unittest.TestCase):
             (fake / name).chmod(0o755)
         for name, text in (("pages", "\n".join(pages)), ("n", "0"), ("boot", "1"), ("agent", agent)):
             (fake / name).write_text(text + "\n")
-        for name in ("monitor", "monitor.qmp", "overview", *prompts, *extra,
+        for name in ("monitor", "monitor.qmp", *prompts, *extra,
                      *(["shell"] if shell else [])):
             (fake / name).touch()
         result = subprocess.run(
@@ -146,9 +148,9 @@ class FirstLoginProofTests(unittest.TestCase):
             with self.subTest(before=PAGES[at]):
                 self.assert_passes(pages=PAGES[:at] + ["~desktop", "~desktop"] + PAGES[at:])
 
-    def test_closes_the_overview_the_login_starts_in(self) -> None:
+    def test_sends_no_escape_before_the_first_page(self) -> None:
         keys = self.assert_passes()
-        self.assertEqual(keys[:3], ["esc", "esc", "alt-n"])
+        self.assertEqual(keys[0], "alt-n")
 
     def test_focuses_the_button_that_leaves_the_last_page(self) -> None:
         keys = self.assert_passes()
@@ -191,7 +193,7 @@ class FirstLoginProofTests(unittest.TestCase):
                 self.assertIn("p w ret", " ".join(keys))
 
     def test_sends_the_key_again_when_the_prompt_took_it(self) -> None:
-        # The overview's Escape, a page's key, Tab, the welcome's and the next
+        # The first and a later page's key, Tab, the welcome's and the next
         # login's Escape.
         for line in (0, 1, 3, 4, 7):
             with self.subTest(line=line):
@@ -199,7 +201,7 @@ class FirstLoginProofTests(unittest.TestCase):
 
     def test_sends_escape_again_when_a_prompt_closed_on_it_unseen(self) -> None:
         # The prompt closes on the Escape, before any screendump shows it.
-        for where, line in (("overview", 0), ("welcome", 4), ("next login", 7)):
+        for where, line in (("welcome", 4), ("next login", 7)):
             with self.subTest(where):
                 self.assert_passes(prompts=[f"key-escape-{line}"])
 
