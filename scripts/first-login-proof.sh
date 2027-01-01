@@ -55,7 +55,8 @@ look() {
     TEXT=$(convert "$WORK/shot.ppm" -colorspace Gray -resize 200% png:- | tesseract - - --psm 11 2>/dev/null || true)
     TEXT+=$'\n'$(cat "$WORK/keyring.txt")
     SCREEN=""
-    for entry in "take tour:welcome" "ai assistant:ai-assistant" \
+    # tesseract can read the capital I of "AI" as l (run 53146817781).
+    for entry in "take tour:welcome" "a[il] assistant:ai-assistant" \
         "online accounts:online-accounts" "your phone:phone" "tailscale:tailscale" \
         "setup complete:setup-complete" "privacy:privacy"; do
         if grep -qi "${entry%:*}" <<< "$TEXT"; then
@@ -207,7 +208,7 @@ for page in online-accounts ai-assistant; do
 done
 
 save welcome
-! grep -qiE 'online accounts|ai assistant|agent|sign in' <<< "$TEXT" || die "the welcome asks about accounts or agents"
+! grep -qiE 'online accounts|a[il] assistant|agent|sign in' <<< "$TEXT" || die "the welcome asks about accounts or agents"
 close_welcome || die "Escape did not close the welcome"
 save welcome-closed
 

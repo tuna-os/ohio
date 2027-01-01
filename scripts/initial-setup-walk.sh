@@ -130,8 +130,9 @@ look() {
     TEXT=$(convert "$SHOT" -colorspace Gray -resize '200%' png:- | tesseract - - --psm 11 2>/dev/null || true)
     TEXT+=$'\n'$(cat "$WORK/keyring.txt")
     SCREEN=""
+    # tesseract can read the capital I of "AI" as l (run 53146817781).
     for entry in "setup complete:setup-complete" "not listed:login-screen" "take tour:welcome-tour" \
-        "ai assistant:ai-assistant" "your phone:phone" "tailscale:tailscale" \
+        "a[il] assistant:ai-assistant" "your phone:phone" "tailscale:tailscale" \
         "online accounts:online-accounts" "privacy:privacy"; do
         if grep -qi "${entry%:*}" <<< "$TEXT"; then
             SCREEN=${entry#*:}
