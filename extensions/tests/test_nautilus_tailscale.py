@@ -101,6 +101,7 @@ class PluginTest(unittest.TestCase):
         self.file.write_bytes(b"%PDF " + bytes(range(256)) * 300)
         self.folder = self.tmp / "My Photos-2026"
         self.folder.mkdir()
+        self.api.folders = {str(self.folder)}
 
     def record_notification(self, summary, body):
         self.notifications.append((summary, body))

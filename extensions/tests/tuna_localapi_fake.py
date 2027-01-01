@@ -59,6 +59,9 @@ class FakeLocalAPI:
         self.caps = {CAP_DRIVE_SHARE: None, CAP_FILE_SHARING: None}
         self.targets = []
         self.shares = []
+        # The folders that exist, as far as this fake knows: a request's own
+        # path is never looked up on the disk.
+        self.folders = set()
         self.received = {}
         self.requests = []
         self.hang = False
@@ -127,7 +130,7 @@ class FakeLocalAPI:
                 return 200, self.shares or None
             if method == "PUT":
                 share = json.loads(body)
-                if not os.path.isdir(share.get("path") or ""):
+                if share.get("path") not in self.folders:
                     return 400, b"not a directory\n"
                 self.shares = [s for s in self.shares if s["name"] != share["name"]]
                 self.shares.append({"name": share["name"], "path": share["path"], "who": "user"})
