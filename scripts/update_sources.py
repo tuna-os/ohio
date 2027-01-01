@@ -37,6 +37,8 @@ TRACKED = [
     ("bluefin/xdg-utils.bst", "xdg-utils", ""),
     ("bluefin/xdg-native-messaging-proxy.bst", "xdg-native-messaging-proxy", ""),
     ("bluefin/nautilus-python.bst", "nautilus-python", ""),
+    ("tuna/credentialsd.bst", "credentialsd",
+     "review: handles sign-ins, unreleased branch head; cargo2 crates re-tracked"),
     # Ohio: xprop for at-spi2-core's Xwayland hook (#159), xprop-* tags.
     ("tuna/xprop.bst", "xprop", ""),
     ("gnomeos-deps/bootc.bst", "bootc", "review: core system component"),

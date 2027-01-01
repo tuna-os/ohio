@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.5-109-g27c6b1b18cdbeee28afc87228098d27e73397c92
+  ref: v1.0.0-beta.5-187-g2125ab96f274e1a56a0e2b04c27a9cfcb2a5bbbb
 # The noise cancellation model (tuna-desktop's docs/noise-cancellation.md).
 # tuna-desktop's scripts/tuna-mic-model names the same commit and checksum, and
 # fails the build when this file is another one.
@@ -3730,7 +3730,7 @@ config:
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host \
       -p tuna-x11-frames -p tuna-greeter -p tuna-identityd \
-      -p tuna-extensions-app $ports $agents $audio
+      -p tuna-passkeys -p tuna-extensions-app $ports $agents $audio
 
   install-commands:
   - |
@@ -3745,6 +3745,11 @@ config:
   # user unit, so nothing enables it (tuna-os/ohio#385).
   - install -Dm0644 share/systemd/user/tuna-identityd.service "%{install-root}%{prefix}/lib/systemd/user/tuna-identityd.service"
   - install -Dm0644 share/dbus-1/services/org.tunaos.Identity1.service "%{install-root}%{datadir}/dbus-1/services/org.tunaos.Identity1.service"
+  # What credentialsd's browser add-on starts (tuna/credentialsd.bst); without
+  # the add-on nothing does. credentialsd accepts it at this path only.
+  - install -Dm0755 target/release/tuna-passkey-host "%{install-root}%{prefix}/libexec/tuna-passkey-host"
+  - install -Dm0644 share/passkeys/xyz.iinuwa.credentialsd_helper.json "%{install-root}%{prefix}/lib/mozilla/native-messaging-hosts/xyz.iinuwa.credentialsd_helper.json"
+  - install -Dm0644 share/passkeys/org.tunaos.PasskeyHost.desktop "%{install-root}%{datadir}/applications/org.tunaos.PasskeyHost.desktop"
   - install -Dm0644 share/greeter/gnome-login.session.conf "%{install-root}%{datadir}/tuna-desktop/greeter/gnome-login.session.conf"
   # GNOME Initial Setup on Tuna (tuna-desktop #1431), as scripts/tuna-release
   # installs them. tuna/greeter.bst enables the drop-in.

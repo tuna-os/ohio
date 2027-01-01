@@ -1,0 +1,297 @@
+From 77e7dd5bbdc3ed2e2202eb6dec19890f9a13f416 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Fri, 1 Jan 2027 17:20:39 +0000
+Subject: [PATCH 1/2] build: Leave out the libnfc backend
+
+Neither Freedesktop SDK nor GNOME Build Meta packages libnfc. NFC keys still
+work through readers that PC/SC supports.
+
+Upstream-Status: Pending [the backend should be a build option]
+---
+ Cargo.lock               | 137 +--------------------------------------
+ credentialsd/Cargo.toml  |   3 +-
+ credentialsd/meson.build |   1 -
+ 3 files changed, 3 insertions(+), 138 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 4f1b63f..466f87c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -371,26 +371,6 @@ version = "1.8.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+ 
+-[[package]]
+-name = "bindgen"
+-version = "0.72.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
+-dependencies = [
+- "bitflags 2.13.1",
+- "cexpr",
+- "clang-sys",
+- "itertools 0.13.0",
+- "log",
+- "prettyplease",
+- "proc-macro2",
+- "quote",
+- "regex",
+- "rustc-hash",
+- "shlex 1.3.0",
+- "syn 2.0.119",
+-]
+-
+ [[package]]
+ name = "bitflags"
+ version = "1.3.2"
+@@ -490,7 +470,7 @@ dependencies = [
+  "dbus",
+  "dbus-tokio",
+  "futures",
+- "itertools 0.14.0",
++ "itertools",
+  "log",
+  "serde",
+  "serde-xml-rs",
+@@ -617,7 +597,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c89588d05638b5b4594a3348a2d6c20277e43a7f5c5202b05cc56888475a47b8"
+ dependencies = [
+  "find-msvc-tools",
+- "shlex 2.0.1",
++ "shlex",
+ ]
+ 
+ [[package]]
+@@ -626,15 +606,6 @@ version = "1.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6d43a04d8753f35258c91f8ec639f792891f748a1edbd759cf1dcea3382ad83c"
+ 
+-[[package]]
+-name = "cexpr"
+-version = "0.6.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+-dependencies = [
+- "nom",
+-]
+-
+ [[package]]
+ name = "cfg-expr"
+ version = "0.20.8"
+@@ -703,17 +674,6 @@ dependencies = [
+  "zeroize",
+ ]
+ 
+-[[package]]
+-name = "clang-sys"
+-version = "1.8.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0b023947811758c97c59bf9d1c188fd619ad4718dcaa767947df1cadb14f39f4"
+-dependencies = [
+- "glob",
+- "libc",
+- "libloading",
+-]
+-
+ [[package]]
+ name = "combine"
+ version = "4.6.7"
+@@ -805,7 +765,6 @@ dependencies = [
+  "futures-lite",
+  "gio",
+  "libwebauthn",
+- "nfc1",
+  "rand 0.10.2",
+  "ring",
+  "serde",
+@@ -1239,17 +1198,6 @@ version = "0.1.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
+ 
+-[[package]]
+-name = "find-winsdk"
+-version = "0.2.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a8cbf17b871570c1f8612b763bac3e86290602bcf5dc3c5ce657e0e1e9071d9e"
+-dependencies = [
+- "serde",
+- "serde_derive",
+- "winreg",
+-]
+-
+ [[package]]
+ name = "flate2"
+ version = "1.1.9"
+@@ -1644,12 +1592,6 @@ dependencies = [
+  "system-deps",
+ ]
+ 
+-[[package]]
+-name = "glob"
+-version = "0.3.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+-
+ [[package]]
+ name = "gloo-timers"
+ version = "0.3.0"
+@@ -2158,15 +2100,6 @@ dependencies = [
+  "heapless",
+ ]
+ 
+-[[package]]
+-name = "itertools"
+-version = "0.13.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
+-dependencies = [
+- "either",
+-]
+-
+ [[package]]
+ name = "itertools"
+ version = "0.14.0"
+@@ -2280,16 +2213,6 @@ dependencies = [
+  "pkg-config",
+ ]
+ 
+-[[package]]
+-name = "libloading"
+-version = "0.8.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+-dependencies = [
+- "cfg-if",
+- "windows-link 0.2.1",
+-]
+-
+ [[package]]
+ name = "libwebauthn"
+ version = "0.11.0"
+@@ -2322,8 +2245,6 @@ dependencies = [
+  "idna",
+  "maplit",
+  "mockall",
+- "nfc1",
+- "nfc1-sys",
+  "num-derive",
+  "num-traits",
+  "num_enum",
+@@ -2508,28 +2429,6 @@ dependencies = [
+  "pxfm",
+ ]
+ 
+-[[package]]
+-name = "nfc1"
+-version = "0.7.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "86cab229f42df4140bb410c1d2cd2f9008b22575742719cfc73268fb6308bab8"
+-dependencies = [
+- "nfc1-sys",
+-]
+-
+-[[package]]
+-name = "nfc1-sys"
+-version = "0.3.13"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5e41b61907c3ee9730969de23b433428ea9e934874320d1605e1214760f06cfd"
+-dependencies = [
+- "bindgen",
+- "cc",
+- "find-winsdk",
+- "pkg-config",
+- "vcpkg",
+-]
+-
+ [[package]]
+ name = "nix"
+ version = "0.29.0"
+@@ -2964,16 +2863,6 @@ dependencies = [
+  "termtree",
+ ]
+ 
+-[[package]]
+-name = "prettyplease"
+-version = "0.2.37"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+-dependencies = [
+- "proc-macro2",
+- "syn 2.0.119",
+-]
+-
+ [[package]]
+ name = "primeorder"
+ version = "0.13.6"
+@@ -3669,12 +3558,6 @@ dependencies = [
+  "lazy_static",
+ ]
+ 
+-[[package]]
+-name = "shlex"
+-version = "1.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
+-
+ [[package]]
+ name = "shlex"
+ version = "2.0.1"
+@@ -4349,12 +4232,6 @@ version = "1.13.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ef73bfbaf3216cb59c205d7176bee1194e0d84348979da31f4a71fefe3c2054e"
+ 
+-[[package]]
+-name = "vcpkg"
+-version = "0.2.15"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+-
+ [[package]]
+ name = "version-compare"
+ version = "0.2.1"
+@@ -4728,16 +4605,6 @@ dependencies = [
+  "memchr",
+ ]
+ 
+-[[package]]
+-name = "winreg"
+-version = "0.5.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a27a759395c1195c4cc5cda607ef6f8f6498f64e78f7900f5de0a127a424704a"
+-dependencies = [
+- "serde",
+- "winapi",
+-]
+-
+ [[package]]
+ name = "wit-bindgen"
+ version = "0.57.1"
+diff --git a/credentialsd/Cargo.toml b/credentialsd/Cargo.toml
+index 45d2ba6..0521aea 100644
+--- a/credentialsd/Cargo.toml
++++ b/credentialsd/Cargo.toml
+@@ -23,8 +23,7 @@ async-stream = "=0.3.6"
+ async-trait = "=0.1.92"
+ base64 = "=0.22.1"
+ futures = "=0.3.33"
+-libwebauthn = { version = "=0.11.0", features = ["nfc-backend-libnfc", "nfc-backend-pcsc", "reqwest-related-origins-source"] }
+-nfc1 = { version = "=0.7.1", default-features = false }
++libwebauthn = { version = "=0.11.0", features = ["nfc-backend-pcsc", "reqwest-related-origins-source"] }
+ rand = "=0.10.2"
+ ring = "=0.17.14"
+ serde_json = "=1.0.151"
+diff --git a/credentialsd/meson.build b/credentialsd/meson.build
+index 9274625..3d32c1e 100644
+--- a/credentialsd/meson.build
++++ b/credentialsd/meson.build
+@@ -4,7 +4,6 @@ base_id = 'xyz.iinuwa.credentialsd.Credentialsd'
+ 
+ version = meson.project_version()
+ 
+-nfc_dep = dependency('libnfc', version: '>=1.8.0', required: true)
+ pcsclite_dep = dependency('libpcsclite', version: '>=2.0.3', required: true)
+ ssl_dep = dependency('ssl', 'openssl', version: '>= 3.0', required: true)
+ udev_dep = dependency('udev', version: '>= 249', required: true)
+-- 
+2.43.0
+
