@@ -47,7 +47,7 @@ on:
       - '.github/workflows/test-plain-install.yml'
   # After each successful build on testing, so README.md's verified desktop
   # tracks the latest image.
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] the Ohio build runs only on schedule and dispatch, never on a pull request
     workflows: ["Build Ohio (Multi-Runner)"]
     types: [completed]
     branches: [testing]
@@ -97,10 +97,7 @@ on:
     - cron: '0 4 * * 2'
 
 permissions:
-  issues: write
-  pull-requests: write
-  contents: write
-  actions: read
+  contents: read
 
 concurrency:
   # Include event_name and gui_install_proof so workflow_run or schedule on
@@ -120,6 +117,11 @@ jobs:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: Plain E2E ${{ matrix.installer_channel }}
     runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: write # screenshots to the ci-screenshots branch
+      actions: read
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -130,6 +132,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           # Empty outside a promotion: the event's default commit.
           ref: ${{ inputs.candidate_sha }}
 
@@ -175,7 +178,7 @@ jobs:
           tool-cache: true
 
       - name: Setup Just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4 # zizmor: ignore[unpinned-tools] follows the latest just, as the other workflows do
 
       - name: Expose just to sudo/root
         # Recipes call `just` recursively and run under sudo; root's
@@ -577,6 +580,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Select candidate payload
         if: inputs.payload_ref != ''
@@ -590,7 +595,7 @@ jobs:
           tool-cache: true
 
       - name: Setup Just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4 # zizmor: ignore[unpinned-tools] follows the latest just, as the other workflows do
 
       - name: Expose just to sudo/root
         run: sudo ln -sf "$(command -v just)" /usr/local/bin/just
@@ -676,6 +681,7 @@ jobs:
         with:
           # Empty outside a promotion: the event's default commit.
           ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
 
       - name: Select candidate payload
         if: inputs.payload_ref != ''
@@ -689,7 +695,7 @@ jobs:
           tool-cache: true
 
       - name: Setup Just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4 # zizmor: ignore[unpinned-tools] follows the latest just, as the other workflows do
 
       - name: Expose just to sudo/root
         run: sudo ln -sf "$(command -v just)" /usr/local/bin/just
@@ -769,6 +775,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Select candidate payload
         if: inputs.payload_ref != ''
@@ -782,7 +790,7 @@ jobs:
           tool-cache: true
 
       - name: Setup Just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4 # zizmor: ignore[unpinned-tools] follows the latest just, as the other workflows do
 
       - name: Expose just to sudo/root
         run: sudo ln -sf "$(command -v just)" /usr/local/bin/just

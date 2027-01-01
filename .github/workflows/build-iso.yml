@@ -40,7 +40,7 @@ on:
         description: 'Kept for callers: nothing is uploaded outside GitHub Actions'
         type: boolean
         default: true
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] the Ohio build runs only on schedule and dispatch, never on a pull request
     # Rebuild the ISO whenever a fresh OCI image lands on GHCR.
     workflows: ["Build Ohio (Multi-Runner)"]
     types: [completed]
@@ -140,7 +140,7 @@ jobs:
           tool-cache: true
 
       - name: Setup Just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4 # zizmor: ignore[unpinned-tools] follows the latest just, as the other workflows do
 
       - name: Expose just to sudo/root
         # Recipes call `just` recursively and run under sudo; root's
