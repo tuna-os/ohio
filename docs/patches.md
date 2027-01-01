@@ -33,13 +33,14 @@ Include upstream commit or PR link when backporting.
 
 ## Patches copied from tuna-desktop
 
-tuna-desktop owns the session restore patches and proves them there. Ohio
+tuna-desktop owns the session restore patches and credentialsd's, and proves them there. Ohio
 builds the image with copies:
 
 | Ohio | tuna-desktop |
 |---|---|
 | `patches/gtk/`, from 0002 on | `patches/gtk-session-restore/` |
 | `patches/xdg-desktop-portal/` | `patches/xdg-desktop-portal-save-restore/` |
+| `patches/credentialsd/`, from 0002 on | `patches/credentialsd/` |
 
 Change a patch in tuna-desktop first, then copy it here in the pull request
 that moves the `tuna/tuna-desktop.bst` pin. A copy may differ only by its

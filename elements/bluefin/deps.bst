@@ -125,6 +125,9 @@ depends:
   - bluefin/xdg-terminal-exec.bst
   - bluefin/xdg-utils.bst
   - bluefin/xdg-native-messaging-proxy.bst
+  - tuna/zen-native-messaging.bst
+  # Passkeys in browsers, opt-in (tuna-desktop docs/passkeys.md).
+  - tuna/credentialsd.bst
   - bluefin/nautilus-python.bst
   - bluefin/gnome-ponytail-daemon.bst
   # Restores the VTE typelibs the app-drop strips out (dakota#1022)

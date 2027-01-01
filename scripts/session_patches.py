@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep Ohio's session restore patches equal to Tuna Desktop's.
+"""Keep Ohio's session restore and passkey patches equal to Tuna Desktop's.
 
 tuna-desktop owns them (patches/gtk-session-restore and
 patches/xdg-desktop-portal-save-restore) and proves them there; Ohio builds
@@ -32,6 +32,7 @@ URL = "https://github.com/tuna-os/tuna-desktop.git"
 QUEUES = (
     ("patches/gtk", "patches/gtk-session-restore", 1),
     ("patches/xdg-desktop-portal", "patches/xdg-desktop-portal-save-restore", 0),
+    ("patches/credentialsd", "patches/credentialsd", 1),
 )
 
 STATUS = re.compile(r"^Upstream-Status: .*\n(?:.+\n)*\n", re.M)
