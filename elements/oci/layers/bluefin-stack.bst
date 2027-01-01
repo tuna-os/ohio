@@ -60,12 +60,19 @@ public:
       # systemd's stock tmpfiles.d assume a writable / and a real /srv. Here /
       # is read-only composefs and /srv links to var/srv (below), so every boot
       # logged '"/srv" already exists and is not a directory' and 'fchmod() of /
-      # failed: Read-only file system' (tuna-os/ohio#593). Upstream, not yet
-      # reported:
+      # failed: Read-only file system' (tuna-os/ohio#593).
+      # /srv error, reported upstream:
+      # https://github.com/systemd/systemd/issues/45736
       # https://github.com/systemd/systemd/blob/main/tmpfiles.d/home.conf
+      # Remove the home.conf deletion once the systemd in the freedesktop-sdk
+      # junction no longer logs this error with its stock file on this layout.
+      # / error: a read-only root alone does not cause it. The stock 'z / 555'
+      # rule logs it when / has another mode, because systemd then has to change
+      # the mode and cannot. Deliberately not sent to systemd. bootc discussion:
+      # https://github.com/bootc-dev/bootc/pull/2571
       # https://github.com/systemd/systemd/blob/main/tmpfiles.d/root.conf
-      # Remove once the systemd in the freedesktop-sdk junction logs neither
-      # error with its stock files on this layout.
+      # Remove the root.conf deletion once Ohio's composed root has mode 0555,
+      # or otherwise logs no error with the stock 'z /' rule.
       # 'q /srv' is deleted, not pointed at /var/srv: 10-bootc.conf (from
       # bootc-config.bst) already creates that, and a second, different rule
       # is logged as a duplicate and ignored.
