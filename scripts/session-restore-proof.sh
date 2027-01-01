@@ -44,9 +44,14 @@ fail() {
     echo "::error::session restore proof failed: $*"
     {
         echo "Report:"; timeout 20 "${SSH[@]}" "cat $DIR/report $DIR/plain"
+        echo "App processes:"; timeout 20 "${SSH[@]}" 'pgrep -af "[s]ession-restore-proof/app.py"'
+        echo "Session save and restore on the bus:"
+        timeout 60 "${SSH[@]}" "cat $DIR/bus.json" 2>/dev/null | python3 -I "$HERE/session-restore-bus.py"
+        echo "Before the last restart:"
+        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b -1 --no-pager -o short-monotonic | grep -iE "session manager: |app sessions: |systemd-logind|windows: " | tail -n 30'
         echo "Sessions:"; sessions
         echo "Journal:"
-        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "session manager|SaveRestore|SessionRestoreProof|session-restore|xdg-desktop-portal" | tail -n 80'
+        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "session manager|SaveRestore|SessionRestoreProof|session-restore|xdg-desktop-portal| (gio|python3)\\[" | grep -vE "MESA|radv" | tail -n 80'
     } 2>&1 | sed 's/^/    | /' | tee -a "$LOG" || true
     echo "OHIO_SESSION_RESTORE_PROOF_FAIL" >&2
     exit 1
@@ -161,12 +166,27 @@ trap 'session "pkill -f session-restore-proof/app.py; rm -rf $DIR $DESKTOP $PLAI
 
 say "Start the app"
 wait_manager
-session "systemd-run --user --collect -q gio launch \$HOME/$DESKTOP" || fail "launch the app"
-session "systemd-run --user --collect -q gio launch \$HOME/$PLAIN" || fail "launch the plain app"
+# For the failure output below.
+BUS=session-restore-proof-bus
+session "systemd-run --user --collect -q --unit=$BUS sh -c 'exec busctl --user --json=short monitor >\$HOME/$DIR/bus.json'" || fail "watch the session bus"
+sleep 2
+# gio exits once it has launched the app, and by default systemd then kills
+# everything left in the unit, which is the app. KillMode=process leaves it.
+# The unit is named as the shell names an app's: the portal reads the app id
+# from it, since PyGObject opens the display before GTK can tell the portal.
+launch() {  # launch <app id> <desktop file>
+    session "systemd-run --user --collect -q -p KillMode=process --unit=app-$1@1.service gio launch \$HOME/$2"
+}
+launch org.tunaos.SessionRestoreProof "$DESKTOP" || fail "launch the app"
+launch org.tunaos.SessionRestoreProofPlain "$PLAIN" || fail "launch the plain app"
 wait_for "the app that saves nothing is up" "grep -qx plain $DIR/plain"
 wait_for "the app is up with its text" "grep -qx 'new proof-text' $DIR/report"
-wait_for "it registered through the SaveRestore portal" \
-    'journalctl --user -b --no-pager | grep -q "org.tunaos.SessionRestoreProof registered with the portal"'
+# Read as root: the user's own journal may not hold the compositor's lines, as
+# GDM starts it. In a subshell, so that the cases below still run without it.
+late=""
+(wait_for "it registered through the SaveRestore portal" \
+    'sudo -n journalctl -b --no-pager | grep -q "org.tunaos.SessionRestoreProof registered with the portal"') || late=1
+session "systemctl --user stop $BUS; rm -f $DIR/bus.json" || true
 
 say "Log out and sign in again"
 manager org.gnome.SessionManager.Logout 2 >>"$LOG" 2>&1 || true
@@ -204,8 +224,11 @@ relaunched "a restart"
 say "Reboot with systemctl"
 old=$(boot_id)
 [ -n "$old" ] || fail "read the boot id"
+# The compositor's delay inhibitor is what lets apps save first.
+timeout 20 "${SSH[@]}" systemd-inhibit --list --no-pager --no-legend 2>&1 | sed 's/^/    | /' | tee -a "$LOG" || true
 "${SSH[@]}" sudo -n systemctl reboot || true
 wait_reboot "$old"
 wait_desktop || fail "no desktop after systemctl reboot"
 relaunched "systemctl reboot"
+[ -z "$late" ] || fail "it never registered through the SaveRestore portal"
 say "OHIO_SESSION_RESTORE_PROOF_PASS"

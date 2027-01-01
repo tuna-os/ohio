@@ -62,7 +62,8 @@ set -euo pipefail
 PORT=${1:?}; USER_NAME=${2:?}; PASSWORD=${3:?}; LOG=${4:?}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
-      -o ConnectTimeout=5 -o PreferredAuthentications=password)
+      -o ConnectTimeout=5 -o PreferredAuthentications=password
+      -o ServerAliveInterval=5 -o ServerAliveCountMax=12)
 SSH=(sshpass -p "$PASSWORD" ssh "${OPTS[@]}" -p "$PORT" "${USER_NAME}@127.0.0.1")
 mkdir -p "$(dirname "$LOG")"
 
@@ -107,8 +108,9 @@ done
 sshpass -p "$PASSWORD" scp "${OPTS[@]}" -P "$PORT" "$HERE/../files/just-overrides/system.just" \
     "${USER_NAME}@127.0.0.1:/var/tmp/system.just" || echo "::warning::could not copy system.just to the installed system"
 
+# Printed as it runs, so a check that hangs is the last one in the job's log.
 # shellcheck disable=SC2016 # expanded by the guest shell
-"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} OHIO_TARGETS_PROOF=${OHIO_TARGETS_PROOF:-required} bash -s" >"$LOG" 2>&1 <<'GUEST' && status=0 || status=$?
+"${SSH[@]}" "USER_NAME=$USER_NAME PASSWORD=$PASSWORD OHIO_SYSTEM_PROOF=${OHIO_SYSTEM_PROOF:-required} OHIO_TARGETS_PROOF=${OHIO_TARGETS_PROOF:-required} bash -s" 2>&1 <<'GUEST' | tee "$LOG" && status=0 || status=$?
 set -uo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -1024,7 +1026,6 @@ fi
 echo "${fails} failure(s)"
 [ "$fails" = 0 ]
 GUEST
-cat "$LOG"
 if [ "$status" != 0 ]; then
     # Name the failed checks in a one-line GitHub annotation, which decodes %XX.
     fails=$(awk 'sub(/^ *FAIL:/, "FAIL:") { sub(/\r$/, ""); out = out sep $0; sep = "; " } END { print out }' "$LOG")
