@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.5-104-g4eae8c96c756d0c7a4b205f67f991c6efd0be909
+  ref: v1.0.0-beta.5-109-g27c6b1b18cdbeee28afc87228098d27e73397c92
 # The noise cancellation model (tuna-desktop's docs/noise-cancellation.md).
 # tuna-desktop's scripts/tuna-mic-model names the same commit and checksum, and
 # fails the build when this file is another one.
@@ -87,9 +87,25 @@ sources:
     version: 0.11.5
     sha: 710e8eae58854cdc1790fcb56cca04d712a17be849eeb81da2a724bf4bae2bc4
   - kind: registry
+    name: anstream
+    version: 1.0.1
+    sha: 85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb
+  - kind: registry
     name: anstyle
     version: 1.0.15
     sha: 6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7
+  - kind: registry
+    name: anstyle-parse
+    version: 1.0.1
+    sha: a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1
+  - kind: registry
+    name: anstyle-query
+    version: 1.1.6
+    sha: 76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f
+  - kind: registry
+    name: anstyle-wincon
+    version: 3.0.12
+    sha: 2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221
   - kind: registry
     name: anyhow
     version: 1.0.105
@@ -150,6 +166,18 @@ sources:
     name: ashpd
     version: 0.14.3
     sha: b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac
+  - kind: registry
+    name: asn1-rs
+    version: 0.7.2
+    sha: b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8
+  - kind: registry
+    name: asn1-rs-derive
+    version: 0.6.0
+    sha: 3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c
+  - kind: registry
+    name: asn1-rs-impl
+    version: 0.2.0
+    sha: 7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7
   - kind: registry
     name: assign
     version: 1.1.1
@@ -246,6 +274,10 @@ sources:
     name: bindgen
     version: 0.72.1
     sha: 993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895
+  - kind: registry
+    name: bit-vec
+    version: 0.9.1
+    sha: b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51
   - kind: registry
     name: bit_field
     version: 0.10.4
@@ -411,6 +443,22 @@ sources:
     version: 1.9.1
     sha: 157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a
   - kind: registry
+    name: clap
+    version: 4.6.10
+    sha: 50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3
+  - kind: registry
+    name: clap_builder
+    version: 4.6.10
+    sha: a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590
+  - kind: registry
+    name: clap_derive
+    version: 4.6.9
+    sha: b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7
+  - kind: registry
+    name: clap_lex
+    version: 1.1.2
+    sha: e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79
+  - kind: registry
     name: cmake
     version: 0.1.58
     sha: c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678
@@ -426,6 +474,10 @@ sources:
     name: color_quant
     version: 1.1.0
     sha: 3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b
+  - kind: registry
+    name: colorchoice
+    version: 1.0.6
+    sha: 8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e
   - kind: registry
     name: combine
     version: 4.6.10
@@ -563,6 +615,10 @@ sources:
     version: 0.1.1
     sha: f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3
   - kind: registry
+    name: dashmap
+    version: 6.2.1
+    sha: e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c
+  - kind: registry
     name: data-encoding
     version: 2.11.1
     sha: 4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06
@@ -590,6 +646,10 @@ sources:
     name: der
     version: 0.8.3
     sha: 6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004
+  - kind: registry
+    name: der-parser
+    version: 10.0.0
+    sha: 07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6
   - kind: registry
     name: deranged
     version: 0.5.9
@@ -1104,6 +1164,10 @@ sources:
     sha: b0c35f58762feb77d74ebe43bdbc3210f09be9fe6742234d573bacc26ed92b67
   - kind: registry
     name: hashbrown
+    version: 0.14.5
+    sha: e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1
+  - kind: registry
+    name: hashbrown
     version: 0.17.2
     sha: 735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc
   - kind: registry
@@ -1318,6 +1382,10 @@ sources:
     name: iroh-relay
     version: 1.7.0
     sha: 36c6094088fb626a7019c419a4fff6ee53d99aeab06146d3df173ec2c5e962aa
+  - kind: registry
+    name: is_terminal_polyfill
+    version: 1.70.2
+    sha: a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695
   - kind: registry
     name: itertools
     version: 0.13.0
@@ -1990,9 +2058,17 @@ sources:
     version: 0.1.1
     sha: c92d4ddb4bd7b50d730c215ff871754d0da6b2178849f8a2a2ab69712d0c073b
   - kind: registry
+    name: oid-registry
+    version: 0.8.1
+    sha: 12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7
+  - kind: registry
     name: once_cell
     version: 1.21.4
     sha: 9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50
+  - kind: registry
+    name: once_cell_polyfill
+    version: 1.70.2
+    sha: 384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe
   - kind: registry
     name: oo7
     version: 0.7.3
@@ -2069,6 +2145,10 @@ sources:
     name: pbkdf2
     version: 0.13.0
     sha: 112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629
+  - kind: registry
+    name: pem
+    version: 4.0.1
+    sha: 2562f7914a879222f3cd7641f89ed8f7f0d9784cd17252fb6ca092e7eab03560
   - kind: registry
     name: pem-rfc7468
     version: 1.0.0
@@ -2326,6 +2406,10 @@ sources:
     version: 1.13.0
     sha: 22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91
   - kind: registry
+    name: rcgen
+    version: 0.14.12
+    sha: 583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e
+  - kind: registry
     name: readlock
     version: 0.1.11
     sha: 6da6f291b23556edd9edaf655a0be2ad8ef8002ff5f1bca62b264f3f58b53f34
@@ -2357,6 +2441,14 @@ sources:
     name: regex-syntax
     version: 0.8.12
     sha: d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6
+  - kind: registry
+    name: reloadable-core
+    version: 0.1.0
+    sha: 1dc20ac1418988b60072d783c9f68e28a173fb63493c127952f6face3b40c6e0
+  - kind: registry
+    name: reloadable-state
+    version: 0.1.0
+    sha: 3853ef78d45b50f8b989896304a85239539d39b7f866a000e8846b9b72d74ce8
   - kind: registry
     name: reqwest
     version: 0.13.5
@@ -2434,6 +2526,10 @@ sources:
     version: 6.4.1
     sha: 21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89
   - kind: registry
+    name: rusticata-macros
+    version: 4.1.0
+    sha: faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632
+  - kind: registry
     name: rustix
     version: 0.38.44
     sha: fdb5bc1ae2baa591800df16c9ca78619bf65c0488b41b96ccec5d11220d8c154
@@ -2445,6 +2541,18 @@ sources:
     name: rustls
     version: 0.23.49
     sha: 4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f
+  - kind: registry
+    name: rustls-cert-file-reader
+    version: 0.4.2
+    sha: 8bb47c2a50fdfdaf95b0ac8b12620fc327da1fd4adbb30d0c56d866b005873ff
+  - kind: registry
+    name: rustls-cert-read
+    version: 0.3.0
+    sha: dd46e8c5ae4de3345c4786a83f99ec7aff287209b9e26fa883c473aeb28f19d5
+  - kind: registry
+    name: rustls-cert-reloadable-resolver
+    version: 0.7.1
+    sha: fe1baa8a3a1f05eaa9fc55aed4342867f70e5c170ea3bfed1b38c51a4857c0c8
   - kind: registry
     name: rustls-native-certs
     version: 0.8.5
@@ -2549,6 +2657,10 @@ sources:
     name: serdect
     version: 0.4.3
     sha: 66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e
+  - kind: registry
+    name: sha1
+    version: 0.11.0
+    sha: aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214
   - kind: registry
     name: sha1_smol
     version: 1.0.1
@@ -2706,6 +2818,10 @@ sources:
     version: 0.6.1
     sha: 585635e46db231059f76c5849798146164652513eb9e8ab2685939dd90f29b69
   - kind: registry
+    name: strsim
+    version: 0.11.1
+    sha: 7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f
+  - kind: registry
     name: strum
     version: 0.28.0
     sha: 9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd
@@ -2737,6 +2853,10 @@ sources:
     name: sync_wrapper
     version: 1.0.3
     sha: 38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb
+  - kind: registry
+    name: synstructure
+    version: 0.13.2
+    sha: 728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2
   - kind: registry
     name: synstructure
     version: 0.14.0
@@ -2841,6 +2961,10 @@ sources:
     name: tokio-rustls
     version: 0.26.6
     sha: c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db
+  - kind: registry
+    name: tokio-rustls-acme
+    version: 0.11.0
+    sha: e2e2a210c9601ec39aded15a23beba9b2a7be8a41b6615798a20892cac3562e8
   - kind: registry
     name: tokio-stream
     version: 0.1.19
@@ -2989,6 +3113,10 @@ sources:
     name: utf8_iter
     version: 1.1.0
     sha: af3bd9d3e571c26fcce9d033b87ea5ab061b8d2ffe9b7a5675d810d68f03edf0
+  - kind: registry
+    name: utf8parse
+    version: 0.2.2
+    sha: 06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821
   - kind: registry
     name: utf_types
     version: 1.0.0
@@ -3394,6 +3522,10 @@ sources:
     version: 3.0.0
     sha: e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6
   - kind: registry
+    name: x509-parser
+    version: 0.18.1
+    sha: d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202
+  - kind: registry
     name: xcursor
     version: 0.3.12
     sha: 083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac
@@ -3425,6 +3557,10 @@ sources:
     name: y4m
     version: 0.8.0
     sha: 7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448
+  - kind: registry
+    name: yasna
+    version: 0.6.0
+    sha: b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282
   - kind: registry
     name: yoke
     version: 0.8.4
