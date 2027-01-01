@@ -1,0 +1,1 @@
+The Tailscale, Valent, BudsLink, Custom Command Menu, Sync Folder and Power Status extensions now come from Ohio instead of Tuna Desktop; your settings stay. Files gains Send to Tailscale Device and Share on Tailnet while the Tailscale extension is on and Tailscale is running.

@@ -255,7 +255,7 @@ jobs:
           just output_dir=output plain-speech-proof "$TARGET"
 
       - name: Valent proof (preinstalled, its Tuna tile on by default)
-        # Valent replaces GSConnect (tuna-desktop docs/extension-ports.md): its
+        # Valent replaces GSConnect (extensions/README.md): its
         # Flatpak comes from the first-boot preinstall, Tuna's Valent
         # extension is enabled by Ohio's defaults and running, and Valent
         # starts on the session bus with its device model.

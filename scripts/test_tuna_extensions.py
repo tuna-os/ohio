@@ -1,9 +1,10 @@
 """Ohio ships Tuna extension ports in place of Dakota's GNOME Shell extensions.
 
-tuna-desktop docs/extension-ports.md decides where each of Dakota's GNOME
-Shell extensions lives under Tuna Desktop. Ohio has no GNOME session, so the
-GNOME Shell extension elements stay out of the image; the Tuna ports, their
-backends and Dakota's defaults go in.
+Each of Dakota's GNOME Shell extensions is either built into Tuna Desktop
+(its docs/extension-ports.md) or a Tuna extension of Ohio's own
+(extensions/README.md). Ohio has no GNOME session, so the GNOME Shell extension
+elements stay out of the image; the ports, their backends and Dakota's defaults
+go in.
 """
 
 from __future__ import annotations
@@ -119,14 +120,14 @@ class TunaExtensionPorts(unittest.TestCase):
             self.assertIn(f"distro.d/{keyfile}", defaults)
         self.assertIn("zz3-tuna-extensions.gschema.override", defaults)
 
-    def test_tuna_desktop_installs_ports_when_present(self) -> None:
+    def test_tuna_desktop_installs_its_own_extensions(self) -> None:
+        # Agent Quota. The ports are tuna/ohio-extensions.bst's
+        # (scripts/test_ohio_extensions.py).
         element = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
         self.assertIn("-p tuna-extension-ports", element)
         self.assertIn("/libexec/tuna-extensions/", element)
         self.assertIn("%{datadir}/tuna/extensions/", element)
         self.assertIn("glib-compile-schemas --strict %{datadir}/tuna/extensions/schemas", element)
-        # The manifests name their listing pictures.
-        self.assertIn("cp -a share/tuna/extensions/screenshots/.", element)
 
 
 class TunaExtensionsWindow(unittest.TestCase):
