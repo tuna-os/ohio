@@ -1,27 +1,40 @@
 #!/usr/bin/bash
 # Dictation proof (#715) on the installed system that plain-test-qemu left
-# running with DESKTOP_PROOF=1, as its first boot left it. In order:
+# running with DESKTOP_PROOF=1, after whatever the proofs before it did to it
+# (the session restore proof reboots it). In order:
 #
 #   - org.tuna.dictation enabled is true in the user's session;
 #   - the first-boot preinstall has installed Hex (this script never does);
 #   - Hex has downloaded its speech model (several hundred MB);
 #   - a PipeWire null sink and a virtual source on it are the default
 #     microphone (the VM's sound card has only an output), and Hex listens;
-#   - a text field has the focus; F9, sent through the QEMU monitor, makes Hex
-#     record; the image's Piper voice speaks a sentence into the sink; F9 again,
-#     and the field has the sentence's main words.
+#   - the startup overview and the locked login keyring's prompt, which both
+#     take the keyboard from a new window, are out of the way, and a text field
+#     has the focus; F9, sent through the QEMU monitor, makes Hex record; the
+#     image's Piper voice speaks a sentence into the sink; F9 again, and the
+#     field has the sentence's main words.
 #
 # Each check has its own bounded wait and its own PASS or FAIL line, and the
-# first failure ends the run (tuna-desktop docs/dictation.md).
+# first failure ends the run (tuna-desktop docs/dictation.md). The waits are in
+# seconds and together end after RUN_SECONDS; the diagnostics then get
+# REPORT_SECONDS. Keep both, with room to spare, under the workflow step's
+# timeout-minutes, so that a hung guest still ends in a verdict.
 #
 #   dictation-proof.sh <ssh_port> <monitor_socket> <user> <password> <out_dir>
 #
 # Leaves the log, the status, screenshots and what the microphone heard in
-# <out_dir>; a failure adds the journal, the Flatpaks and the audio graph.
-# Needs sshpass, socat, imagemagick and python3 on the host.
+# <out_dir>; a failure adds the journals of every boot, the Flatpaks and the
+# audio graph. The password must be a-z0-9, to type it through sendkey.
+# Needs sshpass, socat, imagemagick, tesseract and python3 on the host.
 set -euo pipefail
 
 PORT=${1:?}; MONITOR=${2:?}; USER_NAME=${3:?}; PASSWORD=${4:?}; OUT=${5:?}
+case "$PASSWORD" in
+    *[!a-z0-9]*)
+        echo "the password has characters outside a-z0-9, which this script cannot type through sendkey" >&2
+        exit 2 ;;
+esac
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
       -o ConnectTimeout=5 -o PreferredAuthentications=password
       -o ServerAliveInterval=5 -o ServerAliveCountMax=6)
@@ -36,6 +49,12 @@ LOG="$OUT/dictation-proof.log"
 mkdir -p "$OUT"
 : > "$LOG"
 WORK=$(mktemp -d)
+RUN_SECONDS=1620
+REPORT_SECONDS=300
+now() { date +%s; }
+RUN_END=$(( $(now) + RUN_SECONDS ))
+# When the current wait, or else the run, ends.
+END=$RUN_END
 
 # The session's environment: its bus, its locale (spd-say asks for that
 # language) and its Wayland socket. Expanded by the guest shell, not here.
@@ -52,38 +71,95 @@ say() { echo "$*" | tee -a "$LOG"; }
 pass() { say "  PASS: $*"; }
 die() { say "  FAIL: $*"; exit 1; }
 
-# In the user's session.
-session() { timeout 60 "${SSH[@]}" "${SESSION_ENV}
-$1"; }
+# The seconds a command may take: at most <most>, less when END comes sooner.
+limit() {  # limit <most>
+    local left=$(( END - $(now) ))
+    (( left < $1 )) || left=$1
+    (( left > 0 )) || left=1
+    echo "$left"
+}
 
-# wait_for <tries> <seconds between them> <command...>
+# In the user's session.
+session() {  # session <guest command> [most seconds]
+    timeout "$(limit "${2:-60}")" "${SSH[@]}" "${SESSION_ENV}
+$1"
+}
+
+# wait_for <seconds> <seconds between tries> <command...>
 wait_for() {
-    local tries=$1 pause=$2 i
+    local pause=$2 status=1
+    END=$(( $(now) + $1 ))
+    (( END < RUN_END )) || END=$RUN_END
     shift 2
-    for (( i = 0; i < tries; i++ )); do
-        "$@" && return 0
+    while :; do
+        if "$@"; then status=0; break; fi
+        (( $(now) < END )) || break
         sleep "$pause"
     done
-    return 1
+    END=$RUN_END
+    return "$status"
 }
 
 monitor() {
     local prefix=""
     test -w "$MONITOR" || prefix=sudo
-    echo "$1" | $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
+    echo "$1" | timeout 20 $prefix socat - "UNIX-CONNECT:${MONITOR}" >/dev/null
 }
 
-# A missing screenshot must not decide the proof.
-screenshot() {  # screenshot <name.png>
-    rm -f "$WORK/shot.ppm"
+# shellcheck source=scripts/keyring-prompt.sh
+. "$HERE/keyring-prompt.sh"
+
+dump() {
+    rm -f "$WORK/shot.ppm" "$WORK/keyring.png"
     monitor "screendump $WORK/shot.ppm" || true
     sleep 2
     # In CI QEMU runs under sudo, so the dump belongs to root.
     [ -r "$WORK/shot.ppm" ] || sudo chown "$(id -u):$(id -g)" "$WORK/shot.ppm" || true
+}
+
+# A missing screenshot must not decide the proof.
+screenshot() {  # screenshot <name.png>
+    dump
     convert "$WORK/shot.ppm" "$OUT/$1" || say "no screenshot $1"
 }
 
-hex_status() { session "flatpak run $HEX status --json" 2>/dev/null || true; }
+# The prompt for the login keyring, which automatic login leaves locked, is
+# modal: it takes the keyboard. Type the password, as the user would.
+clear_keyring_prompt() {
+    local try
+    for (( try = 0; try < 6; try++ )); do
+        dump
+        keyring_prompt_up "$WORK/shot.ppm" 2>/dev/null || return 0
+        if [ "$KEYRING_TYPED" = 1 ] && (( try % 2 )); then
+            click_cancel
+        else
+            dismiss_keyring_prompt "$WORK/shot.ppm"
+        fi
+        sleep 5
+    done
+    say "  the keyring prompt stays up"
+    return 1
+}
+
+# A login starts in the overview, which keeps the keyboard from a new window
+# (files/dconf/09-tuna-dock). Escape closes it; the next try confirms that.
+overview_closed() {
+    local active
+    active=$(session "gdbus call --session --timeout 10 --dest org.gnome.Shell \
+        --object-path /org/gnome/Shell --method org.freedesktop.DBus.Properties.Get \
+        org.gnome.Shell OverviewActive" 30) || return 1
+    case "$active" in
+        *false*) return 0 ;;
+        *true*) monitor "sendkey esc" ;;
+    esac
+    return 1
+}
+
+# The prompt first: it would take the overview's Escape.
+desktop_clear() { clear_keyring_prompt && overview_closed; }
+field_ready() { desktop_clear && session "test -e \$HOME/$DIR/focused" 30; }
+
+hex_status() { session "flatpak run $HEX status --json" 30 2>/dev/null || true; }
 
 # Saves the status, and logs it when it changes, so the real field names can be
 # checked against what this script reads.
@@ -150,18 +226,24 @@ finish() {
     local status=$? fails
     trap - EXIT
     set +e
+    END=$(( $(now) + REPORT_SECONDS ))
     if [ "$status" != 0 ]; then
         screenshot failure.png
-        hex_status > "$OUT/hex-status.json"
-        # The engine and Runa log to the user's journal.
-        session 'journalctl --user -b --no-pager -o short-monotonic' > "$OUT/journal.log" 2>&1
-        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic -u flatpak-preinstall' \
+        # Keep the last status read when Hex no longer answers.
+        local last
+        last=$(hex_status)
+        [ -z "$last" ] || printf '%s\n' "$last" > "$OUT/hex-status.json"
+        # The engine and Runa log to the user's journal. Every boot: the first
+        # preinstall, --prepare and model download can be reboots ago.
+        session 'journalctl --user --no-pager -o short-iso' > "$OUT/journal.log" 2>&1
+        timeout "$(limit 60)" "${SSH[@]}" 'sudo -n journalctl --no-pager -o short-iso -u flatpak-preinstall' \
             > "$OUT/flatpak-preinstall.log" 2>&1
         session 'flatpak list --columns=application,branch,origin,installation' > "$OUT/flatpak-list.log" 2>&1
         session pw-dump > "$OUT/pw-dump.json" 2>&1
         session 'wpctl status' > "$OUT/wpctl-status.log" 2>&1
     fi
-    session "systemctl --user stop ohio-e2e-field ohio-e2e-mic; rm -rf \$HOME/$DIR" >/dev/null 2>&1
+    END=$(( $(now) + 30 ))
+    session "systemctl --user stop ohio-e2e-field ohio-e2e-mic; rm -rf \$HOME/$DIR" 30 >/dev/null 2>&1
     rm -rf "$WORK"
     if [ "$status" != 0 ]; then
         fails=$(sed -n 's/^  FAIL: //p' "$LOG" | tail -n 1)
@@ -174,21 +256,21 @@ finish() {
 trap finish EXIT
 
 say "Wait for the desktop session"
-wait_for 60 5 session true 2>/dev/null || die "the desktop session is up"
+wait_for 120 5 session true 2>/dev/null || die "the desktop session is up"
 
 say "Dictation setting"
 enabled=$(session 'gsettings get org.tuna.dictation enabled') || enabled="unreadable"
 [ "$enabled" = true ] || die "dictation is enabled (org.tuna.dictation enabled is $enabled)"
 pass "dictation is enabled"
 
-say "Hex from the first-boot preinstall (up to 10 minutes)"
-wait_for 60 10 session "flatpak info $HEX >/dev/null 2>&1" ||
+say "Hex from the first-boot preinstall (up to 5 minutes)"
+wait_for 300 10 session "flatpak info $HEX >/dev/null 2>&1" ||
     die "Hex is installed by the first-boot preinstall"
 pass "Hex is installed by the first-boot preinstall"
 
 say "Hex's speech model (up to 15 minutes)"
 model_ready() { read_status; status_is model; }
-wait_for 90 10 model_ready || die "Hex's speech model is downloaded"
+wait_for 900 10 model_ready || die "Hex's speech model is downloaded"
 pass "Hex's speech model is downloaded"
 
 say "Virtual microphone"
@@ -203,14 +285,16 @@ default_mic() {
         session "wpctl set-default $sink && wpctl set-default $source &&
             wpctl inspect @DEFAULT_AUDIO_SOURCE@ | grep -q ohio-mic" >/dev/null
 }
-wait_for 15 2 default_mic || die "the virtual microphone is the default source"
+wait_for 30 2 default_mic || die "the virtual microphone is the default source"
 pass "the virtual microphone is the default source"
 hex_listens() { read_status; status_is listening; }
-wait_for 36 5 hex_listens || die "Hex is listening"
+wait_for 90 5 hex_listens || die "Hex is listening"
 pass "Hex is listening"
 
 say "Text field"
-timeout 60 "${SSH[@]}" "mkdir -p $DIR && cat > $DIR/field.py" <<'APP'
+wait_for 60 2 desktop_clear ||
+    die "the text field has focus (the overview or the keyring prompt stays up)"
+timeout "$(limit 60)" "${SSH[@]}" "mkdir -p $DIR && cat > $DIR/field.py" <<'APP'
 """A focused text field that writes what it holds to DIR/text."""
 import pathlib
 import sys
@@ -232,8 +316,9 @@ def activate(app):
     def report_focus():
         if window.is_active() and window.get_focus() is not None:
             (out / "focused").touch()
-            return GLib.SOURCE_REMOVE
-        entry.grab_focus()
+        else:
+            (out / "focused").unlink(missing_ok=True)
+            entry.grab_focus()
         return GLib.SOURCE_CONTINUE
 
     window.present()
@@ -248,13 +333,15 @@ session "rm -f \$HOME/$DIR/text \$HOME/$DIR/focused
 systemd-run --user --collect -q --unit=ohio-e2e-field -E WAYLAND_DISPLAY=\"\$WAYLAND_DISPLAY\" \
     /usr/bin/python3 \$HOME/$DIR/field.py \$HOME/$DIR" >> "$LOG" 2>&1 ||
     die "the text field has focus (could not start it)"
-wait_for 30 2 session "test -e \$HOME/$DIR/focused" || die "the text field has focus"
+wait_for 60 2 field_ready || die "the text field has focus"
 pass "the text field has focus"
 
 say "Dictate"
 sleep 3
+# A prompt may have come up since.
+wait_for 60 2 field_ready || die "Hex is recording (the text field lost the focus before F9)"
 monitor "sendkey f9"
-wait_for 30 2 hex_records || die "Hex is recording (nothing records from the microphone after F9)"
+wait_for 60 2 hex_records || die "Hex is recording (nothing records from the microphone after F9)"
 # The stream is there before the first samples are.
 sleep 3
 read_status
@@ -281,8 +368,8 @@ has_words() {
 }
 # Hex gets 120 seconds for the transcript.
 typed=1
-wait_for 75 2 has_words || typed=
-timeout 60 "${SSH[@]}" cat /var/tmp/dictation-mic.wav > "$OUT/dictation-mic.wav" 2>/dev/null || true
+wait_for 120 2 has_words || typed=
+timeout "$(limit 60)" "${SSH[@]}" cat /var/tmp/dictation-mic.wav > "$OUT/dictation-mic.wav" 2>/dev/null || true
 screenshot typed.png
 [ -n "$typed" ] || die "the text field has the sentence (it has: '$text')"
 pass "the text field has the sentence (it has: '$text')"

@@ -472,7 +472,7 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
-          GUEST=(sshpass -p ohiotest ssh "${SSH_OPTS[@]}" -p 2223 ohiotest@127.0.0.1)
+          GUEST=(timeout 60 sshpass -p ohiotest ssh "${SSH_OPTS[@]}" -p 2223 ohiotest@127.0.0.1)
           # A pull request installs the committed payload_ref (:testing), which
           # has Hex only once the PR that adds it has merged.
           if [ "$EVENT" = pull_request ] && "${GUEST[@]}" true &&
