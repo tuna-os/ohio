@@ -10,7 +10,9 @@
 # is known by its title (OCR), since which pages show depends on the machine.
 # Fails, with <prefix>-failure.png, if the screen is not 1280x800, a title is
 # unknown, a keypress does not change the screen, Setup Complete shows a second
-# time, or Online Accounts or AI Assistant never shows at first login.
+# time, or Online Accounts or AI Assistant never shows at first login. Start
+# Using is activated once: a second summary that takes the first one's place
+# unseen looks like a button that did nothing, and fails as that.
 #
 # Keys, from gnome-initial-setup 51.1: _Next, _Skip and _Previous are header bar
 # mnemonics (gis-assistant.c). About You focuses Full Name and fills Username
@@ -121,6 +123,7 @@ look() {
             dismiss_keyring_prompt "$SHOT"
         fi
         tries=$((tries + 1))
+        closed=0 # the prompt may have taken the Escapes meant for the overview
         sleep 5
     done
     # tesseract reads the dark welcome dialog only on the thresholded copy.
@@ -145,19 +148,26 @@ record() {
 # Leave new-account Setup Complete, then walk the first login. It ends after ten
 # looks in a row with no title, so that a late summary page is not missed.
 first_login() {
-    local i key gone=0 clear=0 same=0 signed_in=0 last="" seen=" " page c
-    for i in $(seq 0 59); do
-        # The button is insensitive until the account is saved.
-        if (( gone == 0 && i % 10 == 0 )); then
-            monitor "sendkey tab"
-            sleep 0.2
-            monitor "sendkey ret"
-        fi
+    local i key left=0 closed=0 clear=0 same=0 signed_in=0 last="" seen=" " page c summary
+    # The button is insensitive until the account is saved.
+    sleep 30
+    monitor "sendkey tab"
+    sleep 0.2
+    shot
+    summary=$(body)
+    monitor "sendkey ret"
+    for i in $(seq 1 60); do
+        sleep 1
         look
-        if [ "$SCREEN" = setup-complete ]; then gone=0; else gone=$((gone + 1)); fi
-        (( gone < 3 )) || break
+        # A title missed on an unchanged screen is not leaving the summary.
+        if [ "$SCREEN" = setup-complete ]; then
+            summary=$(body)
+        elif [ -n "$SCREEN" ] || [ "$(body)" != "$summary" ]; then
+            left=1
+            break
+        fi
     done
-    (( gone >= 3 )) || die "Start Using did not leave Setup Complete"
+    (( left )) || die "Start Using did not leave Setup Complete"
 
     for i in $(seq 1 200); do
         look
@@ -202,10 +212,14 @@ first_login() {
             [[ "$seen" != *" $SCREEN "* ]] || die "$SCREEN was offered twice"
             # The overview has the keyboard. Escape would also close the
             # welcome, so not over that. Twice: a prompt may take the first.
-            if [ "$seen" = " " ] && [ "$SCREEN" != welcome-tour ]; then
+            # Then look again, for a screenshot without the overview.
+            if [ "$seen" = " " ] && [ "$SCREEN" != welcome-tour ] && (( !closed )); then
                 monitor "sendkey esc"
                 sleep 1
                 monitor "sendkey esc"
+                sleep 1
+                closed=1
+                continue
             fi
             record "$SCREEN"
             seen+="$SCREEN "

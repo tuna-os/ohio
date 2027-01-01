@@ -4,7 +4,9 @@ The stubbed QEMU monitor (socat) keeps a fake Initial Setup: screendump writes
 a PPM header followed by the page title and what was typed, sendkey acts on it.
 The stubbed convert passes that text through and the stubbed tesseract prints
 it, so no image tool or VM is needed. After Setup Complete the fake goes on to
-the new account's first login. A page titled "~..." lasts one screendump.
+the new account's first login. A page titled "~..." lasts one screendump, one
+titled "OVERVIEW..." closes only on Escape, and the keyring prompts close on the
+password and Return, or only on a click on Cancel sent over the QMP socket.
 """
 import os
 import pathlib
@@ -25,12 +27,27 @@ import json, os, pathlib, sys
 fake = pathlib.Path(os.environ["FAKE"])
 state = json.loads((fake / "state.json").read_text())
 pages = state["pages"]
+if sys.argv[-1].endswith(".qmp"):
+    if '"down": false' in sys.stdin.read():
+        with (fake / "keys.log").open("a") as log:
+            log.write(f"{pages[state['page']]}: click\n")
+        state.update(page=state["page"] + 1, typed="")
+        (fake / "state.json").write_text(json.dumps(state))
+    sys.exit()
 for line in sys.stdin.read().splitlines():
     command, arg = line.split(" ", 1)
     title = pages[state["page"]]
     if command == "screendump":
         if title.startswith("~"):
             state["page"] += 1
+        if state.get("pending"):
+            # Start Using was taken, but the summary stays up for a while, and
+            # OCR misses its title once.
+            if state["pending"] == 3:
+                (fake / "miss").touch()
+            state["pending"] -= 1
+            if not state["pending"]:
+                state.update(page=state["page"] + 1, focus=0)
         clock = state.setdefault("clock", 0)
         state["clock"] = clock + 1
         # The first line is the top bar: its clock changes all the time.
@@ -48,7 +65,14 @@ for line in sys.stdin.read().splitlines():
     if title == "Setup Complete":
         # "Start Using" has no shortcut and is not focused.
         leave = "ret" if state["focus"] else None
+        if arg == leave and os.environ.get("FAKE_SLOW_LEAVE"):
+            state["pending"] = 3
+            continue
         state["focus"] = int(arg == "tab")
+    elif title.startswith("OVERVIEW"):
+        leave = "esc"
+    elif "keyring" in title:
+        leave = "ret" if state["typed"] == "ohio7proof9test" and "stubborn" not in title else None
     elif "Take Tour" in title:
         leave = "esc"
     elif title.startswith("Not listed?"):
@@ -78,12 +102,19 @@ case "${!#}" in
 esac
 ''',
     # "-" is the OCR pipe; keyring-prompt.sh names a file.
-    "tesseract": '#!/usr/bin/bash\nif [ "$1" = - ]; then cat; else cat "$1"; fi\n',
+    "tesseract": r'''#!/usr/bin/bash
+if [ "${!#}" = tsv ]; then
+    grep -q Cancel "$1" && printf '1\t1\t0\t0\t0\t0\t0\t0\t1280\t800\t-1\t\n5\t1\t1\t1\t1\t1\t600\t500\t80\t30\t90\tCancel\n'
+elif [ -e "$FAKE/miss" ]; then
+    if [ "$1" = - ]; then cat >/dev/null; rm "$FAKE/miss"; fi
+elif [ "$1" = - ]; then cat; else cat "$1"; fi
+''',
 }
 
 SETUP = ["Welcome", "Typing", "Network", "Privacy", "Time Zone", "About You", "Password", "Setup Complete"]
 FIRST_LOGIN = ["Connect Your Online Accounts", "AI Assistant", "Welcome to Ohio Take Tour", "desktop"]
 PAGES = SETUP + FIRST_LOGIN
+KEYRING = "Authentication required: the login keyring is locked"
 
 
 class InitialSetupWalk(unittest.TestCase):
@@ -98,6 +129,8 @@ class InitialSetupWalk(unittest.TestCase):
             path.write_text(body)
             path.chmod(0o755)
         (fake / "monitor.sock").touch()
+        (fake / "monitor.sock.qmp").touch()
+        self.out = fake / "out"
         (fake / "state.json").write_text(
             '{"pages": %s, "page": 0, "typed": "", "focus": 0}' % str(pages).replace("'", '"'))
         result = subprocess.run(
@@ -138,6 +171,52 @@ class InitialSetupWalk(unittest.TestCase):
         result, _, _ = self.walk(pages=pages)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Setup Complete is shown a second time", result.stderr)
+
+    def test_second_summary_right_after_the_first_fails(self):
+        # With nothing between them the two look like one that stays up.
+        for between, error in (([], "Start Using did not leave Setup Complete"),
+                               (["~"], "Setup Complete is shown a second time"),
+                               (["~", "~"], "Setup Complete is shown a second time")):
+            with self.subTest(between=between):
+                result, keys, _ = self.walk(pages=SETUP + between + ["Setup Complete"] + FIRST_LOGIN)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(keys.count("Setup Complete: ret"), 1)
+
+    def test_one_missed_read_is_not_leaving_the_summary(self):
+        result, _, _ = self.walk(FAKE_SLOW_LEAVE="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_clears_a_keyring_prompt(self):
+        pages = SETUP + FIRST_LOGIN[:1] + [KEYRING] + FIRST_LOGIN[1:]
+        result, keys, _ = self.walk(pages=pages)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"{KEYRING}: ret", keys)
+
+    def test_clicks_cancel_on_a_prompt_that_stays(self):
+        prompt = KEYRING + " (stubborn) Cancel"
+        result, keys, _ = self.walk(pages=SETUP + FIRST_LOGIN[:1] + [prompt] + FIRST_LOGIN[1:])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"{prompt}: click", keys)
+
+    def test_a_keyring_prompt_that_never_closes_fails(self):
+        result, _, _ = self.walk(pages=SETUP + [KEYRING + " (stubborn)"] + FIRST_LOGIN)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the keyring prompt stays up", result.stderr)
+
+    def test_closes_an_overview_without_a_title(self):
+        result, keys, _ = self.walk(pages=SETUP + ["OVERVIEW"] + FIRST_LOGIN)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OVERVIEW: esc", keys)
+
+    def test_screenshots_the_page_and_not_the_overview_over_it(self):
+        overview = "OVERVIEW " + FIRST_LOGIN[0]
+        result, keys, _ = self.walk(pages=SETUP + [overview] + FIRST_LOGIN)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"{overview}: esc", keys)
+        shot = (self.out / "default-09-online-accounts.png").read_text()
+        self.assertIn(FIRST_LOGIN[0], shot)
+        self.assertNotIn("OVERVIEW", shot)
 
     def test_missing_first_login_page_fails(self):
         for page, missing in (("Connect Your Online Accounts", "online-accounts"),
@@ -402,6 +481,13 @@ class FailedProof(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
+    def test_both_initial_setup_boots_have_the_tablet_and_its_qmp_socket(self):
+        # click_cancel needs them.
+        harness = (ROOT / "iso.justfile").read_text()
+        self.assertIn('[[ "${DESKTOP_PROOF:-0}" == 1 || "${INITIAL_SETUP_PROOF:-0}" == 1 ]]', harness)
+        self.assertIn('OHIO_INSTALLED_QEMU_ARGS="$OHIO_INSTALLED_QEMU_ARGS -smbios', harness)
+        self.assertIn('"{{plain-qemu-monitor-installed}}.qmp"', harness)
+
     def test_harness_walks_both_sizes_and_uploads_them(self):
         harness = (ROOT / "iso.justfile").read_text()
         self.assertIn("./scripts/initial-setup-walk.sh", harness)

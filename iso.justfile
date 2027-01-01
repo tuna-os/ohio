@@ -579,8 +579,9 @@ plain-test-qemu target installer_channel="stable":
         trap '[[ $? == 0 ]] || proof_failed' EXIT
     fi
     # The desktop proof hovers the dock (scripts/show-apps-evidence.sh): an
-    # absolute pointer, and a QMP socket to move it.
-    if [[ "${DESKTOP_PROOF:-0}" == 1 ]]; then
+    # absolute pointer, and a QMP socket to move it. So does the Initial Setup
+    # walk, to press a keyring prompt's Cancel (scripts/keyring-prompt.sh).
+    if [[ "${DESKTOP_PROOF:-0}" == 1 || "${INITIAL_SETUP_PROOF:-0}" == 1 ]]; then
         export OHIO_INSTALLED_QEMU_ARGS="${OHIO_INSTALLED_QEMU_ARGS:-} -device qemu-xhci -device usb-tablet -qmp unix:{{plain-qemu-monitor-installed}}.qmp,server,nowait"
     fi
     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
@@ -618,8 +619,9 @@ plain-test-qemu target installer_channel="stable":
                 sudo cp "$LOG" "${LOG%.log}-default.log"
                 echo quit | sudo socat - "UNIX-CONNECT:{{plain-qemu-monitor-installed}}" >/dev/null
                 # QEMU under sudo left these root-owned in /tmp.
-                sudo rm -f "$LOG" "{{plain-qemu-monitor-installed}}"
-                OHIO_INSTALLED_QEMU_ARGS="-snapshot -smbios type=1,serial=ohio-large-text" \
+                sudo rm -f "$LOG" "{{plain-qemu-monitor-installed}}" \
+                    "{{plain-qemu-monitor-installed}}.qmp"
+                OHIO_INSTALLED_QEMU_ARGS="$OHIO_INSTALLED_QEMU_ARGS -smbios type=1,serial=ohio-large-text" \
                     just luks-qemu-disk="$DISK" luks-scratch-disk="$SCRATCH" \
                          luks-qemu-monitor-installed="{{plain-qemu-monitor-installed}}" \
                          luks-qemu-serial-installed="$LOG" \
