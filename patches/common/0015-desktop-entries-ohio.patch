@@ -1,10 +1,13 @@
-Upstream-Status: Pending
+Upstream-Status: Submitted
 
 projectbluefin/common's launchers name Bluefin on every image: ChairLift's
 Comment and Keywords, and the help-link handler's Name (tuna-os/ohio#598).
-Upstream fix: projectbluefin/common should word these entries for any image
-or take the name from os-release; not yet submitted.
-Exit: drop when common ships launchers that do not name Bluefin on Ohio.
+Upstream fix: https://github.com/projectbluefin/common/pull/2034 words
+ChairLift's Comment and Keywords neutrally and names the help handler `Help`.
+Exit: drop this patch when a common release containing
+projectbluefin/common#2034 is the `ref` in elements/bluefin/common.bst. At that
+point also remove its patch entry there and update or remove
+test_common_launchers_do_not_say_bluefin in scripts/test_branding.py.
 
 diff --git a/system_files/bluefin/usr/share/applications/bluefin-help.desktop b/system_files/bluefin/usr/share/applications/bluefin-help.desktop
 index 647d539..5772743 100644
