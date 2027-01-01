@@ -3628,8 +3628,10 @@ config:
   # them, as packaging/arch/PKGBUILD installs them.
   - install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml "%{install-root}%{datadir}/gnome-control-center/keybindings/50-tuna-shell.xml"
   # The opt-in agent features (tuna-os/ohio#237), as packaging/arch/PKGBUILD
-  # installs them. Each is installed only; files/dconf/15-tuna-agents leaves
-  # every one off. Each step is skipped while the tracked source predates it.
+  # installs them. Each is installed here and left off
+  # (files/dconf/15-tuna-agents), except dictation, which is on by default
+  # (tuna/dictation.bst). Each step is skipped while the tracked source
+  # predates it.
   - |
     # Crash to agent (tuna-desktop#1927): tuna-session.target wants the unit,
     # which stays idle while org.tuna.shell default-agent is empty.
@@ -3649,8 +3651,9 @@ config:
         "%{install-root}%{datadir}/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py"
     fi
   - |
-    # Dictation (tuna-desktop#1925): ibus-daemon starts the engine only once
-    # the person adds and selects the "Dictation (Tuna)" input source.
+    # Dictation (tuna-desktop#1925, #4045): on by default (tuna/dictation.bst).
+    # The session prepares Hex at sign-in, and F9 makes this engine IBus's
+    # global engine with no input source added.
     if [ -x target/release/tuna-dictation-engine ]; then
       install -Dm0755 target/release/tuna-dictation-engine "%{install-root}%{prefix}/libexec/tuna-dictation-engine"
       install -Dm0644 share/ibus/component/tuna-dictation.xml \

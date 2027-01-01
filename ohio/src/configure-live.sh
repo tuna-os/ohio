@@ -192,6 +192,12 @@ sleep-inactive-battery-timeout=0
 # Live session only: installed systems keep the overview at login.
 [org/gnome/shell/extensions/dash-to-dock]
 disable-overview-on-startup=true
+
+# No dictation in the live session: with it on (tuna/dictation.bst) the
+# session starts Hex and downloads a speech model of several hundred MB into
+# liveuser's home, which is in RAM and is not copied to the installed system.
+[org/tuna/dictation]
+enabled=false
 DCONFEOF
 grep -q 'system-db:distro' /etc/dconf/profile/user
 dconf update

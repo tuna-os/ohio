@@ -4,9 +4,9 @@ Date: Tue, 29 Dec 2026 03:34:44 +0000
 Subject: [PATCH] universal-access: Show Tuna Desktop's dictation switch on
  Speech
 
-Tuna Desktop's dictation (org.tuna.dictation) is off until the user turns
-on its "enabled" key; then F9 (org.tuna.shell.keybindings dictate) dictates
-into any text field. Where that key is installed, add a Dictation group to
+Tuna Desktop's dictation (org.tuna.dictation) is on while its "enabled"
+key is set; then F9 (org.tuna.shell.keybindings dictate) dictates into any
+text field. Where that key is installed, add a Dictation group to
 the Speech page with the switch and the shortcut, which opens Keyboard to
 change it.
 
@@ -30,7 +30,7 @@ index 4cf3889..339498f 100644
 +      Adw.PreferencesGroup dictation_group {
 +        visible: false;
 +        title: _("Dictation");
-+        description: _("Type what you say into any text field. Speech is sent to a transcription server on this computer.");
++        description: _("Type what you say into any text field. Hex recognises the speech on this computer.");
 +
 +        Adw.SwitchRow dictation_row {
 +          title: _("_Dictation");
