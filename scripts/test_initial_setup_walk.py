@@ -230,6 +230,16 @@ class InitialSetupWalk(unittest.TestCase):
         result, _, _ = self.walk(FAKE_STUCK="AI Assistant")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not leave ai-assistant", result.stderr)
+        self.assertNotIn("predates", result.stderr)
+
+    def test_names_an_image_whose_setup_has_no_shortcuts(self):
+        # Tuna Setup before rune-adwaita #19 drew Next and Skip on every page.
+        page = "AI Assistant Skip"
+        pages = [page if p == "AI Assistant" else p for p in PAGES]
+        result, _, _ = self.walk(pages=pages, FAKE_STUCK=page)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not leave ai-assistant: the page offers both Next and Skip, so this "
+                      "image's Tuna Setup predates its keyboard shortcuts", result.stderr)
 
     def test_signs_in_at_a_login_screen(self):
         result, keys, shots = self.walk(pages=SETUP + ["Not listed?"] + FIRST_LOGIN)
