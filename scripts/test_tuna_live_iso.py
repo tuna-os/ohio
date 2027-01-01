@@ -68,6 +68,15 @@ class LiveIsoInvariants(unittest.TestCase):
             self.assertNotIn("tunaos.org/flatpak", body, path)
             self.assertNotIn("tuna-os.flatpakrepo", body, path)
 
+    def test_installer_pin_asks_for_a_passphrase_with_secure_boot_off(self):
+        # tuna-os/ohio#590, the Secure Boot off fix: gnome-x86_64 built from
+        # tuna-os/installer d3f3d5ab07d5ca0c68f0472ee4a518a9d4832778. Older
+        # bundles preselect automatic disk unlock with Secure Boot off.
+        self.assertIn(
+            "ARG INSTALLER_OCI_DIGEST=sha256:"
+            "224b525bb9a9757a826cbe46082225e1ff348a3a9d2c51005ae7d6e0615e71de\n",
+            text(ROOT / "ohio/Containerfile"))
+
     def test_plain_install_uses_the_gui_recipe(self):
         body = text(ROOT / "scripts/plain-install-qemu.sh")
         self.assertIn("gui-recipe.py", body)
