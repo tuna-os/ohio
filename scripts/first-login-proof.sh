@@ -1,8 +1,7 @@
 #!/usr/bin/bash
 # Record a first login (#679) on the installed VM that auto-logs in with Tuna
-# Setup (tuna-setup-proof-prepare.sh): close the startup overview, skip every
-# page, close the welcome with Escape, reboot. A screenshot of each screen goes
-# to <out_dir>. Fails unless Online Accounts and AI Assistant each show once,
+# Setup (tuna-setup-proof-prepare.sh): skip every page, close the welcome with
+# Escape, reboot. A screenshot of each screen goes to <out_dir>. Fails unless Online Accounts and AI Assistant each show once,
 # the welcome offers only the tour and stays closed, and no agent or account
 # was set.
 #
@@ -124,12 +123,11 @@ press() {
     return 1
 }
 
-# Every login starts in the overview (files/dconf/09-tuna-dock), which has the
-# keyboard, so a setup window behind it gets no key and may be too small to
-# read. Escape closes it; it would also close the welcome, so not over that.
-# tuna-desktop closes the overview only for org.gnome.InitialSetup
-# (welcome_rules.rs), not for Tuna Setup (org.tunaos.Setup): remove this once it
-# does so for Tuna Setup too.
+# tuna-desktop closes the startup overview for Tuna Setup (org.tunaos.Setup) as
+# well as for GNOME Initial Setup, so the first login needs no Escape. After the
+# reboot, a setup window that came back could be behind the overview, which has
+# the keyboard and may make it too small to read. Escape closes it; it would
+# also close the welcome, so not over that.
 close_overview() {
     # Twice: a keyring prompt that came up just now takes the first Escape, and
     # may close on it unseen. Tuna Setup ignores the other one.
@@ -175,7 +173,6 @@ close_welcome() {
 wait_for_desktop first
 look
 save login
-close_overview
 for _ in $(seq 1 90); do
     [ -z "$SCREEN" ] || break
     look
