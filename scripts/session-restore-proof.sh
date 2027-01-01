@@ -172,9 +172,13 @@ session "systemd-run --user --collect -q --unit=$BUS sh -c 'exec busctl --user -
 sleep 2
 # gio exits once it has launched the app, and by default systemd then kills
 # everything left in the unit, which is the app. KillMode=process leaves it.
-LAUNCH="systemd-run --user --collect -q -p KillMode=process gio launch"
-session "$LAUNCH \$HOME/$DESKTOP" || fail "launch the app"
-session "$LAUNCH \$HOME/$PLAIN" || fail "launch the plain app"
+# The unit is named as the shell names an app's: the portal reads the app id
+# from it, since PyGObject opens the display before GTK can tell the portal.
+launch() {  # launch <app id> <desktop file>
+    session "systemd-run --user --collect -q -p KillMode=process --unit=app-$1@1.service gio launch \$HOME/$2"
+}
+launch org.tunaos.SessionRestoreProof "$DESKTOP" || fail "launch the app"
+launch org.tunaos.SessionRestoreProofPlain "$PLAIN" || fail "launch the plain app"
 wait_for "the app that saves nothing is up" "grep -qx plain $DIR/plain"
 wait_for "the app is up with its text" "grep -qx 'new proof-text' $DIR/report"
 # Read as root: the user's own journal may not hold the compositor's lines, as
