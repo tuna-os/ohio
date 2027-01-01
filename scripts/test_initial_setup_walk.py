@@ -60,7 +60,8 @@ for line in sys.stdin.read().splitlines():
     if title == os.environ.get("FAKE_STUCK"):
         state["focus"] += int(os.environ.get("FAKE_REDRAWS", "0"))
         continue
-    leave = "alt-s" if title in ("Network", "Connect Your Online Accounts", "AI Assistant") else "alt-n"
+    leave = "alt-s" if title in ("Network", "Connect Your Online Accounts", "AI Assistant",
+                               "Al Assistant") else "alt-n"
     valid = title != "Password" or state["typed"].count("|") == 1 and len(set(state["typed"].split("|"))) == 1
     if title == "Setup Complete":
         # "Start Using" has no shortcut and is not focused.
@@ -217,6 +218,12 @@ class InitialSetupWalk(unittest.TestCase):
         shot = (self.out / "default-09-online-accounts.png").read_text()
         self.assertIn(FIRST_LOGIN[0], shot)
         self.assertNotIn("OVERVIEW", shot)
+
+    def test_reads_an_ai_assistant_title_with_a_misread_capital_i(self):
+        # Run 53146817781: tesseract read "Al Assistant" off the AI Assistant page.
+        result, _, _ = self.walk(pages=[p.replace("AI Assistant", "Al Assistant") for p in PAGES])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("default-10-ai-assistant.png", [p.name for p in self.out.iterdir()])
 
     def test_missing_first_login_page_fails(self):
         for page, missing in (("Connect Your Online Accounts", "online-accounts"),

@@ -148,6 +148,10 @@ class FirstLoginProofTests(unittest.TestCase):
             with self.subTest(before=PAGES[at]):
                 self.assert_passes(pages=PAGES[:at] + ["~desktop", "~desktop"] + PAGES[at:])
 
+    def test_reads_an_ai_assistant_title_with_a_misread_capital_i(self) -> None:
+        # Run 53146817781: tesseract read "Al Assistant" off the AI Assistant page.
+        self.assert_passes(pages=[p.replace("AI Assistant", "Al Assistant") for p in PAGES])
+
     def test_sends_no_escape_before_the_first_page(self) -> None:
         keys = self.assert_passes()
         self.assertEqual(keys[0], "alt-n")
