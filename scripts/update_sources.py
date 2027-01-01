@@ -228,6 +228,8 @@ PINNED = {
                        "installs, pinned by checksum; a new banner is a branding decision",
     "tuna/branding.bst": "TunaOS artwork pinned by its anime-wallpaper record checksum; "
                          "a new wallpaper is a branding decision",
+    "tuna/ohio-extensions.bst": "its crates are extensions/Cargo.lock's: change that, then "
+    "`just bst source track tuna/ohio-extensions.bst`",
     "tuna/runa.bst": "moves with tuna/tuna-desktop.bst: tracking that element also pins "
                      "this one's tuna-desktop, Rune and rune-adwaita commits",
     "tuna/tuna-setup.bst": "a pinned rune-adwaita commit and the Rune revision its Cargo.toml names: "

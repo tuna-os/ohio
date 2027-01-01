@@ -85,11 +85,11 @@ opens a pull request with its newest green build every day. Its own changes:
 - **First-boot setup is Tuna Setup, GNOME Initial Setup remade on Rune.** A fresh install with no account starts it in Tuna's restricted `--initial-setup` mode; `new_account_app=gnome` in `/etc/tuna/initial-setup.conf` brings back GNOME's.
 - **TunaOS wallpaper, fastfetch and accent, and Blueshell as the terminal.** No Bluefin art or fastfetch; Blueshell replaces Ghostty everywhere a terminal opens ([docs/branding.md](docs/branding.md)).
 - **TunaOS branding.** The mark is the Noto Emoji ear of corn 🌽 with Ohio's name (`files/tuna/branding/`), on the login screen, in the About dialog and on the boot splash.
-- **Tuna extensions in place of GNOME Shell extensions.** There is no GNOME Shell to run Dakota's extensions in, so they stay out of the image. Their behaviour comes from Tuna Desktop instead ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)):
+- **Tuna extensions in place of GNOME Shell extensions.** There is no GNOME Shell to run Dakota's extensions in, so they stay out of the image. Their behaviour comes from Tuna Desktop's shell ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)) and from Ohio's own Tuna extensions ([extensions/](extensions/README.md)):
   - Caffeine, AppIndicator, fuzzy app search, Bazaar, Gradia and the audio device hider and renamer are built into Tuna's shell.
   - Dash to Dock, Blur my Shell and Tiling Shell are native Tuna features.
   - Valent (in place of GSConnect, owner decision; its Flatpak is preinstalled), Custom Command Menu and BudsLink run as Tuna extensions and are on by default, as in Dakota.
-  - Tailscale, Sync Folder Toggle and Power Status Color are Tuna extensions too. Turn them on in Extensions.
+  - Tailscale is on as well. Sync Folder and Power Status are off; turn them on in Extensions.
 
   `elements/tuna/extension-defaults.bst` sets these defaults and keeps Dakota's dconf keyfiles.
 - **Speech through Spiel, with a Piper voice.** [Spiel](https://project-spiel.org/) and its eSpeak NG and Piper (libpiper) providers ship as system D-Bus services, from Tuna's forks, with one high-quality English Piper voice, `en_US-ljspeech-high` (public domain, pinned with its `MODEL_CARD`). Orca, with tuna-os/orca-spiel's Spiel-parity patches, speaks through Spiel with eSpeak NG by default; Speech Dispatcher's default module is Spiel too (speechd-spiel), so `spd-say` and read-aloud apps get Piper. Switch Orca back to Speech Dispatcher in its Preferences. [docs/speech.md](docs/speech.md) covers the defaults, adding voices and the licences.

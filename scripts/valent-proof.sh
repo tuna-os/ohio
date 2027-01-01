@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# Valent proof (tuna-desktop docs/extension-ports.md, "Valent"): on the
+# Valent proof (extensions/README.md, "Valent"): on the
 # installed system the plain install left running, Valent's Flatpak is
 # installed from its preinstall declaration, Tuna's Valent extension is on
 # by default (Ohio follows Dakota, which enables GSConnect), the shell runs

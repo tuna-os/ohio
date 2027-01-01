@@ -37,3 +37,6 @@ files/boot-keys/private/*
 
 # Live ISO recipes (iso.justfile) write here by default.
 /output/
+
+# Local builds of Ohio's Tuna extensions.
+/extensions/target/
