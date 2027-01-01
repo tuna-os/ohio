@@ -189,6 +189,16 @@ class LiveIsoInvariants(unittest.TestCase):
         self.assertEqual(image[dock]["enabled"], "true")
         self.assertEqual(live.get(dock, "disable-overview-on-startup", fallback=None), "true")
 
+    def test_live_session_has_dictation_off(self):
+        # The image turns dictation on, which makes the session start Hex and
+        # download its speech model. The live user's home is in RAM and is
+        # discarded, so that would only take memory from the installer.
+        body = text(SRC / "configure-live.sh")
+        keyfile = re.search(r"99-ohio-live << 'DCONFEOF'\n(.*?)\nDCONFEOF\n", body, re.S)
+        live = configparser.ConfigParser()
+        live.read_string(keyfile.group(1))
+        self.assertEqual(live.get("org/tuna/dictation", "enabled", fallback=None), "false")
+
     def test_live_user_skips_initial_setup_and_keyring_prompts(self):
         # Issue #472: liveuser has no password and must not get GNOME Initial
         # Setup's first-login pages or a keyring unlock prompt over the

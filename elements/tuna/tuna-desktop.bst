@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7548-ga01180f21d8c24180c0c4065cc36a9cfabd468b5
+  ref: v1.0.0-beta.5-104-g4eae8c96c756d0c7a4b205f67f991c6efd0be909
 # The noise cancellation model (tuna-desktop's docs/noise-cancellation.md).
 # tuna-desktop's scripts/tuna-mic-model names the same commit and checksum, and
 # fails the build when this file is another one.
@@ -2822,10 +2822,6 @@ sources:
     version: 0.12.0
     sha: edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9
   - kind: registry
-    name: tinyasr
-    version: 0.1.0
-    sha: 535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22
-  - kind: registry
     name: tinystr
     version: 0.8.5
     sha: abc840c238154d58f9e86b2792261edfde565a17696e1cda1a449de27979801a
@@ -3632,8 +3628,10 @@ config:
   # them, as packaging/arch/PKGBUILD installs them.
   - install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml "%{install-root}%{datadir}/gnome-control-center/keybindings/50-tuna-shell.xml"
   # The opt-in agent features (tuna-os/ohio#237), as packaging/arch/PKGBUILD
-  # installs them. Each is installed only; files/dconf/15-tuna-agents leaves
-  # every one off. Each step is skipped while the tracked source predates it.
+  # installs them. Each is installed here and left off
+  # (files/dconf/15-tuna-agents), except dictation, which is on by default
+  # (tuna/dictation.bst). Each step is skipped while the tracked source
+  # predates it.
   - |
     # Crash to agent (tuna-desktop#1927): tuna-session.target wants the unit,
     # which stays idle while org.tuna.shell default-agent is empty.
@@ -3653,8 +3651,9 @@ config:
         "%{install-root}%{datadir}/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py"
     fi
   - |
-    # Dictation (tuna-desktop#1925): ibus-daemon starts the engine only once
-    # the person adds and selects the "Dictation (Tuna)" input source.
+    # Dictation (tuna-desktop#1925, #4045): on by default (tuna/dictation.bst).
+    # The session prepares Hex at sign-in, and F9 makes this engine IBus's
+    # global engine with no input source added.
     if [ -x target/release/tuna-dictation-engine ]; then
       install -Dm0755 target/release/tuna-dictation-engine "%{install-root}%{prefix}/libexec/tuna-dictation-engine"
       install -Dm0644 share/ibus/component/tuna-dictation.xml \
