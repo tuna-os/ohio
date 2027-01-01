@@ -44,9 +44,10 @@ fail() {
     echo "::error::session restore proof failed: $*"
     {
         echo "Report:"; timeout 20 "${SSH[@]}" "cat $DIR/report $DIR/plain"
+        echo "App processes:"; timeout 20 "${SSH[@]}" 'pgrep -af "[s]ession-restore-proof/app.py"'
         echo "Sessions:"; sessions
         echo "Journal:"
-        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "session manager|SaveRestore|SessionRestoreProof|session-restore|xdg-desktop-portal" | tail -n 80'
+        timeout 60 "${SSH[@]}" 'sudo -n journalctl -b --no-pager -o short-monotonic | grep -iE "session manager|SaveRestore|SessionRestoreProof|session-restore|xdg-desktop-portal| (gio|python3)\\[" | tail -n 80'
     } 2>&1 | sed 's/^/    | /' | tee -a "$LOG" || true
     echo "OHIO_SESSION_RESTORE_PROOF_FAIL" >&2
     exit 1
@@ -161,8 +162,11 @@ trap 'session "pkill -f session-restore-proof/app.py; rm -rf $DIR $DESKTOP $PLAI
 
 say "Start the app"
 wait_manager
-session "systemd-run --user --collect -q gio launch \$HOME/$DESKTOP" || fail "launch the app"
-session "systemd-run --user --collect -q gio launch \$HOME/$PLAIN" || fail "launch the plain app"
+# gio exits once it has launched the app, and by default systemd then kills
+# everything left in the unit, which is the app. KillMode=process leaves it.
+LAUNCH="systemd-run --user --collect -q -p KillMode=process gio launch"
+session "$LAUNCH \$HOME/$DESKTOP" || fail "launch the app"
+session "$LAUNCH \$HOME/$PLAIN" || fail "launch the plain app"
 wait_for "the app that saves nothing is up" "grep -qx plain $DIR/plain"
 wait_for "the app is up with its text" "grep -qx 'new proof-text' $DIR/report"
 wait_for "it registered through the SaveRestore portal" \
