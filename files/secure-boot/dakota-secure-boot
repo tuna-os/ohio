@@ -239,7 +239,7 @@ tpm_suspend() {
         else
             rm -f "$tpm_state/$uuid"
             # One line on stderr: Settings shows the lines that start with "Warning:".
-            echo "Warning: could not keep TPM disk unlock working for $dev. Once Secure Boot is on, unlock it with its passphrase and set up automatic unlock again (Settings, Disk Encryption, or 'ujust reseal-tpm-unlock')." >&2
+            echo "Warning: could not keep TPM disk unlock working for $dev. Once Secure Boot is on, unlock it with its passphrase and set up automatic unlock again (Settings, Privacy & Security, Disk Encryption)." >&2
         fi
     done 3< <(luks_volumes)
 }
