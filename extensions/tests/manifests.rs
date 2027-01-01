@@ -108,3 +108,44 @@ fn listing_screenshots_are_shipped() {
         }
     }
 }
+
+/// Each confined port asks for no more than its code uses: its settings,
+/// and the services it calls. Syncthing runs `systemctl --user`, whose
+/// socket `dbus-talk` would close, and never reads its API key's directory.
+#[test]
+fn confined_ports_declare_only_their_needs() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("share/tuna/extensions");
+    for (id, ports, names) in [
+        (
+            "PowerStatus",
+            &[][..],
+            Some(&["org.gnome.SessionManager"][..]),
+        ),
+        (
+            "Valent",
+            &[],
+            Some(&["org.tunaos.valent", "ca.andyholmes.Valent"]),
+        ),
+        (
+            "BudsLink",
+            &[],
+            Some(&["org.bluez", "io.github.maniacx.BudsLink"]),
+        ),
+        ("Syncthing", &["127.0.0.1:8384"], None),
+    ] {
+        let path = dir.join(format!("org.tuna.extensions.{id}.toml"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let needs = Manifest::parse(&text, &path, true)
+            .unwrap()
+            .sandbox
+            .unwrap_or_else(|| panic!("{id} declares [sandbox]"));
+        assert_eq!(needs.fs_read, ["~/.config/dconf"], "{id}");
+        assert_eq!(needs.fs_write, ["$XDG_RUNTIME_DIR/dconf"], "{id}");
+        assert_eq!(needs.net_connect, ports, "{id}");
+        let talk = needs
+            .dbus_talk
+            .as_ref()
+            .map(|t| t.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(talk.as_deref(), names, "{id}");
+    }
+}
