@@ -145,7 +145,7 @@ class CheckDesktopEntriesTests(unittest.TestCase):
     def test_image_hides_its_terminal_launchers(self) -> None:
         # Runs the image's own integration command on a small tree.
         stack = (ROOT / "elements/oci/layers/bluefin-stack.bst").read_text()
-        block = stack[stack.index("        for entry in $(grep -rlix 'Terminal=true'"):]
+        block = stack[stack.index("        for entry in $(grep -rliE '^Terminal"):]
         block = block[: block.index("        done\n") + len("        done\n")]
         _make_exec(self.root, "usr/bin/tool")
         head = "[Desktop Entry]\nType=Application\nName=Tool\nExec=tool\n"
@@ -153,7 +153,7 @@ class CheckDesktopEntriesTests(unittest.TestCase):
         apps = self.root / "usr/share/applications"
         for name, body in {
             "plain": "Terminal=true\n" + action,
-            "shown": "NoDisplay=false\nTerminal=true\n",
+            "shown": "NoDisplay=false\nTerminal = True \n",
             "window": "Terminal=false\n",
         }.items():
             _make_desktop(self.root, f"usr/share/applications/{name}.desktop", head + body)

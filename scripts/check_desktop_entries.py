@@ -300,7 +300,8 @@ def check_desktop_file(
     dbus_activatable = entry.get("DBusActivatable", "").lower() == "true"
     no_display = entry.get("NoDisplay", "").lower() == "true"
     terminal = entry.get("Terminal", "").strip().lower() == "true"
-    if terminal and not no_display:
+    in_grid = "/share/applications/" in f"/{rel}"
+    if terminal and not no_display and in_grid:
         errors.append(f"{rel}: [Desktop Entry] shown in the app grid but opens a terminal")
     exec_val = entry.get("Exec", "").strip()
     if not exec_val:

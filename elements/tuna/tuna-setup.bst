@@ -17,11 +17,11 @@ sources:
 - kind: git_repo
   url: github:hanthor/rune-adwaita.git
   track: main
-  ref: 3e02048292c143fc19ba8290fe6230dcbbc282fc
+  ref: 92aef6966e0724c7df9217e6509bd686586c0129
 - kind: git_repo
   url: github:anomalyco/rune.git
   directory: .deps/rune
-  ref: 6e57ad774e94b3409cd24ba138678b43e7e9ff5a
+  ref: fe9b5cfd5409a32d66958d3ecad4645197ae2c75
 - kind: local
   path: files/tuna/tuna-setup
   directory: ohio
@@ -272,6 +272,13 @@ sources:
     name: roxmltree
     version: 0.21.3
     sha: 4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a
+  - kind: git
+    commit: 8731bc2d45754957552a0726ea64838a2881d136
+    repo: https://github.com/hanthor/rune-desktop
+    query:
+      rev: 8731bc2d45754957552a0726ea64838a2881d136
+    name: rune-desktop
+    version: 0.1.0
   - kind: registry
     name: rustversion
     version: 1.0.23
@@ -444,7 +451,7 @@ config:
   build-commands:
   - |
     rune=$(sed -n 's/^rune = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
-    test "$rune" = 6e57ad774e94b3409cd24ba138678b43e7e9ff5a
+    test "$rune" = fe9b5cfd5409a32d66958d3ecad4645197ae2c75
     for patch in patches/rune-*.patch; do
       patch -d .deps/rune -p1 < "$patch"
     done
@@ -452,7 +459,9 @@ config:
 
     [patch."https://github.com/anomalyco/rune"]
     rune = { path = ".deps/rune/crates/rune" }
+    rune-dbus = { path = ".deps/rune/crates/rune-dbus" }
     rune-headless = { path = ".deps/rune/crates/rune-headless" }
+    rune-kit-core = { path = ".deps/rune/crates/rune-kit-core" }
     PATCH
     cargo build --offline --release -p tuna-setup
 

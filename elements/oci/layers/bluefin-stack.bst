@@ -55,8 +55,8 @@ public:
       # terminal, and apps people install themselves are not touched.
       # scripts/check_desktop_entries.py checks the composed image.
       - |
-        for entry in $(grep -rlix 'Terminal=true' --include='*.desktop' /usr/share/applications || true); do
-          sed -i -e '/^NoDisplay=/d' -e '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$entry"
+        for entry in $(grep -rliE '^Terminal *= *true *$' --include='*.desktop' /usr/share/applications || true); do
+          sed -i -e '/^NoDisplay *=/d' -e '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$entry"
         done
 
       # freedesktop-sdk's platform.bst pulls in components/libgamemode.bst, but
