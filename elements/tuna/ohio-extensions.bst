@@ -18,9 +18,29 @@ sources:
   url: crates:crates
   ref:
   - kind: registry
+    name: aes
+    version: 0.9.4
+    sha: fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1
+  - kind: registry
+    name: autocfg
+    version: 1.5.2
+    sha: 107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c
+  - kind: registry
     name: bitflags
     version: 2.13.2
     sha: 3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06
+  - kind: registry
+    name: block-buffer
+    version: 0.12.3
+    sha: 43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88
+  - kind: registry
+    name: block-padding
+    version: 0.4.2
+    sha: 710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b
+  - kind: registry
+    name: cbc
+    version: 0.2.1
+    sha: ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896
   - kind: registry
     name: cfg-expr
     version: 0.20.11
@@ -29,6 +49,38 @@ sources:
     name: cfg-if
     version: 1.0.5
     sha: 4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600
+  - kind: registry
+    name: cipher
+    version: 0.5.3
+    sha: 45b4c992923b8e9b6bbf40cbc26a6e531c07c128d8baf2ec9ff67fddbfaf88b5
+  - kind: registry
+    name: cmov
+    version: 0.5.4
+    sha: 0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a
+  - kind: registry
+    name: const-oid
+    version: 0.10.3
+    sha: be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a
+  - kind: registry
+    name: cpubits
+    version: 0.1.1
+    sha: 15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae
+  - kind: registry
+    name: cpufeatures
+    version: 0.3.2
+    sha: 792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f
+  - kind: registry
+    name: crypto-common
+    version: 0.2.2
+    sha: ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453
+  - kind: registry
+    name: ctutils
+    version: 0.4.9
+    sha: 46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13
+  - kind: registry
+    name: digest
+    version: 0.11.3
+    sha: f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2
   - kind: registry
     name: equivalent
     version: 1.0.3
@@ -106,9 +158,25 @@ sources:
     version: 0.5.0
     sha: 2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea
   - kind: registry
+    name: hkdf
+    version: 0.13.0
+    sha: 4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018
+  - kind: registry
+    name: hmac
+    version: 0.13.0
+    sha: 6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f
+  - kind: registry
+    name: hybrid-array
+    version: 0.4.16
+    sha: bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89
+  - kind: registry
     name: indexmap
     version: 2.15.0
     sha: 79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78
+  - kind: registry
+    name: inout
+    version: 0.2.6
+    sha: 3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9
   - kind: registry
     name: itoa
     version: 1.0.19
@@ -125,6 +193,18 @@ sources:
     name: memchr
     version: 2.8.4
     sha: 4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36
+  - kind: registry
+    name: num-bigint
+    version: 0.5.1
+    sha: 93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0
+  - kind: registry
+    name: num-integer
+    version: 0.1.47
+    sha: 7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b
+  - kind: registry
+    name: num-traits
+    version: 0.2.19
+    sha: 071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841
   - kind: registry
     name: once_cell
     version: 1.21.4
@@ -174,6 +254,10 @@ sources:
     version: 1.1.3
     sha: 9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782
   - kind: registry
+    name: sha2
+    version: 0.11.3
+    sha: 820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c
+  - kind: registry
     name: slab
     version: 0.4.12
     sha: 0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5
@@ -214,12 +298,23 @@ sources:
     version: 1.2.0+spec-1.1.0
     sha: 009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a
   - kind: git
-    commit: 4eae8c96c756d0c7a4b205f67f991c6efd0be909
+    commit: 5b1779a0e352e411c30c1c8d3f28a1fffacc5299
     repo: https://github.com/tuna-os/tuna-desktop
     query:
-      rev: 4eae8c96c756d0c7a4b205f67f991c6efd0be909
+      rev: 5b1779a0e352e411c30c1c8d3f28a1fffacc5299
     name: tuna-extension
     version: 0.1.0
+  - kind: git
+    commit: 5b1779a0e352e411c30c1c8d3f28a1fffacc5299
+    repo: https://github.com/tuna-os/tuna-desktop
+    query:
+      rev: 5b1779a0e352e411c30c1c8d3f28a1fffacc5299
+    name: tuna-shell-agents
+    version: 0.1.0
+  - kind: registry
+    name: typenum
+    version: 1.20.1
+    sha: b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20
   - kind: registry
     name: unicode-ident
     version: 1.0.27
@@ -248,6 +343,10 @@ sources:
     name: winnow
     version: 1.0.5
     sha: 8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef
+  - kind: registry
+    name: zeroize
+    version: 1.9.2
+    sha: 85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa
   - kind: registry
     name: zmij
     version: 1.0.23

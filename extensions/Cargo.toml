@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
-description = "Tuna extensions that replace Dakota's GNOME Shell extensions in Ohio: one binary per port"
+description = "Tuna extensions of Ohio, most in place of Dakota's GNOME Shell extensions: one binary per port"
 
 [workspace]
 
@@ -37,15 +37,24 @@ path = "src/bin/power_status.rs"
 name = "tuna-ext-tailscale"
 path = "src/bin/tailscale.rs"
 
+[[bin]]
+name = "tuna-ext-passwords"
+path = "src/bin/passwords.rs"
+
 [dependencies]
 # The extension SDK. Its wire protocol, API v1, only grows, so this revision
 # need not follow the tuna-desktop commit Ohio ships. Move it when a port needs
 # a newer feature, then refresh the element's crate list (extensions/README.md).
-tuna-extension = { git = "https://github.com/tuna-os/tuna-desktop", rev = "4eae8c96c756d0c7a4b205f67f991c6efd0be909" }
-serde = "1"
+tuna-extension = { git = "https://github.com/tuna-os/tuna-desktop", rev = "5b1779a0e352e411c30c1c8d3f28a1fffacc5299" }
+# The keyring prompter's secret exchange, for the Passwords extension's
+# question for a master password. Of the same revision.
+tuna-shell-agents = { git = "https://github.com/tuna-os/tuna-desktop", rev = "5b1779a0e352e411c30c1c8d3f28a1fffacc5299" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 glib = "0.22"
 gio = "0.22"
+rustix = { version = "1.1", features = ["process"] }
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

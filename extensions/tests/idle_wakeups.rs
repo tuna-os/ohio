@@ -200,3 +200,16 @@ fn power_status_sleeps_until_told() {
     let woke = idle_wakeups(command);
     assert!(woke <= 1, "woke {woke} times in 4 s idle");
 }
+
+/// Passwords starts no program and waits for a search, its settings, the
+/// screen lock or sleep.
+#[test]
+fn passwords_sleeps_until_a_search() {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tuna-ext-passwords"));
+    command
+        .env("HOME", home.path())
+        .env("GSETTINGS_BACKEND", "memory");
+    let woke = idle_wakeups(command);
+    assert!(woke <= 1, "woke {woke} times in 4 s idle");
+}

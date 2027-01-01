@@ -31,9 +31,14 @@ PORTS = {
     "custom-command-list@storageb.github.com": "org.tuna.extensions.CommandMenu",
     "BudsLink-Companion@maniacx.github.com": "org.tuna.extensions.BudsLink",
 }
-# Tuna extensions Ohio turns on though Dakota does not (owner decisions).
-# Tailscale (#235): it shows nothing without a running tailscaled.
-OHIO_EXTRAS = {"org.tuna.extensions.Tailscale", "org.tuna.extensions.BudsLink"}
+# Tuna extensions Ohio turns on though Dakota does not.
+# Tailscale (owner decision, #235): it shows nothing without a running tailscaled.
+# Passwords: it shows nothing without Bitwarden's or 1Password's program.
+OHIO_EXTRAS = {
+    "org.tuna.extensions.Tailscale",
+    "org.tuna.extensions.BudsLink",
+    "org.tuna.extensions.Passwords",
+}
 BUILT_IN_OR_NATIVE = {
     "caffeine@patapon.info",
     "appindicatorsupport@rgcjonas.gmail.com",

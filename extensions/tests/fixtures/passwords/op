@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for 1Password's `op` beside an unlocked app, with the JSON that
+# its documentation shows.
+case "$1 $2 $3" in
+"account list ") echo '[{"url":"my.1password.com","email":"sam@example.org","user_uuid":"U","account_uuid":"ACCOUNT"}]' ;;
+"item list --categories")
+    echo '[{"id":"abcdefghijklmnopqrstuvwxyz","title":"GitHub","version":1,"vault":{"id":"v","name":"Private"},"category":"LOGIN","additional_information":"octocat","urls":[{"label":"website","primary":true,"href":"https://github.com"}]}]' ;;
+"item get abcdefghijklmnopqrstuvwxyz")
+    echo '{"id":"abcdefghijklmnopqrstuvwxyz","title":"GitHub","fields":[{"id":"username","type":"STRING","purpose":"USERNAME","label":"username","value":"octocat"},{"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"password","value":"hunter,\"2"},{"id":"TOTP_1","type":"OTP","label":"one-time password","value":"otpauth://totp/x?secret=JBSWY3DPEHPK3PXP","totp":"123456"}]}' ;;
+*) echo "[ERROR] 2027/01/01 12:00:00 unknown command" >&2; exit 1 ;;
+esac

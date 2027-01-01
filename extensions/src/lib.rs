@@ -9,12 +9,13 @@
 //! - [`command`]: run a program with a timeout and a bounded output.
 //!
 //! Ports: [`budslink`], [`command_menu`], [`power_status`], [`syncthing`],
-//! [`tailscale`] and [`valent`].
+//! [`tailscale`] and [`valent`]. [`passwords`] is new.
 
 pub mod budslink;
 pub mod command;
 pub mod command_menu;
 pub mod http;
+pub mod passwords;
 pub mod power_status;
 pub mod syncthing;
 pub mod taildrop;

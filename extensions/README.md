@@ -2,7 +2,7 @@
 
 Ohio's [Tuna extensions](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extensions.md):
 programs that give Tuna Desktop what Bluefin Dakota's GNOME Shell extensions
-give GNOME. They are Ohio's choice of features, so they live here and not in
+give GNOME. One, Passwords, is new. They are Ohio's choice of features, so they live here and not in
 Tuna Desktop, which has only the extension system and its own extensions.
 
 | Extension | Replaces (GNOME uuid) | In Ohio |
@@ -13,6 +13,7 @@ Tuna Desktop, which has only the extension system and its own extensions.
 | [Tailscale](#tailscale) | `tailscale-gnome-qs@tailscale-qs.github.io` | on |
 | [Sync Folder](#sync-folder) | `syncthing-toggle@projectbluefin.io` | off |
 | [Power Status](#power-status) | `power-status-color@projectbluefin.io` | off |
+| [Passwords](#passwords) | none | on |
 
 Dakota's other extensions are features built into Tuna's shell
 ([extension ports](https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md)).
@@ -49,6 +50,63 @@ with `just bst source track tuna/ohio-extensions.bst`;
 tuna-desktop's CI also builds them, from the commit in its
 `scripts/tuna-ohio-extensions`, to test its shell against them. To see one in a
 nested session, run `scripts/tuna-gtk-shell-proof --extensions-only` there.
+
+## Passwords
+
+Bitwarden's and 1Password's logins in the overview's search
+(`extensions/src/passwords.rs`). People see and change their passwords in
+each manager's own app; the extension finds and copies them.
+
+| Typed | Copies |
+|---|---|
+| `pw github` | the password |
+| `pw github user` | the user name |
+| `pw github code` | the one-time code |
+| `pw lock` | nothing: it locks an open vault |
+| `pw bitwarden` | nothing: it opens the app, where it is installed |
+
+A login needs every word in its name, user name or web address; at most five
+rows show. A closed vault has one row, **Unlock Bitwarden** or **Unlock
+1Password**. Once it is open, the notification has buttons for what had been
+searched for.
+
+It shows nothing unless the manager's own command-line program is installed:
+
+- **Bitwarden**: `bw`, from `PATH`, Homebrew (`brew install bitwarden-cli`) or
+  the app's Flatpak, `com.bitwarden.desktop`. Signing in is done once, by
+  `bw login` in a terminal, which the **Sign In** row opens. A self-hosted
+  server needs `bw config server` first.
+- **1Password**: `op`, beside the desktop app, with **Integrate with 1Password
+  CLI** on in the app's Developer settings. 1Password's Flatpak and Snap can't
+  do that
+  ([1Password](https://www.1password.dev/cli/app-integration)). 1Password asks
+  for the fingerprint or password itself.
+
+What it does with secrets:
+
+- It asks for Bitwarden's master password with the shell's own dialog, the
+  keyring's, and hands it to `bw` in the environment, not in the arguments,
+  which other users could read. It keeps the session key that `bw` answers, in
+  memory. `bw serve` isn't used: any program could ask it for passwords.
+- Names, user names and web addresses stay in memory while a vault is open. A
+  password is fetched when its row is chosen.
+- It goes to the clipboard by the shell's `copy-secret`: marked as a secret,
+  out of the clipboard history, gone after 30 seconds.
+- A Bitwarden login with master password re-prompt asks again each time.
+- The vaults lock with the screen, before sleep, and after ten minutes without
+  use (a setting). 1Password also locks by its own settings: for it, locking
+  here means forgetting the names.
+- `bw` has one session at a time. Unlocking here ends one that a terminal
+  has, and the other way around.
+
+It runs without a `[sandbox]`, as it starts other programs, and lifts its
+address-space limit, as `bw` reserves over 10 GiB. It needs a Tuna Desktop
+with `copy-secret`, and finds nothing on an older one. Filling in forms is the
+managers' browser add-ons' work.
+
+`extensions/tests/fixtures/passwords/` has the stand-ins for `bw` and `op`
+that the tests run. The one for `op` follows its documentation and has not been
+compared with the real program.
 
 ## Tailscale
 
