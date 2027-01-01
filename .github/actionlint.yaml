@@ -1,7 +1,8 @@
 self-hosted-runner:
-  # GitHub's Ubuntu 26.04 hosted image; actionlint 1.7.12 predates the label.
+  # GitHub's Ubuntu 26.04 hosted images; actionlint 1.7.12 predates the arm label.
   labels:
     - ubuntu-26.04
+    - ubuntu-26.04-arm
 paths:
   # Dakota's build.yml, disabled in Ohio's repository settings.
   .github/workflows/build.yml:
