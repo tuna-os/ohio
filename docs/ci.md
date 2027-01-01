@@ -34,6 +34,11 @@ so one run cannot hold both. When measuring:
   has every planned ... element` restored no stage archives for that image, so
   it has no restore time to compare.
 
+Keep `quota` in `buildstream-ci.conf` above the unpacked size of each core
+archive. Otherwise BuildStream drops part of the restored cache as it starts:
+the plan at the top of `Build Core` then shows hundreds of `fetch needed`
+elements instead of about a dozen, and the job rebuilds GCC and WebKit.
+
 The tracking workflows open their pull requests with the tuna-os `BOT_TOKEN`
 secret. A pull request opened with the built-in `GITHUB_TOKEN` starts no
 `pull_request` workflows, so it would never get the gates above.
