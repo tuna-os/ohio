@@ -549,7 +549,7 @@ class VariantArtifactTests(unittest.TestCase):
             (f"{IMAGE_NVIDIA}x:testing", ""),
         ]
         for workflow, expected_artifacts, screenshot_var in (
-            (PLAIN_E2E, 8, "PATH_IN_REPO"),
+            (PLAIN_E2E, 9, "PATH_IN_REPO"),
             (LUKS_E2E, 2, "path_in_repo"),
         ):
             text = workflow.read_text()
