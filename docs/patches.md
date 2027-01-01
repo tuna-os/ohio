@@ -18,6 +18,16 @@ workarounds that are not patches too.
 
 When bumping a junction: verify every patch in the relevant `patches/` directory still applies; update or drop any that target a `ref:` no longer in the new junction. Kernel patches (`patches/linux/`) apply against kernel source — verify against the new kernel version too.
 
+## GTK session restore patches (two copies)
+
+`patches/gtk/0002` onwards are Ohio's copy of tuna-desktop's
+`patches/gtk-session-restore`. tuna-desktop's is the original: change a patch
+there first, then copy it here as the next number up (`0001` is Ohio's own)
+and keep the `Upstream-Status:` paragraph. Nothing else may differ.
+`scripts/check-gtk-session-restore.sh` enforces this when
+`tuna/tuna-desktop.bst` builds, so a tuna-desktop bump that changes them fails
+until Ohio's copy is updated in the same change.
+
 ## Required header
 
 Every patch must have an `Upstream-Status:` header:

@@ -3480,7 +3480,13 @@ sources:
   - kind: registry
     name: zune-jpeg
     version: 0.5.19
-    sha: e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15
+    sha: e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15# Ohio's copy of the GTK patches, compared with this source's at build time.
+- kind: local
+  path: patches/gtk
+  directory: ohio-gtk-patches
+- kind: local
+  path: scripts/check-gtk-session-restore.sh
+
 build-depends:
 - freedesktop-sdk.bst:components/rust.bst
 - freedesktop-sdk.bst:components/llvm.bst
@@ -3523,6 +3529,7 @@ environment:
 
 config:
   build-commands:
+  - bash check-gtk-session-restore.sh patches/gtk-session-restore ohio-gtk-patches
   - |
     # Tuna extension ports (docs/extension-ports.md), once the tracked
     # source has them.
@@ -3564,6 +3571,12 @@ config:
   - install -Dm0644 share/initial-setup/gnome-initial-setup.conf "%{install-root}%{datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf"
   - install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal "%{install-root}%{datadir}/xdg-desktop-portal/portals/tuna.portal"
   - install -Dm0644 packaging/marlin/tuna-portals.conf "%{install-root}%{datadir}/xdg-desktop-portal/tuna-portals.conf"
+  - |
+    # The compositor as SaveRestore portal backend (tuna-desktop#3802).
+    if [ -f share/xdg-desktop-portal/portals/tuna-session.portal ]; then
+      install -Dm0644 share/xdg-desktop-portal/portals/tuna-session.portal \
+        "%{install-root}%{datadir}/xdg-desktop-portal/portals/tuna-session.portal"
+    fi
   - install -Dm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service "%{install-root}%{datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service"
   - install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml"
   # Tuna's own keys in Settings > Keyboard, the open-agent shortcut among
