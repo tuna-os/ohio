@@ -1,18 +1,22 @@
 #!/usr/bin/bash
-# Screenshot every new-user GNOME Initial Setup page on the VM that
-# plain-test-qemu left running (#489), driving it only through the QEMU monitor:
+# Screenshot every new-user Initial Setup page (Tuna Setup or GNOME's) on the VM
+# that plain-test-qemu left running (#489), then the new account's first login
+# (#533), driving it only through the QEMU monitor:
 #
 #   initial-setup-walk.sh <monitor_socket> <out_dir> <prefix>
 #
-# Writes <prefix>-NN-<page>.png for each page up to Setup Complete. A page is
-# known by the title in its header bar (OCR), since which pages show depends on
-# the machine. Fails, with <prefix>-failure.png, if the screen is not 1280x800,
-# a title is unknown, or a keypress does not change the screen.
+# Writes <prefix>-NN-<page>.png for each page up to Setup Complete and each page
+# of the first login, until the welcome is closed or the desktop is bare. A page
+# is known by its title (OCR), since which pages show depends on the machine.
+# Fails, with <prefix>-failure.png, if the screen is not 1280x800, a title is
+# unknown, a keypress does not change the screen, Setup Complete shows a second
+# time, or Online Accounts or AI Assistant never shows at first login.
 #
 # Keys, from gnome-initial-setup 51.1: _Next, _Skip and _Previous are header bar
 # mnemonics (gis-assistant.c). About You focuses Full Name and fills Username
 # from it. Password focuses the first entry; Alt+C is _Confirm Password, and
-# Alt+P must stay unused because _Password and _Previous share it.
+# Alt+P must stay unused because _Password and _Previous share it. Tuna Setup
+# has the same mnemonics. "Start Using" has none and is not focused: Tab, Enter.
 #
 # Needs socat, imagemagick and tesseract on the host.
 set -euo pipefail
@@ -31,6 +35,8 @@ die() {
     exit 1
 }
 trap 'rm -rf "$WORK"' EXIT
+# shellcheck source=scripts/keyring-prompt.sh
+. "$(dirname "${BASH_SOURCE[0]}")/keyring-prompt.sh"
 
 monitor() {
     local prefix=""
@@ -101,6 +107,125 @@ type_text() {
 
 save() { convert "$SHOT" "$OUT/$PREFIX-$1.png"; echo "$PREFIX: $1"; }
 
+# Read the whole screen at first login, where a window need not be maximized:
+# sets SCREEN, empty when nothing known is read. A keyring prompt is cleared
+# first. Specific titles go first: the offline notice above every page also
+# says "Online accounts".
+look() {
+    local tries=0 text entry
+    while shot; keyring_prompt_up "$SHOT"; do
+        [ "$tries" -lt 9 ] || die "the keyring prompt stays up"
+        if [ "$KEYRING_TYPED" = 1 ] && (( tries % 2 == 0 )); then
+            click_cancel
+        else
+            dismiss_keyring_prompt "$SHOT"
+        fi
+        tries=$((tries + 1))
+        sleep 5
+    done
+    # tesseract reads the dark welcome dialog only on the thresholded copy.
+    text=$(convert "$SHOT" -colorspace Gray -resize '200%' png:- | tesseract - - --psm 11 2>/dev/null || true)
+    text+=$'\n'$(cat "$WORK/keyring.txt")
+    SCREEN=""
+    for entry in "setup complete:setup-complete" "not listed:login-screen" "take tour:welcome-tour" \
+        "ai assistant:ai-assistant" "your phone:phone" "tailscale:tailscale" \
+        "online accounts:online-accounts" "privacy:privacy"; do
+        if grep -qi "${entry%:*}" <<< "$text"; then
+            SCREEN=${entry#*:}
+            return 0
+        fi
+    done
+}
+
+record() {
+    n=$((n + 1))
+    save "$(printf '%02d' "$n")-$1"
+}
+
+# Leave new-account Setup Complete, then walk the first login. It ends after ten
+# looks in a row with no title, so that a late summary page is not missed.
+first_login() {
+    local i key gone=0 clear=0 same=0 signed_in=0 last="" seen=" " page c
+    for i in $(seq 0 59); do
+        # The button is insensitive until the account is saved.
+        if (( gone == 0 && i % 10 == 0 )); then
+            monitor "sendkey tab"
+            sleep 0.2
+            monitor "sendkey ret"
+        fi
+        look
+        if [ "$SCREEN" = setup-complete ]; then gone=0; else gone=$((gone + 1)); fi
+        (( gone < 3 )) || break
+    done
+    (( gone >= 3 )) || die "Start Using did not leave Setup Complete"
+
+    for i in $(seq 1 200); do
+        look
+        if [ -z "$SCREEN" ]; then
+            clear=$((clear + 1))
+            if [ "$seen" != " " ]; then
+                (( clear < 10 )) || break
+            elif (( clear % 5 == 0 )); then
+                # Every login starts in the overview, where a window may be too
+                # small to read (scripts/first-login-proof.sh).
+                monitor "sendkey esc"
+            fi
+            sleep 3
+            continue
+        fi
+        clear=0
+        case "$SCREEN" in
+            setup-complete) die "Setup Complete is shown a second time" ;;
+            login-screen)
+                # The greeter focuses the first user row, and Return picks it.
+                if (( signed_in % 10 == 0 )); then
+                    (( signed_in < 20 )) || die "could not sign in at the login screen"
+                    if (( signed_in )); then monitor "sendkey esc"; else record "$SCREEN"; fi
+                    monitor "sendkey ret"
+                    sleep 5
+                    for (( c = 0; c < ${#PASSWORD}; c++ )); do
+                        monitor "sendkey ${PASSWORD:c:1}"
+                        sleep 0.1
+                    done
+                    monitor "sendkey ret"
+                fi
+                signed_in=$((signed_in + 1))
+                sleep 3
+                continue ;;
+        esac
+        if [ "$SCREEN" = "$last" ]; then
+            same=$((same + 1))
+            (( same < 30 )) || die "a keypress did not leave $SCREEN"
+            sleep 1
+            (( same % 5 == 0 )) || continue
+        else
+            [[ "$seen" != *" $SCREEN "* ]] || die "$SCREEN was offered twice"
+            # The overview has the keyboard. Escape would also close the
+            # welcome, so not over that. Twice: a prompt may take the first.
+            if [ "$seen" = " " ] && [ "$SCREEN" != welcome-tour ]; then
+                monitor "sendkey esc"
+                sleep 1
+                monitor "sendkey esc"
+            fi
+            record "$SCREEN"
+            seen+="$SCREEN "
+            last=$SCREEN
+            same=0
+        fi
+        case "$SCREEN" in
+            welcome-tour) key=esc ;;
+            privacy) key=alt-n ;;
+            *) key=alt-s ;;
+        esac
+        monitor "sendkey $key"
+    done
+    for page in online-accounts ai-assistant; do
+        [[ "$seen" == *" $page "* ]] || die "$page never appeared at first login"
+    done
+    (( clear >= 10 )) || die "the first login did not end on the desktop"
+    record first-login-done
+}
+
 current=""
 for _ in $(seq 1 60); do
     shot
@@ -114,7 +239,10 @@ for n in $(seq -f '%02g' 1 12); do
     settle
     save "$n-$current"
     case "$current" in
-        setup-complete) exit 0 ;;
+        setup-complete)
+            n=$((10#$n))
+            first_login
+            exit 0 ;;
         about-you)
             type_text "$NAME"
             sleep 2 # username validation is delayed

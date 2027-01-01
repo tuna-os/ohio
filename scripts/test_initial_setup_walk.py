@@ -3,7 +3,8 @@
 The stubbed QEMU monitor (socat) keeps a fake Initial Setup: screendump writes
 a PPM header followed by the page title and what was typed, sendkey acts on it.
 The stubbed convert passes that text through and the stubbed tesseract prints
-it, so no image tool or VM is needed.
+it, so no image tool or VM is needed. After Setup Complete the fake goes on to
+the new account's first login. A page titled "~..." lasts one screendump.
 """
 import os
 import pathlib
@@ -28,6 +29,8 @@ for line in sys.stdin.read().splitlines():
     command, arg = line.split(" ", 1)
     title = pages[state["page"]]
     if command == "screendump":
+        if title.startswith("~"):
+            state["page"] += 1
         clock = state.setdefault("clock", 0)
         state["clock"] = clock + 1
         # The first line is the top bar: its clock changes all the time.
@@ -40,8 +43,19 @@ for line in sys.stdin.read().splitlines():
     if title == os.environ.get("FAKE_STUCK"):
         state["focus"] += int(os.environ.get("FAKE_REDRAWS", "0"))
         continue
-    leave = "alt-s" if title == "Network" else "alt-n"
+    leave = "alt-s" if title in ("Network", "Connect Your Online Accounts", "AI Assistant") else "alt-n"
     valid = title != "Password" or state["typed"].count("|") == 1 and len(set(state["typed"].split("|"))) == 1
+    if title == "Setup Complete":
+        # "Start Using" has no shortcut and is not focused.
+        leave = "ret" if state["focus"] else None
+        state["focus"] = int(arg == "tab")
+    elif "Take Tour" in title:
+        leave = "esc"
+    elif title.startswith("Not listed?"):
+        # Return picks the user, then the password and Return sign in.
+        leave = "ret" if state["typed"] == "ohio7proof9test" else None
+        if arg == "ret" and not leave:
+            state["typed"] = ""
     if arg == leave and valid and state["page"] + 1 < len(pages):
         state.update(page=state["page"] + 1, typed="", focus=0)
     elif arg == "alt-c" and title == "Password":
@@ -63,10 +77,13 @@ case "${!#}" in
     *) cp "$1" "${!#}" ;;
 esac
 ''',
-    "tesseract": "#!/usr/bin/bash\ncat\n",
+    # "-" is the OCR pipe; keyring-prompt.sh names a file.
+    "tesseract": '#!/usr/bin/bash\nif [ "$1" = - ]; then cat; else cat "$1"; fi\n',
 }
 
-PAGES = ["Welcome", "Typing", "Network", "Privacy", "Time Zone", "About You", "Password", "Setup Complete"]
+SETUP = ["Welcome", "Typing", "Network", "Privacy", "Time Zone", "About You", "Password", "Setup Complete"]
+FIRST_LOGIN = ["Connect Your Online Accounts", "AI Assistant", "Welcome to Ohio Take Tour", "desktop"]
+PAGES = SETUP + FIRST_LOGIN
 
 
 class InitialSetupWalk(unittest.TestCase):
@@ -99,12 +116,47 @@ class InitialSetupWalk(unittest.TestCase):
             "default-04-privacy.png", "default-05-time-zone.png",
             "default-06-about-you-filled.png", "default-06-about-you.png",
             "default-07-password-filled.png", "default-07-password.png",
-            "default-08-setup-complete.png",
+            "default-08-setup-complete.png", "default-09-online-accounts.png",
+            "default-10-ai-assistant.png", "default-11-welcome-tour.png",
+            "default-12-first-login-done.png",
         ])
         self.assertIn("Network: alt-s", keys)
         self.assertIn("Password: alt-c", keys)
         self.assertNotIn("Password: alt-p", keys)  # also _Previous
-        self.assertFalse([k for k in keys if k.startswith("Setup Complete:")])
+        self.assertEqual([k for k in keys if k.startswith("Setup Complete:")],
+                         ["Setup Complete: tab", "Setup Complete: ret"])
+
+    def test_second_summary_fails(self):
+        pages = SETUP + FIRST_LOGIN[:2] + ["Setup Complete", "desktop"]
+        result, _, shots = self.walk(pages=pages)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Setup Complete is shown a second time", result.stderr)
+        self.assertIn("default-failure.png", shots)
+
+    def test_late_second_summary_fails(self):
+        pages = SETUP + FIRST_LOGIN[:2] + ["~", "~", "~", "~", "Setup Complete", "desktop"]
+        result, _, _ = self.walk(pages=pages)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Setup Complete is shown a second time", result.stderr)
+
+    def test_missing_first_login_page_fails(self):
+        for page, missing in (("Connect Your Online Accounts", "online-accounts"),
+                              ("AI Assistant", "ai-assistant")):
+            with self.subTest(missing):
+                result, _, _ = self.walk(pages=[p for p in PAGES if p != page])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{missing} never appeared at first login", result.stderr)
+
+    def test_stuck_first_login_page_fails(self):
+        result, _, _ = self.walk(FAKE_STUCK="AI Assistant")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not leave ai-assistant", result.stderr)
+
+    def test_signs_in_at_a_login_screen(self):
+        result, keys, shots = self.walk(pages=SETUP + ["Not listed?"] + FIRST_LOGIN)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("default-09-login-screen.png", shots)
+        self.assertIn("Not listed?: 7", keys)
 
     def test_stuck_page_fails(self):
         result, _, shots = self.walk(FAKE_STUCK="Privacy")
