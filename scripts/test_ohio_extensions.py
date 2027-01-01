@@ -14,6 +14,9 @@ TUNA_DESKTOP = (ROOT / "elements/tuna/tuna-desktop.bst").read_text()
 CARGO = tomllib.loads((SOURCE / "Cargo.toml").read_text())
 MANIFESTS = {path: tomllib.loads(path.read_text()) for path in (SOURCE / "share/tuna/extensions").glob("*.toml")}
 
+# Extensions that tuna-desktop never had.
+NEW = {"org.tuna.extensions.Passwords"}
+
 
 def locked() -> set[tuple[str, str, str]]:
     """(name, version, checksum or commit) of each crate Cargo.lock names."""
@@ -63,7 +66,7 @@ class OhioExtensions(unittest.TestCase):
         moved = dict(re.findall(r"\b(\w+):([a-z-]+)", TUNA_DESKTOP.split("for moved in ", 1)[1].split("; do", 1)[0]))
         self.assertEqual(
             {f"org.tuna.extensions.{name}": f"/usr/libexec/tuna-extensions/tuna-ext-{port}" for name, port in moved.items()},
-            {manifest["id"]: manifest["exec"] for manifest in MANIFESTS.values()},
+            {manifest["id"]: manifest["exec"] for manifest in MANIFESTS.values() if manifest["id"] not in NEW},
         )
 
 

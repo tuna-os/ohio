@@ -29,8 +29,10 @@ fn shipped_manifests_are_valid_and_name_a_port_binary() {
             cargo.contains(&format!("name = \"{bin}\"")),
             "{bin} is not a [[bin]] of ohio-extensions"
         );
-        assert!(
-            !m.gnome_uuids.is_empty(),
+        // Passwords stands for no GNOME Shell extension.
+        assert_eq!(
+            m.gnome_uuids.is_empty(),
+            m.id == "org.tuna.extensions.Passwords",
             "{}: ports name their GNOME uuid",
             m.id
         );

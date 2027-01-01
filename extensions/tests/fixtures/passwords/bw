@@ -1,0 +1,35 @@
+#!/bin/sh
+# A stand-in for Bitwarden's `bw`: one account, whose master password is
+# "correct horse". Its answers are those of bw 2026.11.2.
+state=${0%/*}/bw-session
+case "$1" in
+status)
+    echo '{"serverUrl":null,"lastSync":"2027-01-01T12:00:00.000Z","userEmail":"sam@example.org","userId":"u","status":"locked"}'
+    exit ;;
+unlock)
+    if [ "$TUNA_BW_PASSWORD" != "correct horse" ]; then
+        echo "Cryptography error, The decryption operation failed" >&2
+        exit 1
+    fi
+    echo "key$$" >"$state"
+    printf 'key%s' $$
+    exit ;;
+lock) rm -f "$state"; echo "Your vault is locked."; exit ;;
+esac
+if [ -z "$BW_SESSION" ] || [ "$BW_SESSION" != "$(cat "$state" 2>/dev/null)" ]; then
+    printf 'Vault is locked.' >&2
+    exit 1
+fi
+case "$1 $2 $3" in
+"list items ")
+    cat <<'JSON'
+[{"type":1,"reprompt":0,"id":"00000000-0000-4000-8000-000000000001","object":"item","name":"GitHub","login":{"uris":[{"uri":"https://github.com"}],"username":"octocat","password":"hunter,\"2","totp":"JBSWY3DPEHPK3PXP"}},
+{"type":1,"reprompt":1,"id":"00000000-0000-4000-8000-000000000002","object":"item","name":"Example Bank","login":{"uris":[{"uri":"https://bank.example.org"}],"username":"sam@example.org","password":"vault door"}}]
+JSON
+    ;;
+"sync  ") echo "Syncing complete." ;;
+"get password 00000000-0000-4000-8000-000000000001") printf 'hunter,"2' ;;
+"get totp 00000000-0000-4000-8000-000000000001") printf 123456 ;;
+"get password 00000000-0000-4000-8000-000000000002") printf 'vault door' ;;
+*) echo "Not found." >&2; exit 1 ;;
+esac
