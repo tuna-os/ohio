@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.4-7450-gcbd8a15f44317e8c1a90912287dcd438e026eb54
+  ref: v1.0.0-beta.4-7548-ga01180f21d8c24180c0c4065cc36a9cfabd468b5
 # The noise cancellation model (tuna-desktop's docs/noise-cancellation.md).
 # tuna-desktop's scripts/tuna-mic-model names the same commit and checksum, and
 # fails the build when this file is another one.
@@ -95,6 +95,10 @@ sources:
     version: 1.0.105
     sha: 2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902
   - kind: registry
+    name: anymap3
+    version: 1.1.0
+    sha: fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9
+  - kind: registry
     name: appendlist
     version: 1.4.0
     sha: e149dc73cd30538307e7ffa2acd3d2221148eaeed4871f246657b1c3eaa1cbd2
@@ -118,6 +122,10 @@ sources:
     name: arg_enum_proc_macro
     version: 0.3.4
     sha: 0ae92a5119aa49cdbcf6b9f893fe4e1d98b04ccbf82ee0584ad948a44a734dea
+  - kind: registry
+    name: array-init
+    version: 2.1.0
+    sha: 3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc
   - kind: registry
     name: arrayref
     version: 0.3.9
@@ -659,6 +667,10 @@ sources:
     version: 1.0.5
     sha: 92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813
   - kind: registry
+    name: easyfft
+    version: 0.4.2
+    sha: 767e39eef2ad8a3b6f1d733be3ec70364d21d437d06d4f18ea76ce08df20b75f
+  - kind: registry
     name: ed25519
     version: 2.2.3
     sha: 115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53
@@ -922,6 +934,10 @@ sources:
     name: generic-array
     version: 0.14.7
     sha: 85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a
+  - kind: registry
+    name: generic_singleton
+    version: 0.5.3
+    sha: ab6e923c8e978e57cf63e2e200ca967d1d20f0ea2662b28f6d4e11c44aa6ab16
   - kind: registry
     name: gethostname
     version: 1.1.0
@@ -1790,6 +1806,10 @@ sources:
     version: 0.32.0
     sha: 77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc
   - kind: registry
+    name: nnnoiseless
+    version: 0.5.2
+    sha: 805d5964d1e7a0006a7fdced7dae75084d66d18b35f1dfe81bd76929b1f8da0c
+  - kind: registry
     name: no_std_io2
     version: 0.9.4
     sha: 418abd1b6d34fbf6cae440dc874771b0525a604428704c76e48b29a5e67b8003
@@ -2178,6 +2198,10 @@ sources:
     version: 0.1.1
     sha: 925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c
   - kind: registry
+    name: primal-check
+    version: 0.3.4
+    sha: dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08
+  - kind: registry
     name: proc-macro-crate
     version: 3.5.0
     sha: e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f
@@ -2306,6 +2330,10 @@ sources:
     version: 0.1.11
     sha: 6da6f291b23556edd9edaf655a0be2ad8ef8002ff5f1bca62b264f3f58b53f34
   - kind: registry
+    name: realfft
+    version: 3.5.1
+    sha: 538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d
+  - kind: registry
     name: redox_syscall
     version: 0.4.1
     sha: 4722d768eff46b75989dd134e5c353f0d6296e5aaa3132e776cbdb56be7731aa
@@ -2401,6 +2429,10 @@ sources:
     name: rustc_version
     version: 0.4.1
     sha: cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92
+  - kind: registry
+    name: rustfft
+    version: 6.4.1
+    sha: 21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89
   - kind: registry
     name: rustix
     version: 0.38.44
@@ -2658,6 +2690,10 @@ sources:
     version: 1.1.0
     sha: a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f
   - kind: registry
+    name: strength_reduce
+    version: 0.2.4
+    sha: fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82
+  - kind: registry
     name: strict-num
     version: 0.1.1
     sha: 6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731
@@ -2877,6 +2913,10 @@ sources:
     name: tracing-subscriber
     version: 0.3.24
     sha: 9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213
+  - kind: registry
+    name: transpose
+    version: 0.2.3
+    sha: 1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e
   - kind: registry
     name: try-lock
     version: 0.2.5
@@ -3399,16 +3439,16 @@ sources:
     sha: ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71
   - kind: registry
     name: zbus
-    version: 6.11.0
-    sha: 8be2b504253f0d71dd7b6ac3c8e192b8074715b8a1ab368be6701223a8f35788
+    version: 6.12.0
+    sha: fd203c4e2f4b1ab4d0f23aa334d6efccbddb6d2b749602c57cf8a851a8fdc28f
   - kind: registry
     name: zbus_macros
-    version: 6.11.0
-    sha: 18e51f77d7cf7051b9b5857d3e9b96f441b6465aa7b32c50010ee87b67b9b404
+    version: 6.12.0
+    sha: bb4adef236520c0d218d9fa3bb383b48298a1b7e4985adca4c1645abf30065c5
   - kind: registry
     name: zbus_utils
-    version: 6.2.1
-    sha: a7e8e49bed430910cae6500b5908ba2ed2cecdcf7a1a545a28cf0b7b31bc7434
+    version: 6.3.0
+    sha: 3cdf7a966acbc1cdf6692f6c11bab4d3a014a0048f5c7bdd35cfe31a2be7c7b4
   - kind: registry
     name: zcheapstr
     version: 1.4.0
@@ -3451,12 +3491,12 @@ sources:
     sha: c3743ddbf47738d929cd1ae2e199d40d0162979dfe31aef8ae646d2bf00bf97a
   - kind: registry
     name: zgvariant
-    version: 2.0.0
-    sha: 5576e785f58266b3c26ef3b35d5914991981226733376d8ce34d185c0fccb240
+    version: 2.1.0
+    sha: 1dd2b698bea4c6217c505a57ec23de2e70d962a5a86e4cb1350c0a4d415a8150
   - kind: registry
     name: zgvariant_derive
-    version: 2.0.0
-    sha: bd6ca94bb7097734710aa30f08cc9979045b220e743ca3a5d6cda1bed58396e9
+    version: 2.1.0
+    sha: df55932184f645d5ae17102286d2a5bd5716388d5e91d836eae92faacbd1214c
   - kind: registry
     name: zlib-rs
     version: 0.6.10
