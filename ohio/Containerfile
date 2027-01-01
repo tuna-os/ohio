@@ -86,7 +86,7 @@ RUN apt-get update && \
 # the bumped bundle's /app/share/bootc-installer/recipe.json.
 FROM debian:sid@sha256:46e441d513e81eb6c04119061b4abe68a5bae6fa55fd42bf39147e7d2a548bf5 AS installer-flatpak
 ARG INSTALLER_OCI_REPO=ghcr.io/tuna-os/bootc-installer
-ARG INSTALLER_OCI_DIGEST=sha256:17e7159a6ee4502ab6cd02a0905f686f47996c2489d427d55b696a4707ab5b35
+ARG INSTALLER_OCI_DIGEST=sha256:224b525bb9a9757a826cbe46082225e1ff348a3a9d2c51005ae7d6e0615e71de
 COPY src/installer-app-id /installer-app-id
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
