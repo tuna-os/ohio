@@ -15,6 +15,14 @@ sources:
   url: github:tuna-os/tuna-desktop.git
   track: main
   ref: v1.0.0-beta.4-7450-gcbd8a15f44317e8c1a90912287dcd438e026eb54
+# The noise cancellation model (tuna-desktop's docs/noise-cancellation.md).
+# tuna-desktop's scripts/tuna-mic-model names the same commit and checksum, and
+# fails the build when this file is another one.
+- kind: remote
+  url: github-raw:ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32
+  ref: cb7248b8fccbff7b32f254ec2ed0061e604514b2ccd98d997cd081a876424e7b
+  filename: dpdfnet2_48khz_hr.f32
+  directory: mic-model
 - kind: cargo2
   url: crates:crates
   ref:
@@ -3539,10 +3547,18 @@ config:
         agents="$agents -p ${crate#*:}"
       fi
     done
+    # The sound plugins Runa has PipeWire load, once the tracked source has
+    # them: louder built-in speakers and microphone noise cancellation.
+    audio=""
+    for crate in speaker-dsp mic-dsp; do
+      if grep -q "\"crates/$crate\"" Cargo.toml; then
+        audio="$audio -p tuna-$crate"
+      fi
+    done
     cargo build --offline --frozen --release \
       -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host \
       -p tuna-x11-frames -p tuna-greeter -p tuna-identityd \
-      -p tuna-extensions-app $ports $agents
+      -p tuna-extensions-app $ports $agents $audio
 
   install-commands:
   - |
@@ -3617,6 +3633,18 @@ config:
         "%{install-root}%{datadir}/dbus-1/services/org.tuna.ReadAloud.service"
       install -Dm0644 share/glib-2.0/schemas/org.tuna.speech.gschema.xml \
         "%{install-root}%{datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml"
+    fi
+  - |
+    # The sound plugins, where Runa looks for them. Both stay off until the
+    # person turns them on in Settings > Sound.
+    if [ -f target/release/libtuna_speaker_dsp.so ]; then
+      install -Dm0755 target/release/libtuna_speaker_dsp.so \
+        "%{install-root}%{prefix}/libexec/tuna-audio/libtuna_speaker_dsp.so"
+    fi
+    if [ -f target/release/libtuna_mic_dsp.so ]; then
+      install -Dm0755 target/release/libtuna_mic_dsp.so \
+        "%{install-root}%{prefix}/libexec/tuna-audio/libtuna_mic_dsp.so"
+      TUNA_MIC_MODEL_SRC=mic-model scripts/tuna-mic-model "%{install-root}%{prefix}/libexec/tuna-audio"
     fi
   - install -Dm0755 packaging/marlin/tuna-geoclue-agent-policy "%{install-root}%{prefix}/libexec/tuna-geoclue-agent-policy"
   - install -d "%{install-root}%{datadir}/tuna-desktop/icons"
