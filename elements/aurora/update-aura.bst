@@ -72,8 +72,8 @@ config:
 
 sources:
 - kind: remote
-  url: github_files:aurora-silicon/fedora-aurora/releases/download/testing-f45-20261224.2/update-aura-20261124-37.fc45.aurora.noarch.rpm
+  url: github_files:aurora-silicon/fedora-aurora/releases/download/testing-f45-20261231.3/update-aura-20261124-39.fc45.aurora.noarch.rpm
   filename: update-aura.rpm
-  ref: 5f2152bd7d50b2b6974d827caff55bc39705f7e0de7061871edb14e4a4cd5c96
+  ref: 5c8e2dbfc3b794e8217342491ca13a7d145d4f2b47a90c56da9b4a59195a41ef
 - kind: local
   path: files/aurora/bootbin

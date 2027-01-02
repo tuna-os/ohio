@@ -126,8 +126,8 @@ public:
 
 sources:
 - kind: tar
-  url: github_files:aurora-silicon/mesa/archive/6e98bc6c8765cdc25fcf0a51d140827123203449.tar.gz
-  ref: ec9a2bc0710804da536c70943a8fe9f2ae51141d8f02acce2f97473a0aae4601
+  url: github_files:aurora-silicon/mesa/archive/2529224ca88b352f41c25ad49548e920925b78aa.tar.gz
+  ref: ea96137f7f17e4f28707d7701710b51a568bca38aa07e8d349600fae3e835150
 # The Rust subprojects the AGX compiler uses (subprojects/*-rs.wrap).
 - kind: tar
   directory: subprojects/packagecache/syn-2.0.87

@@ -19,6 +19,7 @@ BST_FLAGS="-o arch aarch64 -o aurora true" just bst build oci/bluefin.bst
 | `aurora/aura.bst`, `aurora/uboot.bst` | `/usr/lib/aurora-boot/aura.bin` and `u-boot-nodtb.bin` |
 | `aurora/update-aura.bst` | Aurora's `update-aura` and the front that reads a bootc system, run at each boot |
 | `aurora/boot-chain.bst` | The three above |
+| `aurora/gpu-ready.bst` | Aurora's `aurora-gpu-ready`: the login screen and the end of the splash wait for the GPU |
 | `aurora/firmware.bst` | Extracts the Mac's own firmware from the ESP at boot; driver blacklist and kernel argument |
 | `aurora/initramfs-module.bst` | The `generate-initramfs` module for the above and Apple storage, keyboard and display |
 | `aurora/system.bst` | What an image adds to its package list: firmware and boot chain |
