@@ -43,6 +43,23 @@ class LoginScreenTest(unittest.TestCase):
         self.assertEqual(generate("/usr/lib/systemd/system/gdm.service"), {})
         self.assertEqual(generate("/dev/null"), {})
 
+    def test_greeter_state_of_an_account_ohio_does_not_declare_is_left_alone(self):
+        # GDM makes its users on the fly: a leftover gdm user must not have
+        # /var/lib/gdm, with their files in it, handed to it.
+        with tempfile.TemporaryDirectory() as t:
+            root, stubs = Path(t) / "root", Path(t) / "stubs"
+            for directory in (root / "var/lib/gdm", root / "etc", root / "usr/lib/sysusers.d", stubs):
+                directory.mkdir(parents=True)
+            (root / "usr/lib/sysusers.d/gdm.conf").write_text("g gdm -\n")
+            other = os.getuid() + 1
+            (root / "etc/passwd").write_text(f"gdm:x:{other}:{other}::/var/lib/gdm:/bin/false\n")
+            for name in ("chown", "systemd-sysusers"):
+                (stubs / name).write_text(f'#!/bin/sh\necho {name} >>"{t}/calls"\n')
+                (stubs / name).chmod(0o755)
+            env = dict(os.environ, TUNAOS_ROOT=str(root), PATH=f"{stubs}:{os.environ['PATH']}")
+            subprocess.run([str(FILES / "ohio-login-screen-repair")], env=env, check=True)
+            self.assertEqual((Path(t) / "calls").read_text().split(), ["systemd-sysusers"])
+
     def test_the_element_ships_and_enables_the_repair_from_usr(self):
         element = ELEMENT.read_text()
         self.assertIn('  strip-binaries: ""', element.splitlines())
