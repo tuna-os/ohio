@@ -23,6 +23,10 @@ sources:
   ref: cb7248b8fccbff7b32f254ec2ed0061e604514b2ccd98d997cd081a876424e7b
   filename: dpdfnet2_48khz_hr.f32
   directory: mic-model
+# The login screen must not open the render-only GPU on Apple Silicon
+# (patches/tuna-desktop/; docs/aurora.md).
+- kind: patch_queue
+  path: patches/tuna-desktop
 - kind: cargo2
   url: crates:crates
   ref:
