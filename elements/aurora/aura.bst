@@ -41,7 +41,7 @@ config:
       done
     fi
     make -j"${MAXJOBS}" BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1 \
-      USE_CLANG=1 BUILTIN_LOGO=aurora AURA_VERSION_TAG=v1.0.0b23.2-1-g831207e2
+      USE_CLANG=1 BUILTIN_LOGO=aurora AURA_VERSION_TAG=v1.0.0b23.2-2-gf9939cd4
 
   install-commands:
   - |
@@ -58,8 +58,8 @@ config:
 
 sources:
 - kind: tar
-  url: github_files:aurora-silicon/aura/archive/831207e294be9edcb620e0fd289715a64e04e491.tar.gz
-  ref: fdf8846b9b5f2afcc39bbeb914afcefbb1f140bdbbd5d30008bef719202a60d8
+  url: github_files:aurora-silicon/aura/archive/f9939cd423201bb1011af23fb8be1e38338fd360.tar.gz
+  ref: dc7604d4cdbf74ad718f83e579f80322169a254f61ab8c05c33c28df8645faeb
 - kind: cargo2
   url: crates:crates
   cargo-lock: rust/Cargo.lock

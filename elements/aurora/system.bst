@@ -7,3 +7,4 @@ description: |
 depends:
 - aurora/firmware.bst
 - aurora/boot-chain.bst
+- aurora/gpu-ready.bst

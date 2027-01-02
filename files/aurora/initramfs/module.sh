@@ -36,6 +36,11 @@ MODULES_BY_NAME=(
     nvmem_apple_efuses spi-apple spi-hid-apple spi-hid-apple-of
     rtc-macsmc spmi-apple-controller apple-dockchannel dockchannel-hid
     apple-rtkit-helper usb-storage xhci-plat-hcd usbhid hid_generic hid-apple
+    # Vendor USB keyboards and wireless receivers hid-generic cannot drive.
+    hid-logitech-dj hid-logitech-hidpp hid-logitech hid-cherry hid-microsoft
+    hid-corsair hid-holtek-kbd hid-chicony hid-redragon hid-multitouch
+    hid-steelseries hid-macally hid-lenovo hid-topre hid-asus hid-razer
+    hid-hyperx hid-rapoo
     uas sd_mod vfat nls_cp437 nls_ascii nls_iso8859-1 aop mt7932-fullmac
     mt7932_bt_pcie apple-admac apple-pmp mux-apple-display-crossbar appledrm
 )

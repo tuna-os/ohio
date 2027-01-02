@@ -36,7 +36,7 @@ jobs:
           - name: mesa
             elements: aurora/mesa.bst
           - name: boot-chain
-            elements: aurora/boot-chain.bst aurora/initramfs-module.bst
+            elements: aurora/boot-chain.bst aurora/initramfs-module.bst aurora/gpu-ready.bst
     env:
       BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf -o arch aarch64 -o aurora true
     steps:

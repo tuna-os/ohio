@@ -40,8 +40,8 @@ config:
 
 sources:
 - kind: tar
-  url: github_files:aurora-silicon/nixos-aurora/archive/7efcc422ecb98b4ea6b7c178d1fc5cfe29c17382.tar.gz
+  url: github_files:aurora-silicon/nixos-aurora/archive/2351c40a269850ae2ba4a838223f78d297d26704.tar.gz
   directory: nixos-aurora
-  ref: 7042de65eb108d84ffd81c93d902351ee79cc129725903da3747868182da15ca
+  ref: 9cbbece13cf8cad2e83e80dfe1640b2bec4b549177e4770b7e651ba87dca25f0
 - kind: local
   path: files/aurora/firmware

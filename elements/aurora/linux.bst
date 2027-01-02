@@ -4,9 +4,9 @@ description: |
   components/linux.bst when built with `-o aurora true`; see docs/aurora.md.
 
 # The commit and the config are the pair Aurora ships: linux-aurora in
-# fedora-aurora and nixos-aurora pins this commit, and its resolved config
-# comes from alarm-aurora at the commit below (nixos-aurora
-# kernel/provenance.json). Bump both together, with patches/aurora/bindgen and
+# fedora-aurora, alarm-aurora and nixos-aurora packages this commit (7.4.0
+# aurora29), and nixos-aurora kernel/config is its resolved configuration
+# (kernel/provenance.json). Bump both together, with patches/aurora/bindgen and
 # the boot chain (aurora/aura.bst, aurora/uboot.bst) from the same release.
 
 build-depends:
@@ -50,7 +50,7 @@ environment-nocache:
 config:
   configure-commands:
   - |
-    cp alarm-aurora/packages/linux-aurora/config .config
+    cp nixos-aurora/kernel/config .config
     scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/asahi.config ohio.config
     %{kmake} olddefconfig
     %{kmake} rustavailable
@@ -122,11 +122,11 @@ public:
 
 sources:
 - kind: tar
-  url: github_files:aurora-silicon/linux/archive/ecd83d78d58a70bf88fe002b3defbcd6675d9f55.tar.gz
-  ref: 410f563dafabc590f09942070bb5637940709626e5034b404d5b456bb82d0b9b
+  url: github_files:aurora-silicon/linux/archive/9a13b0f009c125d7077fddde33f5e1a4610bc32a.tar.gz
+  ref: b37fe607e354b9ea553348001caf06a6df47ddd596da1a9d057e466bb4f37c7c
 - kind: tar
-  url: github_files:aurora-silicon/alarm-aurora/archive/8b219fd11d2f1e77aca7a91eed7c8860e6cd1268.tar.gz
-  directory: alarm-aurora
-  ref: 14f5127e875bef5a07a75787009405ba4021991143794a6da4f324e728a5631a
+  url: github_files:aurora-silicon/nixos-aurora/archive/2351c40a269850ae2ba4a838223f78d297d26704.tar.gz
+  directory: nixos-aurora
+  ref: 9cbbece13cf8cad2e83e80dfe1640b2bec4b549177e4770b7e651ba87dca25f0
 - kind: local
   path: files/aurora/linux/ohio.config
