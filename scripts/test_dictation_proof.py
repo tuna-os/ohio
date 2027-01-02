@@ -60,8 +60,14 @@ echo "$*" >> "$FAKE/flatpak.log"
 case "$1" in
     info) [ "${FAKE_NO_HEX:-0}" = 0 ] ;;
     list) echo io.github.anomalyco.Hex ;;
-    run) printf '{"listener":{"running":true,"status":"Enabled"},"model":{"installed":%s}}\n' \
-             "${FAKE_MODEL:-true}" ;;
+    run)
+        if [ -n "${FAKE_LISTENER_ERROR:-}" ]; then
+            printf '{"listener":{"running":false,"status":"%s"},"model":{"installed":%s}}\n' \
+                "$FAKE_LISTENER_ERROR" "${FAKE_MODEL:-true}"
+        else
+            printf '{"listener":{"running":true,"status":"Enabled"},"model":{"installed":%s}}\n' \
+                "${FAKE_MODEL:-true}"
+        fi ;;
 esac
 ''',
     "systemctl": '[ "$2" = show-environment ] && echo WAYLAND_DISPLAY=wayland-0\nexit 0\n',
@@ -178,6 +184,17 @@ class DictationProofTests(unittest.TestCase):
     def test_some_recognition_error_is_allowed(self):
         r = self.run_proof(FAKE_HEARD="the Quick brown box jumps over a lazy dock")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_listener_failure_reports_hex_error(self):
+        error = "Couldn't enable (Could not register app ID)"
+        r = self.run_proof(FAKE_LISTENER_ERROR=error)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.verdicts()[-1], ("FAIL", "Hex is listening"))
+        self.assertIn(
+            'Hex listener diagnostic: running=false, status="Couldn\'t enable '
+            '(Could not register app ID)"',
+            self.log,
+        )
 
     def test_no_escape_without_an_overview(self):
         r = self.run_proof(FAKE_NO_OVERVIEW="1")
