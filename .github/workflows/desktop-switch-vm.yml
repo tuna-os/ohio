@@ -23,12 +23,12 @@ permissions:
 
 jobs:
   switch:
-    uses: tuna-os/tunaOS/.github/workflows/desktop-switch-vm.yml@d45e4d3e98eda7ab30e4aee6a3d96c4d4a33f1d5
+    uses: tuna-os/tunaOS/.github/workflows/desktop-switch-vm.yml@7f8f69dca61ee4195be95d5e8c4cff4da523dfbf
     permissions:
       contents: read
       packages: read
     with:
-      harness-ref: d45e4d3e98eda7ab30e4aee6a3d96c4d4a33f1d5
+      harness-ref: 7f8f69dca61ee4195be95d5e8c4cff4da523dfbf
       containerfile: tests/desktop-switch/Containerfile
       cells: >-
         [{"name": "Aurora to Ohio", "source": "ghcr.io/ublue-os/aurora:stable",
