@@ -14,7 +14,7 @@ sources:
 - kind: git_repo
   url: github:tuna-os/tuna-desktop.git
   track: main
-  ref: v1.0.0-beta.5-109-g27c6b1b18cdbeee28afc87228098d27e73397c92
+  ref: v1.0.0-beta.5-301-g6db4fee05474d47e2be3de0e22febc68410b08af
 # The noise cancellation model (tuna-desktop's docs/noise-cancellation.md).
 # tuna-desktop's scripts/tuna-mic-model names the same commit and checksum, and
 # fails the build when this file is another one.
