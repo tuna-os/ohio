@@ -192,6 +192,21 @@ sys.exit(0 if ok else 1)
 ' "$OUT/hex-status.json" "$1"
 }
 
+listener_diagnostic() {
+    python3 -c '
+import json, sys
+try:
+    listener = json.load(open(sys.argv[1])).get("listener")
+except (ValueError, AttributeError):
+    listener = None
+if not isinstance(listener, dict):
+    print("listener status unavailable")
+else:
+    print("running={}, status={}".format(
+        json.dumps(listener.get("running")), json.dumps(listener.get("status"))))
+' "$OUT/hex-status.json"
+}
+
 # The id of the PipeWire node with this name.
 node_id() {
     session pw-dump | python3 -c '
@@ -288,7 +303,10 @@ default_mic() {
 wait_for 30 2 default_mic || die "the virtual microphone is the default source"
 pass "the virtual microphone is the default source"
 hex_listens() { read_status; status_is listening; }
-wait_for 90 5 hex_listens || die "Hex is listening"
+wait_for 90 5 hex_listens || {
+    say "  Hex listener diagnostic: $(listener_diagnostic)"
+    die "Hex is listening"
+}
 pass "Hex is listening"
 
 say "Text field"
