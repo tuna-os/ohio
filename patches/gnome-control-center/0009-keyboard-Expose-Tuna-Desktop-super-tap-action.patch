@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Sat, 2 Jan 2027 06:00:00 +0000
+Subject: [PATCH] keyboard: Expose Tuna Desktop's Super tap action
+
+Tuna Desktop's org.tuna.shell.keyboard schema controls whether tapping
+Super opens Overview or Switchblade. Add the choice to the Keyboard
+panel, but only where the schema has the super-tap-action enum and both
+of its expected values. GNOME Control Center remains usable when Tuna
+Desktop's schema is not installed.
+
+Upstream-Status: Inappropriate [Tuna Desktop setting; GNOME has no Super tap action]
+
+Exit: Drop when Tuna Desktop has its own Keyboard settings UI for this action.
+
+---
+ panels/keyboard/cc-keyboard-panel.blp | 16 +++++++++
+ panels/keyboard/cc-keyboard-panel.c   | 87 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 103 insertions(+)
+
+diff --git a/panels/keyboard/cc-keyboard-panel.blp b/panels/keyboard/cc-keyboard-panel.blp
+--- a/panels/keyboard/cc-keyboard-panel.blp
++++ b/panels/keyboard/cc-keyboard-panel.blp
+@@ -73,6 +73,22 @@ template $CcKeyboardPanel: $CcPanel {
+           activated => $keyboard_shortcuts_activated(template);
+         }
+       }
++
++      Adw.PreferencesGroup super_tap_group {
++        visible: false;
++        title: _("Super Key");
++        description: _("Choose what happens when you tap the Super key");
++
++        Adw.ComboRow super_tap_action_row {
++          title: _("Tap action");
++          model: StringList {
++            strings [
++              _("Overview"),
++              _("Switchblade"),
++            ]
++          };
++        }
++      }
+     };
+   };
+ }
+diff --git a/panels/keyboard/cc-keyboard-panel.c b/panels/keyboard/cc-keyboard-panel.c
+--- a/panels/keyboard/cc-keyboard-panel.c
++++ b/panels/keyboard/cc-keyboard-panel.c
+@@ -49,6 +49,12 @@ struct _CcKeyboardPanel {
+ 
+     AdwActionRow *common_shortcuts_row;
++    AdwPreferencesGroup *super_tap_group;
++    AdwComboRow *super_tap_action_row;
++    GSettings *tuna_keyboard_settings;
+ };
++
++#define TUNA_KEYBOARD_SCHEMA "org.tuna.shell.keyboard"
++#define TUNA_SUPER_TAP_ACTION_KEY "super-tap-action"
+ 
+ CC_PANEL_REGISTER (CcKeyboardPanel, cc_keyboard_panel)
+ 
+@@ -125,6 +131,82 @@ keyboard_shortcuts_activated (CcKeyboardPanel *self)
+     cc_panel_push_subpage (CC_PANEL (self), page);
+ }
+ 
++static gboolean
++schema_key_has_enum_nick (GSettingsSchemaKey *key, const char *wanted)
++{
++    g_autoptr(GVariant) range = g_settings_schema_key_get_range (key);
++    g_autoptr(GVariant) values = NULL;
++    const char *type;
++
++    g_variant_get (range, "(&sv)", &type, &values);
++    if (g_strcmp0 (type, "enum") != 0)
++        return FALSE;
++
++    for (gsize i = 0; i < g_variant_n_children (values); i++)
++      {
++        g_autoptr(GVariant) value = g_variant_get_child_value (values, i);
++
++        if (g_str_equal (g_variant_get_string (value, NULL), wanted))
++            return TRUE;
++      }
++
++    return FALSE;
++}
++
++static gboolean
++get_super_tap_action (GValue *value, GVariant *variant, gpointer user_data)
++{
++    const char *action = g_variant_get_string (variant, NULL);
++
++    if (g_str_equal (action, "overview"))
++        g_value_set_uint (value, 0);
++    else if (g_str_equal (action, "switchblade"))
++        g_value_set_uint (value, 1);
++    else
++        return FALSE;
++
++    return TRUE;
++}
++
++static GVariant *
++set_super_tap_action (const GValue *value, const GVariantType *expected_type, gpointer user_data)
++{
++    switch (g_value_get_uint (value))
++      {
++      case 0:
++        return g_variant_new_string ("overview");
++      case 1:
++        return g_variant_new_string ("switchblade");
++      default:
++        return NULL;
++      }
++}
++
++static void
++setup_super_tap_action (CcKeyboardPanel *self)
++{
++    GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++    g_autoptr(GSettingsSchema) schema = NULL;
++    g_autoptr(GSettingsSchemaKey) key = NULL;
++
++    if (source)
++        schema = g_settings_schema_source_lookup (source, TUNA_KEYBOARD_SCHEMA, TRUE);
++
++    if (!schema || !g_settings_schema_has_key (schema, TUNA_SUPER_TAP_ACTION_KEY))
++        return;
++
++    key = g_settings_schema_get_key (schema, TUNA_SUPER_TAP_ACTION_KEY);
++    if (!schema_key_has_enum_nick (key, "overview") ||
++        !schema_key_has_enum_nick (key, "switchblade"))
++        return;
++
++    self->tuna_keyboard_settings = g_settings_new (TUNA_KEYBOARD_SCHEMA);
++    g_settings_bind_with_mapping (self->tuna_keyboard_settings, TUNA_SUPER_TAP_ACTION_KEY,
++                                  self->super_tap_action_row, "selected", G_SETTINGS_BIND_DEFAULT,
++                                  get_super_tap_action, set_super_tap_action, NULL, NULL);
++    gtk_widget_set_visible (GTK_WIDGET (self->super_tap_group), TRUE);
++}
++
+ static void
+ cc_keyboard_panel_set_property (GObject *object, guint property_id, const GValue *value, GParamSpec *pspec)
+ {
+@@ -150,6 +232,7 @@ cc_keyboard_panel_finalize (GObject *object)
+ 
+     g_clear_object (&self->input_source_settings);
+     g_clear_object (&self->keybindings_settings);
++    g_clear_object (&self->tuna_keyboard_settings);
+ 
+     G_OBJECT_CLASS (cc_keyboard_panel_parent_class)->finalize (object);
+ }
+@@ -181,5 +264,7 @@ cc_keyboard_panel_class_init (CcKeyboardPanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcKeyboardPanel, compose_row);
+     gtk_widget_class_bind_template_child (widget_class, CcKeyboardPanel, common_shortcuts_row);
++    gtk_widget_class_bind_template_child (widget_class, CcKeyboardPanel, super_tap_group);
++    gtk_widget_class_bind_template_child (widget_class, CcKeyboardPanel, super_tap_action_row);
+ 
+     gtk_widget_class_bind_template_callback (widget_class, alt_chars_row_activated);
+     gtk_widget_class_bind_template_callback (widget_class, compose_row_activated);
+@@ -232,4 +317,6 @@ cc_keyboard_panel_init (CcKeyboardPanel *self)
+     g_settings_bind_with_mapping (self->input_source_settings, "xkb-options", self->compose_row, "secondary-label",
+                                   G_SETTINGS_BIND_GET, xcb_modifier_transform_binding_to_label, NULL,
+                                   (gpointer) &COMPOSE_MODIFIER, NULL);
++
++    setup_super_tap_action (self);
+ }
+-- 
+2.56.0
