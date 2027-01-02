@@ -1,0 +1,12 @@
+# The target of the desktop switch test: a published Ohio image with this
+# tree's login-screen repair laid on top, so a pull request tests its own files
+# without a BuildStream build. Keep it in step with elements/tuna/login-screen.bst.
+ARG BASE
+FROM ${BASE}
+COPY files/tuna/login-screen/ohio-login-screen /usr/lib/systemd/system-generators/ohio-login-screen
+COPY files/tuna/login-screen/ohio-login-screen-repair /usr/libexec/ohio-login-screen-repair
+COPY files/tuna/login-screen/ohio-login-screen.service /usr/lib/systemd/system/ohio-login-screen.service
+RUN chmod 0755 /usr/lib/systemd/system-generators/ohio-login-screen /usr/libexec/ohio-login-screen-repair && \
+    install -d /usr/lib/systemd/system/graphical.target.wants /usr/lib/tunaos && \
+    ln -sfn ../ohio-login-screen.service /usr/lib/systemd/system/graphical.target.wants/ohio-login-screen.service && \
+    echo gdm.service >/usr/lib/tunaos/display-manager

@@ -1,0 +1,35 @@
+name: Desktop switch VM test
+
+# Installs Aurora or Bluefin in a VM, switches it to Ohio and checks that the
+# login screen comes up; without the repair it must not. The harness lives in
+# tuna-os/tunaOS.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [testing]
+    paths:
+      - ".github/workflows/desktop-switch-vm.yml"
+      - "files/tuna/login-screen/**"
+      - "elements/tuna/login-screen.bst"
+      - "tests/desktop-switch/**"
+  schedule:
+    # Weekly, to catch a change in a source image or in Ohio.
+    - cron: "40 5 * * 1"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  switch:
+    uses: tuna-os/tunaOS/.github/workflows/desktop-switch-vm.yml@f5a5a49b0b2ea2c97544c9275ecdbda56f7f61e6
+    permissions:
+      contents: read
+      packages: read
+    with:
+      harness-ref: f5a5a49b0b2ea2c97544c9275ecdbda56f7f61e6
+      containerfile: tests/desktop-switch/Containerfile
+      cells: >-
+        [{"name": "Aurora to Ohio", "source": "ghcr.io/ublue-os/aurora:stable",
+          "target": "ghcr.io/tuna-os/ohio:testing", "control": true}]

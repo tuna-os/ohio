@@ -210,6 +210,7 @@ depends:
   - tuna/nsswitch-migrate.bst
   - tuna/etc-labels-migrate.bst
   - tuna/bluefin-cli-migrate.bst
+  - tuna/login-screen.bst
 
   # Incus — system container and VM manager.
   - bluefin/incus.bst
