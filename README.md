@@ -32,6 +32,8 @@ Ohio is [Bluefin Dakota](https://github.com/projectbluefin/dakota) with [Tuna De
 sudo bootc switch ghcr.io/tuna-os/ohio:stable
 ```
 
+A switch keeps `/etc`, and with it the old desktop's login screen link. When that link names a login screen Ohio does not have, Ohio starts its own.
+
 Use `:testing` for the daily build.
 
 **Secure Boot on?** Ohio's kernel and boot loader are signed with Ohio's own key, so with Secure Boot on, Ohio boots only after that key is enrolled. A key enrolled for Bluefin or Dakota does not count, nor does the Dakota key that older Ohio installs enrolled. This applies to `ohio-nvidia` too:

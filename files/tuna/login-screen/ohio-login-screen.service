@@ -1,0 +1,10 @@
+[Unit]
+Description=Prepare the login screen after a switch from another system
+Documentation=https://github.com/tuna-os/tunaOS/blob/main/docs/DESKTOP-SWITCH.md
+After=local-fs.target systemd-sysusers.service ohio-etc-labels-migrate.service
+Before=systemd-user-sessions.service display-manager.service gdm.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ohio-login-screen-repair
